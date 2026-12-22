@@ -1,0 +1,362 @@
+export type Role = string;
+
+export type Permission =
+  | 'propose_rules'
+  | 'edit_rules'
+  | 'approve_rules'
+  | 'publish_ruleset'
+  | 'view_drafts'
+  | 'vote_review'
+  | 'comment_review'
+  | 'manage_users'
+  | 'moderate_comments'
+  | 'undo_revisions'
+  | 'delete_items'
+  | 'export_pdf';
+
+export interface RoleDefinition {
+  name: Role;
+  description: string;
+  permissions: Permission[];
+  isSystem?: boolean;
+}
+
+export const ALL_PERMISSIONS: Permission[] = [
+  'propose_rules',
+  'edit_rules',
+  'approve_rules',
+  'publish_ruleset',
+  'view_drafts',
+  'vote_review',
+  'comment_review',
+  'manage_users',
+  'moderate_comments',
+  'undo_revisions',
+  'delete_items',
+  'export_pdf',
+];
+
+export const PERMISSION_GROUPS: { label: string; permissions: Permission[] }[] = [
+  {
+    label: 'Rules & Drafting',
+    permissions: ['propose_rules', 'edit_rules', 'view_drafts', 'export_pdf'],
+  },
+  {
+    label: 'Committee Review',
+    permissions: ['vote_review', 'comment_review', 'approve_rules', 'publish_ruleset'],
+  },
+  {
+    label: 'Moderation & Audit',
+    permissions: ['moderate_comments', 'undo_revisions', 'delete_items'],
+  },
+  {
+    label: 'Administration',
+    permissions: ['manage_users'],
+  },
+];
+
+export const ROLE_PERMISSIONS: Record<string, Permission[]> = {
+  Admin: [...ALL_PERMISSIONS],
+  Committee: [
+    'propose_rules',
+    'edit_rules',
+    'approve_rules',
+    'view_drafts',
+    'vote_review',
+    'comment_review',
+    'export_pdf',
+  ],
+  Referee: ['propose_rules', 'view_drafts', 'comment_review', 'export_pdf'],
+  Moderator: [
+    'view_drafts',
+    'comment_review',
+    'manage_users',
+    'moderate_comments',
+    'undo_revisions',
+    'delete_items',
+    'export_pdf',
+  ],
+  Player: ['comment_review', 'export_pdf'],
+};
+
+export const ALL_ROLES: Role[] = ['Admin', 'Committee', 'Referee', 'Moderator', 'Player'];
+
+export const DEFAULT_ROLE_DEFINITIONS: RoleDefinition[] = [
+  {
+    name: 'Admin',
+    description: 'Full access to ruleset editions, user accounts, roles, and moderation.',
+    permissions: [...ROLE_PERMISSIONS.Admin],
+    isSystem: true,
+  },
+  {
+    name: 'Committee',
+    description: 'Drafts, edits, reviews, votes on, and approves ruleset changes.',
+    permissions: [...ROLE_PERMISSIONS.Committee],
+    isSystem: true,
+  },
+  {
+    name: 'Referee',
+    description: 'Spelleider role able to inspect drafts, suggest rulings, and add feedback.',
+    permissions: [...ROLE_PERMISSIONS.Referee],
+    isSystem: true,
+  },
+  {
+    name: 'Moderator',
+    description: 'Approves registrations, moderates comments, reverts revisions, and cleans up entries.',
+    permissions: [...ROLE_PERMISSIONS.Moderator],
+    isSystem: true,
+  },
+  {
+    name: 'Player',
+    description: 'Standard member access to published rules, calculators, comments, and PDF export.',
+    permissions: [...ROLE_PERMISSIONS.Player],
+    isSystem: true,
+  },
+];
+
+export const ALL_PERMISSION_LABELS: Record<Permission, string> = {
+  propose_rules: 'Propose Drafts & Suggestions',
+  edit_rules: 'Edit Ruleset Items',
+  approve_rules: 'Approve & Publish Transitions',
+  publish_ruleset: 'Promote & Release Editions',
+  view_drafts: 'Inspect Draft & Review Canon',
+  vote_review: 'Cast Committee Review Votes',
+  comment_review: 'Post Review Commentary',
+  manage_users: 'Approve Accounts & Assign Roles',
+  moderate_comments: 'Redact & Moderate Comments',
+  undo_revisions: 'Revert Item Revisions',
+  delete_items: 'Delete Erroneous Items & Logs',
+  export_pdf: 'Publish Rulebook PDFs',
+};
+
+export function getUserPermissions(
+  roles: Role[],
+  roleDefinitions?: RoleDefinition[]
+): Permission[] {
+  const set = new Set<Permission>();
+  const defs = roleDefinitions ?? DEFAULT_ROLE_DEFINITIONS;
+  for (const role of roles) {
+    const match = defs.find((d) => d.name === role);
+    const perms = match ? match.permissions : ROLE_PERMISSIONS[role] ?? [];
+    for (const perm of perms) {
+      set.add(perm);
+    }
+  }
+  return Array.from(set);
+}
+
+export function hasRole(user: User | null | undefined, role: Role): boolean {
+  if (!user) return false;
+  return user.roles.includes(role);
+}
+
+export function hasAnyRole(user: User | null | undefined, roles: Role[]): boolean {
+  if (!user) return false;
+  return roles.some((role) => user.roles.includes(role));
+}
+
+export function hasPermission(
+  user: User | null | undefined,
+  permission: Permission,
+  roleDefinitions?: RoleDefinition[]
+): boolean {
+  if (!user) return false;
+  return getUserPermissions(user.roles, roleDefinitions).includes(permission);
+}
+
+export type UserStatus = 'Active' | 'Pending' | 'Denied' | 'Inactive';
+
+export interface User {
+  id: string;
+  name: string;
+  email: string;
+  plin?: string;
+  roles: Role[];
+  status: UserStatus;
+  createdAt: string;
+  lastActive?: string;
+}
+
+export type RuleStatus = 'Draft' | 'Under Review' | 'Approved' | 'Published' | 'Archived';
+
+export type RuleCategory =
+  | 'Spelregels'
+  | 'Armour'
+  | 'Vaardigheden'
+  | 'Spreuken & Technieken'
+  | 'Alchemie'
+  | 'Ambacht & Imbues'
+  | 'Landerijen & Legers';
+
+export interface RulesetItem {
+  id: string;
+  code: string;
+  titleNl: string;
+  titleEn: string;
+  category: RuleCategory;
+  sourceBook: string;
+  version: string;
+  status: RuleStatus;
+  contentNl: string;
+  contentEn: string;
+  tags: string[];
+  updatedAt: string;
+  updatedBy: string;
+  votesFor: number;
+  votesAgainst: number;
+  votesAbstain: number;
+  votedBy?: Record<string, 'for' | 'against' | 'abstain'>;
+}
+
+export interface RulesetVersion {
+  id: string;
+  version: string;
+  title: string;
+  status: 'Active' | 'Draft' | 'Archived';
+  releaseDate: string;
+  summary: string;
+  editorName: string;
+}
+
+export interface CommitteeComment {
+  id: string;
+  itemId: string;
+  authorId: string;
+  authorName: string;
+  authorRoles: Role[];
+  content: string;
+  createdAt: string;
+  moderated?: boolean;
+  moderatedBy?: string;
+  moderatedReason?: string;
+}
+
+export type RevisionChangeType =
+  | 'Created'
+  | 'Content Edit'
+  | 'Status Change'
+  | 'Approved'
+  | 'Published'
+  | 'Reverted'
+  | 'Deleted';
+
+export interface ItemRevision {
+  id: string;
+  itemId: string;
+  itemCode: string;
+  itemTitle: string;
+  rulesetVersion: string;
+  revisionNumber: number;
+  changeType: RevisionChangeType;
+  summary: string;
+  beforeValue?: string;
+  afterValue?: string;
+  previousSnapshot?: Partial<RulesetItem>;
+  authorId: string;
+  authorName: string;
+  authorRoles: Role[];
+  createdAt: string;
+  reverted?: boolean;
+  revertedBy?: string;
+}
+
+export interface RulesetChangelog {
+  id: string;
+  rulesetVersion: string;
+  releaseDate: string;
+  title: string;
+  authorName: string;
+  summary: string;
+  changedItemCodes: string[];
+  highlights: {
+    code: string;
+    category: RuleCategory;
+    note: string;
+    type: 'Added' | 'Modified' | 'Deprecated' | 'Balanced';
+  }[];
+}
+
+export interface LandInfo {
+  id: string;
+  name: string;
+  realm: string;
+  rulerTitle: string;
+  ownerBenefit: string;
+  repBenefit: string;
+  produces: string[];
+  armyStrength: string;
+  specialNotes: string;
+}
+
+export interface PeopleInfo {
+  id: string;
+  name: string;
+  homeland: string;
+  primaryProduce: string;
+  traits: string;
+}
+
+export interface CombatCall {
+  name: string;
+  damageOrDuration: string;
+  damageOrDurationEn: string;
+  type: 'Direct' | 'Enchantment' | 'Modifier' | 'Response';
+  mindAffecting: boolean;
+  descriptionNl: string;
+  descriptionEn: string;
+}
+
+export interface GameSignal {
+  name: string;
+  whoCanCall: string;
+  descriptionNl: string;
+  descriptionEn: string;
+}
+
+export interface HerbInfo {
+  name: string;
+  rarity: 'Common' | 'Scarce' | 'Rare';
+  primaryBook: string;
+  replacesInspirationAt: number | null;
+  loreNl: string;
+  loreEn: string;
+}
+
+export interface AlchemyRecipe {
+  id: string;
+  book: 'Genezende Dranken' | 'Kruiden Elixers' | 'Magische Elixers' | 'Hallucinerende Elixers' | 'Giffen';
+  tier: 'A' | 'B' | 'C';
+  name: string;
+  inspiration: number;
+  herbs: string[];
+  effectNl: string;
+  effectEn: string;
+}
+
+export interface CraftingMaterial {
+  name: string;
+  inspirationCost: number;
+  imbueCap: number;
+  requiredSkill: string;
+}
+
+export interface MundaneCraftRecipe {
+  name: string;
+  requiredSkill: string;
+  cost: string;
+  effectNl: string;
+  effectEn: string;
+}
+
+export type ImbueType = 'Rune' | 'Glyph' | 'Both';
+
+export interface ImbueInscription {
+  name: string;
+  nameEn: string;
+  type: ImbueType;
+  costText: string;
+  effectNl: string;
+  effectEn: string;
+  requirementsNl: string;
+  requirementsEn: string;
+}
