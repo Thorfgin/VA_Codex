@@ -191,12 +191,26 @@ export function isItemOwner(
   return !item.createdById && !createdRevision && item.updatedBy === user.name;
 }
 
+export function isCustomImbueItem(item: Pick<RulesetItem, 'code' | 'tags'>): boolean {
+  return (
+    item.code.toUpperCase().startsWith('VA-IMB-CUST-') ||
+    item.tags.some(
+      (t) =>
+        t.toLowerCase() === 'custom imbue' ||
+        t.toLowerCase() === 'custom imbue inscriptions'
+    )
+  );
+}
+
 export function canInspectItem(
   item: RulesetItem,
   user: User | null | undefined,
   roleDefinitions?: RoleDefinition[],
   revisions: ItemRevision[] = []
 ): boolean {
+  if (isCustomImbueItem(item) && !hasRole(user, 'Committee')) {
+    return false;
+  }
   if (item.status !== 'Draft' && item.status !== 'Under Review') return true;
   if (!hasPermission(user, 'view_drafts', roleDefinitions)) return false;
   if (isRefereeOnlyDraftViewer(user, roleDefinitions)) {

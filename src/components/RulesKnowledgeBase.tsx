@@ -29,17 +29,29 @@ import {
   hasPermission,
   isRefereeOnlyDraftViewer,
 } from '../types';
-import { computeWordDiff, resolveProposalBaseline } from '../utils/wordDiff';
 import {
+  computeWordDiff,
+  isDeletionProposal,
+  resolveProposalBaseline,
+} from '../utils/wordDiff';
+import {
+  AffectedMundaneRecipe,
   CRAFT_SKILL_OPTIONS,
   UNIVERSAL_CRAFT_SKILL,
   buildMaterialCode,
   buildMundaneCode,
+  findAffectedMundaneItemsForMaterialProposal,
+  findAffectedMundaneRecipesForMaterial,
   findLinkedMaterialsForRecipe,
   findLinkedMaterialsForRuleItem,
   formatMaterialProposalContent,
   formatMundaneProposalContent,
 } from '../utils/craftingMaterials';
+import {
+  ImbueTypeOption,
+  buildImbueCode,
+  formatImbueProposalContent,
+} from '../utils/imbues';
 import {
   ALCHEMY_RECIPES,
   ARMY_MECHANICS,
@@ -227,9 +239,31 @@ function parseCraftMaterials(cost: string): string {
 function findSpecificRuleItem(
   name: string,
   items: RulesetItem[],
-  cost?: string
+  cost?: string,
+  mode?: 'imbue'
 ): RulesetItem | null {
   const rawName = name.trim().toLowerCase();
+  if (mode === 'imbue') {
+    if (!rawName) return null;
+    const imbueCode = buildImbueCode(name).toLowerCase();
+    const imbueCustCode = buildImbueCode(name, { isCustom: true }).toLowerCase();
+    const matches = items.filter((i) => {
+      const codeLower = i.code.toLowerCase();
+      const exactTag = i.tags.some((t) => t.toLowerCase() === rawName);
+      const exactCode =
+        codeLower === imbueCode ||
+        codeLower === `${imbueCode}-del` ||
+        codeLower === imbueCustCode ||
+        codeLower === `${imbueCustCode}-del`;
+      return exactTag || exactCode;
+    });
+    return (
+      matches.find((i) => i.status === 'Under Review' || i.status === 'Draft') ??
+      matches[0] ??
+      null
+    );
+  }
+
   const cleanName = name.replace(/\s*\([^)]+\)/g, '').replace(/[*]/g, '').trim().toLowerCase();
   if (!cleanName) return null;
   const normalizedCode = cleanName.replace(/[^a-z0-9]/g, '').slice(0, 8);
@@ -347,6 +381,8 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
     sourceType?: 'Call' | 'Signal' | 'Herb' | 'Recipe' | 'RuleDeletion';
     category?: RuleCategory;
     sourceBook?: string;
+    materialName?: string;
+    affectedMundaneItems?: AffectedMundaneRecipe[];
   } | null>(null);
 
   const [propCode, setPropCode] = useState('');
@@ -431,22 +467,38 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
     [inspectableItems, selectedRuleId]
   );
 
+  const isSelectedRuleDeletion = useMemo(
+    () => (selectedRule ? isDeletionProposal(selectedRule) : false),
+    [selectedRule]
+  );
+
+  const selectedRuleBaseline = useMemo(
+    () => (selectedRule ? resolveProposalBaseline(selectedRule, items, revisions) : null),
+    [selectedRule, items, revisions]
+  );
+
   const selectedRuleDiff = useMemo(() => {
     if (!selectedRule || selectedRule.status !== 'Under Review') return null;
-    const { beforeNl, beforeEn } = resolveProposalBaseline(selectedRule, items, revisions);
+    const beforeNl = selectedRuleBaseline?.beforeNl ?? '';
+    const beforeEn = selectedRuleBaseline?.beforeEn ?? '';
+    const afterNl = isSelectedRuleDeletion ? '' : selectedRule.contentNl;
+    const afterEn = isSelectedRuleDeletion ? '' : selectedRule.contentEn;
     return {
       beforeNl,
       beforeEn,
-      nl: computeWordDiff(beforeNl, selectedRule.contentNl),
-      en: selectedRule.contentEn
-        ? computeWordDiff(beforeEn, selectedRule.contentEn)
-        : null,
+      nl: computeWordDiff(beforeNl, afterNl),
+      en: beforeEn || afterEn ? computeWordDiff(beforeEn, afterEn) : null,
     };
-  }, [selectedRule, items, revisions]);
+  }, [selectedRule, selectedRuleBaseline, isSelectedRuleDeletion]);
 
   const selectedRuleLinkedMaterials = useMemo(
     () => (selectedRule ? findLinkedMaterialsForRuleItem(selectedRule) : []),
     [selectedRule]
+  );
+
+  const selectedRuleAffectedMundaneItems = useMemo(
+    () => (selectedRule ? findAffectedMundaneItemsForMaterialProposal(selectedRule, items) : []),
+    [selectedRule, items]
   );
 
   // Dedicated Crafting Material & Mundane Item Proposal Modal state
@@ -681,6 +733,171 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
     setCraftingModal(null);
   };
 
+  // Dedicated Imbue Inscription Proposal Modal state
+  const [imbueModal, setImbueModal] = useState<{
+    isCustom: boolean;
+    isNew: boolean;
+    targetName?: string;
+  } | null>(null);
+  const [imbueCode, setImbueCode] = useState('');
+  const [imbueCodeTouched, setImbueCodeTouched] = useState(false);
+  const [imbueName, setImbueName] = useState('');
+  const [imbueNameEn, setImbueNameEn] = useState('');
+  const [imbueType, setImbueType] = useState<ImbueTypeOption>('Both');
+  const [imbueCostText, setImbueCostText] = useState('');
+  const [imbueEffectNl, setImbueEffectNl] = useState('');
+  const [imbueEffectEn, setImbueEffectEn] = useState('');
+  const [imbueReqNl, setImbueReqNl] = useState('');
+  const [imbueReqEn, setImbueReqEn] = useState('');
+
+  const openNewImbueModal = (isCustom: boolean) => {
+    setImbueModal({ isCustom, isNew: true });
+    setImbueName('');
+    setImbueNameEn('');
+    setImbueType(imbueTypeFilter !== 'All' ? imbueTypeFilter : 'Both');
+    setImbueCostText('');
+    setImbueEffectNl('');
+    setImbueEffectEn('');
+    setImbueReqNl('');
+    setImbueReqEn('');
+    setImbueCode(isCustom ? 'VA-IMB-CUST-CUSTOM' : 'VA-IMB-NEW-CUSTOM');
+    setImbueCodeTouched(false);
+  };
+
+  const openEditImbueModal = (
+    ins: (typeof IMBUE_INSCRIPTIONS)[number],
+    isCustom: boolean
+  ) => {
+    setImbueModal({ isCustom, isNew: false, targetName: ins.name });
+    setImbueName(ins.name);
+    setImbueNameEn(ins.nameEn);
+    setImbueType(ins.type);
+    setImbueCostText(ins.costText);
+    setImbueEffectNl(ins.effectNl);
+    setImbueEffectEn(ins.effectEn);
+    setImbueReqNl(ins.requirementsNl);
+    setImbueReqEn(ins.requirementsEn);
+    setImbueCode(buildImbueCode(ins.name, { isCustom, isNew: false }));
+    setImbueCodeTouched(true);
+  };
+
+  const openDeleteImbueModal = (
+    ins: (typeof IMBUE_INSCRIPTIONS)[number],
+    isCustom: boolean
+  ) => {
+    const formatted = formatImbueProposalContent({
+      name: ins.name,
+      nameEn: ins.nameEn,
+      type: ins.type,
+      costText: ins.costText,
+      effectNl: ins.effectNl,
+      effectEn: ins.effectEn,
+      requirementsNl: ins.requirementsNl,
+      requirementsEn: ins.requirementsEn,
+      isCustom,
+    });
+    setProposingTarget({
+      name: `${ins.name} Removal`,
+      descriptionNl: ins.effectNl,
+      descriptionEn: ins.effectEn,
+      sourceType: 'RuleDeletion',
+      category: 'Ambacht & Imbues',
+      sourceBook: isCustom
+        ? `Custom Imbue Inscriptions (${ins.type})`
+        : `Imbue Inscriptions (${ins.type})`,
+    });
+    setPropCode(`${buildImbueCode(ins.name, { isCustom })}-DEL`);
+    setPropTitleNl(`Verwijderingsvoorstel: ${ins.name}`);
+    setPropTitleEn(`Removal proposal: ${ins.nameEn || ins.name}`);
+    setPropContentNl(
+      `Voorstel om imbue-inscriptie "${ins.name}" (${ins.type}, kosten ${ins.costText}) te verwijderen.\n\nHuidige specificaties:\n${formatted.contentNl}`
+    );
+    setPropContentEn(
+      `Proposal to remove imbue inscription "${ins.nameEn || ins.name}" (${ins.type}, cost ${ins.costText}).\n\nCurrent specs:\n${formatted.contentEn}`
+    );
+    setPropTags(
+      Array.from(
+        new Set([
+          ins.name,
+          isCustom ? 'Custom Imbue Inscriptions' : 'Imbue Inscriptions',
+          ins.type,
+          'Removal Proposal',
+          'Ambacht & Imbues',
+        ])
+      ).join(', ')
+    );
+  };
+
+  const handleImbueProposalSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!imbueModal) return;
+
+    const cleanName = imbueName.trim();
+    const cleanCost = imbueCostText.trim();
+    const cleanEffectNl = imbueEffectNl.trim();
+    if (!cleanName || !cleanCost || !cleanEffectNl) return;
+
+    const cleanNameEn = imbueNameEn.trim() || cleanName;
+    const cleanEffectEn = imbueEffectEn.trim() || cleanEffectNl;
+    const cleanReqNl = imbueReqNl.trim();
+    const cleanReqEn = imbueReqEn.trim() || cleanReqNl;
+
+    const { contentNl, contentEn } = formatImbueProposalContent({
+      name: cleanName,
+      nameEn: cleanNameEn,
+      type: imbueType,
+      costText: cleanCost,
+      effectNl: cleanEffectNl,
+      effectEn: cleanEffectEn,
+      requirementsNl: cleanReqNl,
+      requirementsEn: cleanReqEn,
+      isCustom: imbueModal.isCustom,
+    });
+
+    const sourceLabel = imbueModal.isCustom
+      ? 'Custom Imbue Inscriptions'
+      : 'Imbue Inscriptions';
+
+    const tags = Array.from(
+      new Set([
+        cleanName,
+        sourceLabel,
+        imbueType,
+        'Ambacht & Imbues',
+        ...(imbueModal.isCustom ? ['Custom Imbue'] : []),
+        ...(imbueModal.isNew && !imbueModal.isCustom ? ['New Imbue'] : []),
+      ])
+    );
+
+    const resolvedCode =
+      imbueCode.trim().toUpperCase() ||
+      buildImbueCode(cleanName, {
+        isCustom: imbueModal.isCustom,
+        isNew: imbueModal.isNew,
+      });
+
+    onCreateItem({
+      code: resolvedCode,
+      titleNl: imbueModal.isNew
+        ? imbueModal.isCustom
+          ? `Nieuwe Custom Imbue: ${cleanName}`
+          : `Nieuwe Imbue: ${cleanName}`
+        : cleanName,
+      titleEn: imbueModal.isNew
+        ? imbueModal.isCustom
+          ? `New Custom Imbue: ${cleanNameEn}`
+          : `New Imbue: ${cleanNameEn}`
+        : cleanNameEn,
+      category: 'Ambacht & Imbues',
+      sourceBook: `${sourceLabel} (${imbueType})`,
+      version: 'V07-Draft',
+      contentNl,
+      contentEn,
+      tags,
+    });
+    setImbueModal(null);
+  };
+
   useEffect(() => {
     setShowRuleDiff(true);
     if (!selectedRuleId) return;
@@ -900,7 +1117,10 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
     });
   }, [imbueSearch, imbueTypeFilter]);
 
+  const isCommitteeUser = currentUser.roles.includes('Committee');
+
   const filteredCustomImbues = useMemo(() => {
+    if (!isCommitteeUser) return [];
     const q = imbueSearch.trim().toLowerCase();
     return CUSTOM_IMBUE_INSCRIPTIONS.filter((ins) => {
       if (imbueTypeFilter !== 'All' && ins.type !== imbueTypeFilter) return false;
@@ -915,15 +1135,14 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
         ins.requirementsEn.toLowerCase().includes(q)
       );
     });
-  }, [imbueSearch, imbueTypeFilter]);
+  }, [isCommitteeUser, imbueSearch, imbueTypeFilter]);
 
-  const selectedImbue = useMemo(
-    () =>
-      [...IMBUE_INSCRIPTIONS, ...CUSTOM_IMBUE_INSCRIPTIONS].find(
-        (ins) => ins.name === selectedImbueName
-      ) ?? null,
-    [selectedImbueName]
-  );
+  const selectedImbue = useMemo(() => {
+    const pool = isCommitteeUser
+      ? [...IMBUE_INSCRIPTIONS, ...CUSTOM_IMBUE_INSCRIPTIONS]
+      : IMBUE_INSCRIPTIONS;
+    return pool.find((ins) => ins.name === selectedImbueName) ?? null;
+  }, [selectedImbueName, isCommitteeUser]);
 
   const selectedImbueEffectGroups = useMemo(() => {
     if (!selectedImbue) return [];
@@ -934,18 +1153,65 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
     });
   }, [selectedImbue]);
 
+  const selectedImbueProposal = useMemo(() => {
+    if (!selectedImbue) return null;
+    const match = findSpecificRuleItem(selectedImbue.name, inspectableItems, undefined, 'imbue');
+    if (match && (match.status === 'Draft' || match.status === 'Under Review')) {
+      return match;
+    }
+    return null;
+  }, [selectedImbue, inspectableItems]);
+
+  const proposedNewStandardImbues = useMemo(() => {
+    return inspectableItems.filter(
+      (i) =>
+        (i.status === 'Draft' || i.status === 'Under Review' || i.status === 'Approved') &&
+        (i.code.toUpperCase().startsWith('VA-IMB-NEW-') ||
+          i.tags.some((t) => t.toLowerCase() === 'new imbue'))
+    );
+  }, [inspectableItems]);
+
+  const proposedCustomImbues = useMemo(() => {
+    if (!isCommitteeUser) return [];
+    const existingCustomCodes = new Set(
+      CUSTOM_IMBUE_INSCRIPTIONS.map((ins) => buildImbueCode(ins.name, { isCustom: true }))
+    );
+    return inspectableItems.filter((i) => {
+      if (i.status !== 'Draft' && i.status !== 'Under Review' && i.status !== 'Approved') {
+        return false;
+      }
+      const codeUpper = i.code.toUpperCase();
+      const isCustom =
+        codeUpper.startsWith('VA-IMB-CUST-') ||
+        i.tags.some(
+          (t) =>
+            t.toLowerCase() === 'custom imbue' ||
+            t.toLowerCase() === 'custom imbue inscriptions'
+        );
+      if (!isCustom) return false;
+      const baseCode = codeUpper.endsWith('-DEL') ? codeUpper.slice(0, -4) : codeUpper;
+      if (existingCustomCodes.has(baseCode)) return false;
+      const matchesExistingRow = CUSTOM_IMBUE_INSCRIPTIONS.some(
+        (ins) =>
+          Boolean(findSpecificRuleItem(ins.name, [i], undefined, 'imbue'))
+      );
+      return !matchesExistingRow;
+    });
+  }, [isCommitteeUser, inspectableItems]);
+
   useEffect(() => {
-    if (!selectedMaterialName && !selectedImbueName && !craftingModal) return;
+    if (!selectedMaterialName && !selectedImbueName && !craftingModal && !imbueModal) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setSelectedMaterialName(null);
         setSelectedImbueName(null);
         setCraftingModal(null);
+        setImbueModal(null);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [selectedMaterialName, selectedImbueName, craftingModal]);
+  }, [selectedMaterialName, selectedImbueName, craftingModal, imbueModal]);
 
   const filteredCalls = useMemo(() => {
     const q = callSearch.trim().toLowerCase();
@@ -1483,9 +1749,6 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
                     <tr key={call.name}>
                       <td className="whitespace-nowrap px-4 py-3 font-mono font-semibold text-[#800020]">
                         {call.name}
-                        {call.mindAffecting && (
-                          <span className="ml-1.5 text-[10px] font-normal text-[#6B6560]">*</span>
-                        )}
                       </td>
                       <td className="whitespace-nowrap px-4 py-3 text-xs text-[#6B6560]">
                         {call.type}
@@ -2522,6 +2785,41 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
                                             inspirationCost: mat.inspirationCost,
                                             imbueCap: mat.imbueCap,
                                           });
+                                          const affected = findAffectedMundaneRecipesForMaterial(
+                                            mat.name,
+                                            items
+                                          );
+                                          const affectedBlockNl =
+                                            affected.length > 0
+                                              ? `\n\nGekoppelde Mundane Items in gebruik (${affected.length}):\n${affected
+                                                  .map(
+                                                    (rec) =>
+                                                      `- ${rec.name} [${rec.code}] (${rec.requiredSkill} · ${rec.cost})${
+                                                        rec.source === 'proposal'
+                                                          ? ` [${rec.proposalStatus ?? 'Proposal'}]`
+                                                          : ''
+                                                      }`
+                                                  )
+                                                  .join('\n')}`
+                                              : '\n\nGebruikscheck: geen Mundane Item recepten gebruiken deze grondstof momenteel.';
+                                          const affectedBlockEn =
+                                            affected.length > 0
+                                              ? `\n\nLinked Mundane Items using this material (${affected.length}):\n${affected
+                                                  .map(
+                                                    (rec) =>
+                                                      `- ${rec.name} [${rec.code}] (${getSkillEn(
+                                                        rec.requiredSkill
+                                                      )} · ${rec.cost})${
+                                                        rec.source === 'proposal'
+                                                          ? ` [${rec.proposalStatus ?? 'Proposal'}]`
+                                                          : ''
+                                                      }`
+                                                  )
+                                                  .join('\n')}`
+                                              : '\n\nIn-use check: no Mundane Item recipes currently reference this material.';
+                                          const affectedTags = Array.from(
+                                            new Set(affected.map((rec) => rec.name))
+                                          );
                                           setProposingTarget({
                                             name: `${mat.name} Removal`,
                                             descriptionNl: formatted.contentNl,
@@ -2529,20 +2827,28 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
                                             sourceType: 'RuleDeletion',
                                             category: 'Ambacht & Imbues',
                                             sourceBook: `Crafting Materials (${mat.requiredSkill})`,
+                                            materialName: mat.name,
+                                            affectedMundaneItems: affected,
                                           });
                                           setPropCode(`${buildMaterialCode(mat.name, false)}-DEL`);
                                           setPropTitleNl(`Verwijderingsvoorstel: ${mat.name}`);
                                           setPropTitleEn(`Removal proposal: ${mat.name}`);
                                           setPropContentNl(
-                                            `Voorstel om grondstof "${mat.name}" (${mat.requiredSkill}) te verwijderen.\n\nHuidige specificaties:\n${formatted.contentNl}`
+                                            `Voorstel om grondstof "${mat.name}" (${mat.requiredSkill}) te verwijderen.${affectedBlockNl}`
                                           );
                                           setPropContentEn(
                                             `Proposal to remove crafting material "${mat.name}" (${getSkillEn(
                                               mat.requiredSkill
-                                            )}).\n\nCurrent specs:\n${formatted.contentEn}`
+                                            )}).${affectedBlockEn}`
                                           );
                                           setPropTags(
-                                            `${mat.name}, Crafting Materials, Removal Proposal, Ambacht & Imbues`
+                                            [
+                                              mat.name,
+                                              'Crafting Materials',
+                                              'Removal Proposal',
+                                              'Ambacht & Imbues',
+                                              ...affectedTags,
+                                            ].join(', ')
                                           );
                                         }}
                                         className="inline-flex items-center gap-1 rounded-sm border border-[#EBE6DF] bg-white px-2 py-1 text-[10px] font-medium text-[#6B6560] transition-colors hover:border-[#DC2626]/40 hover:text-[#DC2626]"
@@ -2815,53 +3121,276 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
       )}
 
       {/* TAB 6: IMBUES */}
-      {subTab === 'imbues' && (
-        <div className="space-y-6">
-          {/* Loresheet Imbue Inscriptions */}
-          <div className="space-y-2.5">
-            <div className="flex flex-wrap items-baseline justify-between gap-2">
-              <h2 className="font-serif text-xl font-semibold text-[#1C1917]">
-                Imbue Inscriptions
-              </h2>
-              <span className="text-xs text-[#6B6560]">
-                Select an inscription for full cost, effect, and requirements.
-              </span>
+      {subTab === 'imbues' && (() => {
+        const isCommittee = currentUser.roles.includes('Committee');
+        const showStandardImbueActions =
+          isCommittee ||
+          filteredImbues.some((ins) => {
+            const specificRule = findSpecificRuleItem(
+              ins.name,
+              inspectableItems,
+              undefined,
+              'imbue'
+            );
+            return (
+              specificRule &&
+              (specificRule.status === 'Under Review' || specificRule.status === 'Draft')
+            );
+          });
+        const showCustomImbueActions =
+          isCommittee ||
+          filteredCustomImbues.some((ins) => {
+            const specificRule = findSpecificRuleItem(
+              ins.name,
+              inspectableItems,
+              undefined,
+              'imbue'
+            );
+            return (
+              specificRule &&
+              (specificRule.status === 'Under Review' || specificRule.status === 'Draft')
+            );
+          });
+
+        return (
+          <div className="space-y-6">
+            {/* Loresheet Imbue Inscriptions */}
+            <div className="space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="font-serif text-xl font-semibold text-[#1C1917]">
+                    Imbue Inscriptions
+                  </h2>
+                  <span className="text-xs text-[#6B6560]">
+                    Select an inscription for full cost, effect, and requirements.
+                  </span>
+                </div>
+                {canPropose && (
+                  <button
+                    type="button"
+                    onClick={() => openNewImbueModal(false)}
+                    className="inline-flex items-center gap-1.5 rounded-sm bg-[#800020] px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-[#66001A]"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    <span>Propose new Imbue Inscription</span>
+                  </button>
+                )}
+              </div>
+
+              {/* Search & Type Filter Bar */}
+              <div className="grid grid-cols-1 gap-2.5 rounded-sm border border-[#EBE6DF] bg-[#FAF9F7] p-3 md:grid-cols-12">
+                <div className="relative md:col-span-9">
+                  <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#A8A29E]" />
+                  <input
+                    type="text"
+                    value={imbueSearch}
+                    onChange={(e) => setImbueSearch(e.target.value)}
+                    placeholder="Search inscriptions, effects, or requirements..."
+                    aria-label="Search imbue inscriptions"
+                    className="w-full rounded-sm border border-[#EBE6DF] bg-white py-1.5 pl-8 pr-3 text-sm text-[#1C1917] placeholder:text-[#A8A29E] focus:border-[#800020] focus:outline-none"
+                  />
+                </div>
+
+                <div className="md:col-span-3">
+                  <select
+                    value={imbueTypeFilter}
+                    onChange={(e) => setImbueTypeFilter(e.target.value as typeof imbueTypeFilter)}
+                    aria-label="Filter inscriptions by type"
+                    className="w-full rounded-sm border border-[#EBE6DF] bg-white px-2.5 py-1.5 text-sm text-[#1C1917] focus:border-[#800020] focus:outline-none"
+                  >
+                    <option value="All">All types</option>
+                    <option value="Rune">Rune</option>
+                    <option value="Glyph">Glyph</option>
+                    <option value="Both">Both</option>
+                  </select>
+                </div>
+              </div>
+
+              {filteredImbues.length === 0 ? (
+                <div className="rounded-sm border border-[#EBE6DF] bg-[#FAF9F7] px-6 py-8 text-center text-xs text-[#6B6560]">
+                  No imbue inscriptions match your search or filter.
+                </div>
+              ) : (
+                <div className="overflow-x-auto rounded-sm border border-[#EBE6DF] bg-white">
+                  <table className="w-full min-w-[680px] border-collapse text-left text-sm">
+                    <thead>
+                      <tr className="border-b border-[#EBE6DF] bg-[#FAF9F7] font-mono text-[10px] uppercase tracking-wider text-[#6B6560]">
+                        <th className="py-2 pl-4 pr-3 font-semibold">Inscription (NL / EN)</th>
+                        <th className="px-3 py-2 font-semibold">Type</th>
+                        <th className="px-3 py-2 font-semibold">Cost</th>
+                        <th className="px-3 py-2 font-semibold">Requirements (NL / EN)</th>
+                        {showStandardImbueActions && (
+                          <th className="px-3 py-2 font-semibold">Actions</th>
+                        )}
+                        <th className="w-8 py-2 pr-3" aria-label="Open inscription details" />
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#EBE6DF]">
+                      {filteredImbues.map((ins) => {
+                        const specificRule = findSpecificRuleItem(
+                          ins.name,
+                          inspectableItems,
+                          undefined,
+                          'imbue'
+                        );
+                        const hasProposal =
+                          specificRule &&
+                          (specificRule.status === 'Under Review' ||
+                            specificRule.status === 'Draft');
+                        return (
+                          <tr
+                            key={ins.name}
+                            onClick={() => setSelectedImbueName(ins.name)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' || e.key === ' ') {
+                                e.preventDefault();
+                                setSelectedImbueName(ins.name);
+                              }
+                            }}
+                            tabIndex={0}
+                            role="button"
+                            aria-label={`View details for ${ins.name}`}
+                            className="group cursor-pointer transition-colors hover:bg-[#FAF9F7] focus:bg-[#FAF9F7] focus:outline-none"
+                          >
+                            <td className="whitespace-nowrap py-2 pl-4 pr-3">
+                              <p className="font-medium text-[#1C1917] group-hover:text-[#800020]">
+                                {ins.name}
+                              </p>
+                              <p className="text-[11px] italic text-[#6B6560]">{ins.nameEn}</p>
+                            </td>
+                            <td className="whitespace-nowrap px-3 py-2 text-xs text-[#444444]">
+                              {ins.type}
+                            </td>
+                            <td className="whitespace-nowrap px-3 py-2 font-mono text-xs text-[#800020] tabular-nums">
+                              {ins.costText}
+                            </td>
+                            <td className="max-w-sm px-3 py-2 text-xs leading-relaxed">
+                              <p className="text-[#444444]">{ins.requirementsNl}</p>
+                              <p className="mt-0.5 italic text-[#6B6560]">{ins.requirementsEn}</p>
+                            </td>
+                            {showStandardImbueActions && (
+                              <td
+                                className="whitespace-nowrap px-3 py-2 text-xs"
+                                onClick={(e) => e.stopPropagation()}
+                              >
+                                <div className="flex items-center gap-1.5">
+                                  {isCommittee && (
+                                    <button
+                                      type="button"
+                                      onClick={() => openEditImbueModal(ins, false)}
+                                      className="inline-flex items-center gap-1 rounded-sm border border-[#EBE6DF] bg-white px-2 py-1 text-[10px] font-medium text-[#6B6560] hover:border-[#800020]/40 hover:text-[#800020]"
+                                      title="Propose rule change"
+                                    >
+                                      <Pencil className="h-3 w-3" />
+                                      <span>Edit</span>
+                                    </button>
+                                  )}
+                                  {isCommittee && (
+                                    <button
+                                      type="button"
+                                      onClick={() => openDeleteImbueModal(ins, false)}
+                                      className="inline-flex items-center gap-1 rounded-sm border border-[#EBE6DF] bg-white px-2 py-1 text-[10px] font-medium text-[#6B6560] transition-colors hover:border-[#DC2626]/40 hover:text-[#DC2626]"
+                                      title="Propose deletion"
+                                    >
+                                      <Trash2 className="h-3 w-3" />
+                                      <span>Delete</span>
+                                    </button>
+                                  )}
+                                  {hasProposal && (
+                                    <button
+                                      type="button"
+                                      onClick={() => setSelectedRuleId(specificRule.id)}
+                                      className="inline-flex items-center gap-1 rounded-sm border border-[#D97706]/40 bg-[#D97706]/10 px-2 py-1 text-[10px] font-semibold text-[#B45309] hover:bg-[#D97706]/20"
+                                      title="Open proposal modal"
+                                    >
+                                      <Megaphone className="h-3 w-3" />
+                                      <span>Proposal</span>
+                                    </button>
+                                  )}
+                                </div>
+                              </td>
+                            )}
+                            <td className="py-2 pr-3 text-right text-[#A8A29E] group-hover:text-[#800020]">
+                              <ChevronRight className="ml-auto h-4 w-4" />
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+
+              {proposedNewStandardImbues.length > 0 && (
+                <div className="space-y-2 rounded-sm border border-[#EBE6DF] bg-[#FAF9F7] p-3.5">
+                  <p className="font-mono text-[10px] font-semibold uppercase tracking-wider text-[#800020]">
+                    Proposed New Imbue Inscriptions ({proposedNewStandardImbues.length})
+                  </p>
+                  <div className="divide-y divide-[#EBE6DF] rounded-sm border border-[#EBE6DF] bg-white">
+                    {proposedNewStandardImbues.map((prop) => (
+                      <div
+                        key={prop.id}
+                        className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 text-xs"
+                      >
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-mono font-semibold text-[#800020]">
+                              {prop.code}
+                            </span>
+                            <span className="font-medium text-[#1C1917]">{prop.titleNl}</span>
+                            <span
+                              className={`rounded-sm border px-1.5 py-0.5 text-[10px] font-medium ${STATUS_STYLES[prop.status]}`}
+                            >
+                              {prop.status}
+                            </span>
+                          </div>
+                          <p className="mt-0.5 truncate text-[#6B6560]">{prop.sourceBook}</p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setSelectedRuleId(prop.id)}
+                          className="inline-flex items-center gap-1 rounded-sm border border-[#D97706]/40 bg-[#D97706]/10 px-2.5 py-1 text-[10px] font-semibold text-[#B45309] hover:bg-[#D97706]/20"
+                        >
+                          <Megaphone className="h-3 w-3" />
+                          <span>Proposal</span>
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
 
-            {/* Search & Type Filter Bar */}
-            <div className="grid grid-cols-1 gap-2.5 rounded-sm border border-[#EBE6DF] bg-[#FAF9F7] p-3 md:grid-cols-12">
-              <div className="relative md:col-span-9">
-                <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#A8A29E]" />
-                <input
-                  type="text"
-                  value={imbueSearch}
-                  onChange={(e) => setImbueSearch(e.target.value)}
-                  placeholder="Search inscriptions, effects, or requirements..."
-                  aria-label="Search imbue inscriptions"
-                  className="w-full rounded-sm border border-[#EBE6DF] bg-white py-1.5 pl-8 pr-3 text-sm text-[#1C1917] placeholder:text-[#A8A29E] focus:border-[#800020] focus:outline-none"
-                />
+            {/* Custom Imbue Inscriptions (Committee only) */}
+            {isCommittee && (
+            <div className="space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="font-serif text-xl font-semibold text-[#1C1917]">
+                    Custom Imbue Inscriptions
+                  </h2>
+                  <p className="text-xs text-[#6B6560]">
+                    Custom inscriptions submitted for rules-committee review.
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <span className="font-mono text-[11px] text-[#6B6560] tabular-nums">
+                    {filteredCustomImbues.length}{' '}
+                    {filteredCustomImbues.length === 1 ? 'entry' : 'entries'}
+                  </span>
+                  {canPropose && (
+                    <button
+                      type="button"
+                      onClick={() => openNewImbueModal(true)}
+                      className="inline-flex items-center gap-1.5 rounded-sm bg-[#800020] px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-[#66001A]"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      <span>Propose new Custom Imbue</span>
+                    </button>
+                  )}
+                </div>
               </div>
 
-              <div className="md:col-span-3">
-                <select
-                  value={imbueTypeFilter}
-                  onChange={(e) => setImbueTypeFilter(e.target.value as typeof imbueTypeFilter)}
-                  aria-label="Filter inscriptions by type"
-                  className="w-full rounded-sm border border-[#EBE6DF] bg-white px-2.5 py-1.5 text-sm text-[#1C1917] focus:border-[#800020] focus:outline-none"
-                >
-                  <option value="All">All types</option>
-                  <option value="Rune">Rune</option>
-                  <option value="Glyph">Glyph</option>
-                  <option value="Both">Both</option>
-                </select>
-              </div>
-            </div>
-
-            {filteredImbues.length === 0 ? (
-              <div className="rounded-sm border border-[#EBE6DF] bg-[#FAF9F7] px-6 py-8 text-center text-xs text-[#6B6560]">
-                No imbue inscriptions match your search or filter.
-              </div>
-            ) : (
               <div className="overflow-x-auto rounded-sm border border-[#EBE6DF] bg-white">
                 <table className="w-full min-w-[680px] border-collapse text-left text-sm">
                   <thead>
@@ -2870,129 +3399,161 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
                       <th className="px-3 py-2 font-semibold">Type</th>
                       <th className="px-3 py-2 font-semibold">Cost</th>
                       <th className="px-3 py-2 font-semibold">Requirements (NL / EN)</th>
+                      {showCustomImbueActions && (
+                        <th className="px-3 py-2 font-semibold">Actions</th>
+                      )}
                       <th className="w-8 py-2 pr-3" aria-label="Open inscription details" />
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[#EBE6DF]">
-                    {filteredImbues.map((ins) => (
-                      <tr
-                        key={ins.name}
-                        onClick={() => setSelectedImbueName(ins.name)}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter' || e.key === ' ') {
-                            e.preventDefault();
-                            setSelectedImbueName(ins.name);
-                          }
-                        }}
-                        tabIndex={0}
-                        role="button"
-                        aria-label={`View details for ${ins.name}`}
-                        className="group cursor-pointer transition-colors hover:bg-[#FAF9F7] focus:bg-[#FAF9F7] focus:outline-none"
-                      >
-                        <td className="whitespace-nowrap py-2 pl-4 pr-3">
-                          <p className="font-medium text-[#1C1917] group-hover:text-[#800020]">
-                            {ins.name}
-                          </p>
-                          <p className="text-[11px] italic text-[#6B6560]">{ins.nameEn}</p>
-                        </td>
-                        <td className="whitespace-nowrap px-3 py-2 text-xs text-[#444444]">
-                          {ins.type}
-                        </td>
-                        <td className="whitespace-nowrap px-3 py-2 font-mono text-xs text-[#800020] tabular-nums">
-                          {ins.costText}
-                        </td>
-                        <td className="max-w-sm px-3 py-2 text-xs leading-relaxed">
-                          <p className="text-[#444444]">{ins.requirementsNl}</p>
-                          <p className="mt-0.5 italic text-[#6B6560]">{ins.requirementsEn}</p>
-                        </td>
-                        <td className="py-2 pr-3 text-right text-[#A8A29E] group-hover:text-[#800020]">
-                          <ChevronRight className="ml-auto h-4 w-4" />
+                    {filteredCustomImbues.length === 0 ? (
+                      <tr>
+                        <td
+                          colSpan={showCustomImbueActions ? 6 : 5}
+                          className="px-4 py-8 text-center text-xs text-[#6B6560]"
+                        >
+                          No custom imbue inscriptions added yet.
                         </td>
                       </tr>
-                    ))}
+                    ) : (
+                      filteredCustomImbues.map((ins) => {
+                        const specificRule = findSpecificRuleItem(
+                          ins.name,
+                          inspectableItems,
+                          undefined,
+                          'imbue'
+                        );
+                        const hasProposal =
+                          specificRule &&
+                          (specificRule.status === 'Under Review' ||
+                            specificRule.status === 'Draft');
+                        return (
+                          <tr
+                            key={ins.name}
+                            onClick={() => setSelectedImbueName(ins.name)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' || e.key === ' ') {
+                                e.preventDefault();
+                                setSelectedImbueName(ins.name);
+                              }
+                            }}
+                            tabIndex={0}
+                            role="button"
+                            aria-label={`View details for ${ins.name}`}
+                            className="group cursor-pointer transition-colors hover:bg-[#FAF9F7] focus:bg-[#FAF9F7] focus:outline-none"
+                          >
+                            <td className="whitespace-nowrap py-2 pl-4 pr-3">
+                              <p className="font-medium text-[#1C1917] group-hover:text-[#800020]">
+                                {ins.name}
+                              </p>
+                              <p className="text-[11px] italic text-[#6B6560]">{ins.nameEn}</p>
+                            </td>
+                            <td className="whitespace-nowrap px-3 py-2 text-xs text-[#444444]">
+                              {ins.type}
+                            </td>
+                            <td className="whitespace-nowrap px-3 py-2 font-mono text-xs text-[#800020] tabular-nums">
+                              {ins.costText}
+                            </td>
+                            <td className="max-w-sm px-3 py-2 text-xs leading-relaxed">
+                              <p className="text-[#444444]">{ins.requirementsNl}</p>
+                              <p className="mt-0.5 italic text-[#6B6560]">{ins.requirementsEn}</p>
+                            </td>
+                            {showCustomImbueActions && (
+                              <td
+                                className="whitespace-nowrap px-3 py-2 text-xs"
+                                onClick={(e) => e.stopPropagation()}
+                              >
+                                <div className="flex items-center gap-1.5">
+                                  {isCommittee && (
+                                    <button
+                                      type="button"
+                                      onClick={() => openEditImbueModal(ins, true)}
+                                      className="inline-flex items-center gap-1 rounded-sm border border-[#EBE6DF] bg-white px-2 py-1 text-[10px] font-medium text-[#6B6560] hover:border-[#800020]/40 hover:text-[#800020]"
+                                      title="Propose rule change"
+                                    >
+                                      <Pencil className="h-3 w-3" />
+                                      <span>Edit</span>
+                                    </button>
+                                  )}
+                                  {isCommittee && (
+                                    <button
+                                      type="button"
+                                      onClick={() => openDeleteImbueModal(ins, true)}
+                                      className="inline-flex items-center gap-1 rounded-sm border border-[#EBE6DF] bg-white px-2 py-1 text-[10px] font-medium text-[#6B6560] transition-colors hover:border-[#DC2626]/40 hover:text-[#DC2626]"
+                                      title="Propose deletion"
+                                    >
+                                      <Trash2 className="h-3 w-3" />
+                                      <span>Delete</span>
+                                    </button>
+                                  )}
+                                  {hasProposal && (
+                                    <button
+                                      type="button"
+                                      onClick={() => setSelectedRuleId(specificRule.id)}
+                                      className="inline-flex items-center gap-1 rounded-sm border border-[#D97706]/40 bg-[#D97706]/10 px-2 py-1 text-[10px] font-semibold text-[#B45309] hover:bg-[#D97706]/20"
+                                      title="Open proposal modal"
+                                    >
+                                      <Megaphone className="h-3 w-3" />
+                                      <span>Proposal</span>
+                                    </button>
+                                  )}
+                                </div>
+                              </td>
+                            )}
+                            <td className="py-2 pr-3 text-right text-[#A8A29E] group-hover:text-[#800020]">
+                              <ChevronRight className="ml-auto h-4 w-4" />
+                            </td>
+                          </tr>
+                        );
+                      })
+                    )}
                   </tbody>
                 </table>
               </div>
+
+              {proposedCustomImbues.length > 0 && (
+                <div className="space-y-2 rounded-sm border border-[#EBE6DF] bg-[#FAF9F7] p-3.5">
+                  <p className="font-mono text-[10px] font-semibold uppercase tracking-wider text-[#800020]">
+                    Proposed Custom Imbue Inscriptions ({proposedCustomImbues.length})
+                  </p>
+                  <div className="divide-y divide-[#EBE6DF] rounded-sm border border-[#EBE6DF] bg-white">
+                    {proposedCustomImbues.map((prop) => (
+                      <div
+                        key={prop.id}
+                        className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 text-xs"
+                      >
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-mono font-semibold text-[#800020]">
+                              {prop.code}
+                            </span>
+                            <span className="font-medium text-[#1C1917]">{prop.titleNl}</span>
+                            <span
+                              className={`rounded-sm border px-1.5 py-0.5 text-[10px] font-medium ${STATUS_STYLES[prop.status]}`}
+                            >
+                              {prop.status}
+                            </span>
+                          </div>
+                          <p className="mt-0.5 truncate text-[#6B6560]">{prop.sourceBook}</p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setSelectedRuleId(prop.id)}
+                          className="inline-flex items-center gap-1 rounded-sm border border-[#D97706]/40 bg-[#D97706]/10 px-2.5 py-1 text-[10px] font-semibold text-[#B45309] hover:bg-[#D97706]/20"
+                        >
+                          <Megaphone className="h-3 w-3" />
+                          <span>Proposal</span>
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
             )}
           </div>
-
-          {/* Custom Imbue Inscriptions */}
-          <div className="space-y-2.5">
-            <div className="flex flex-wrap items-baseline justify-between gap-2">
-              <h2 className="font-serif text-xl font-semibold text-[#1C1917]">
-                Custom Imbue Inscriptions
-              </h2>
-              <span className="font-mono text-[11px] text-[#6B6560] tabular-nums">
-                {filteredCustomImbues.length}{' '}
-                {filteredCustomImbues.length === 1 ? 'entry' : 'entries'}
-              </span>
-            </div>
-
-            <div className="overflow-x-auto rounded-sm border border-[#EBE6DF] bg-white">
-              <table className="w-full min-w-[680px] border-collapse text-left text-sm">
-                <thead>
-                  <tr className="border-b border-[#EBE6DF] bg-[#FAF9F7] font-mono text-[10px] uppercase tracking-wider text-[#6B6560]">
-                    <th className="py-2 pl-4 pr-3 font-semibold">Inscription (NL / EN)</th>
-                    <th className="px-3 py-2 font-semibold">Type</th>
-                    <th className="px-3 py-2 font-semibold">Cost</th>
-                    <th className="px-3 py-2 font-semibold">Requirements (NL / EN)</th>
-                    <th className="w-8 py-2 pr-3" aria-label="Open inscription details" />
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[#EBE6DF]">
-                  {filteredCustomImbues.length === 0 ? (
-                    <tr>
-                      <td
-                        colSpan={5}
-                        className="px-4 py-8 text-center text-xs text-[#6B6560]"
-                      >
-                        No custom imbue inscriptions added yet.
-                      </td>
-                    </tr>
-                  ) : (
-                    filteredCustomImbues.map((ins) => (
-                      <tr
-                        key={ins.name}
-                        onClick={() => setSelectedImbueName(ins.name)}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter' || e.key === ' ') {
-                            e.preventDefault();
-                            setSelectedImbueName(ins.name);
-                          }
-                        }}
-                        tabIndex={0}
-                        role="button"
-                        aria-label={`View details for ${ins.name}`}
-                        className="group cursor-pointer transition-colors hover:bg-[#FAF9F7] focus:bg-[#FAF9F7] focus:outline-none"
-                      >
-                        <td className="whitespace-nowrap py-2 pl-4 pr-3">
-                          <p className="font-medium text-[#1C1917] group-hover:text-[#800020]">
-                            {ins.name}
-                          </p>
-                          <p className="text-[11px] italic text-[#6B6560]">{ins.nameEn}</p>
-                        </td>
-                        <td className="whitespace-nowrap px-3 py-2 text-xs text-[#444444]">
-                          {ins.type}
-                        </td>
-                        <td className="whitespace-nowrap px-3 py-2 font-mono text-xs text-[#800020] tabular-nums">
-                          {ins.costText}
-                        </td>
-                        <td className="max-w-sm px-3 py-2 text-xs leading-relaxed">
-                          <p className="text-[#444444]">{ins.requirementsNl}</p>
-                          <p className="mt-0.5 italic text-[#6B6560]">{ins.requirementsEn}</p>
-                        </td>
-                        <td className="py-2 pr-3 text-right text-[#A8A29E] group-hover:text-[#800020]">
-                          <ChevronRight className="ml-auto h-4 w-4" />
-                        </td>
-                      </tr>
-                    ))
-                  )}
-                </tbody>
-              </table>
-            </div>
-          </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* TAB 6: LANDS, PEOPLES & ARMIES */}
       {subTab === 'lands' && (
@@ -3125,10 +3686,21 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
 
             {/* Modal Body */}
             <div className="flex-1 space-y-5 overflow-y-auto px-6 py-5">
+              {isSelectedRuleDeletion && (
+                <div className="rounded-sm border border-[#DC2626]/30 bg-[#DC2626]/[0.04] px-3.5 py-2.5 text-xs text-[#991B1B]">
+                  <p className="font-mono text-[10px] font-semibold uppercase tracking-wider text-[#B91C1C]">
+                    Deletion Proposal — Existing Item Removal
+                  </p>
+                  <p className="mt-0.5 text-[#444444]">
+                    This proposal requests removing the existing item from the ruleset. The current item text is shown as <span className="font-medium">Before</span> and proposed removal as <span className="font-medium">After</span>.
+                  </p>
+                </div>
+              )}
+
               <div className="space-y-1.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <p className="font-mono text-[10px] font-semibold uppercase tracking-wider text-[#6B6560]">
-                    Ruling Text (NL)
+                    {isSelectedRuleDeletion ? 'Existing Item & Removal (NL)' : 'Ruling Text (NL)'}
                   </p>
                   {selectedRule.status === 'Under Review' && selectedRuleDiff && (
                     <div className="flex items-center gap-2.5">
@@ -3160,82 +3732,15 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
                 {selectedRule.status === 'Under Review' &&
                 showRuleDiff &&
                 selectedRuleDiff ? (
-                  <div className="grid grid-cols-1 gap-3 text-sm md:grid-cols-2">
-                    <div className="rounded-sm border border-[#DC2626]/25 bg-[#DC2626]/[0.03] p-3.5">
-                      <p className="mb-2 font-mono text-[10px] font-semibold uppercase tracking-wider text-[#B91C1C]">
-                        Before
-                      </p>
-                      {selectedRuleDiff.beforeNl ? (
-                        <p className="whitespace-pre-wrap leading-relaxed text-[#444444]">
-                          {selectedRuleDiff.nl.tokens
-                            .filter((t) => t.type !== 'added')
-                            .map((t, idx) =>
-                              t.type === 'removed' ? (
-                                <mark
-                                  key={idx}
-                                  className="rounded-sm bg-[#DC2626]/15 px-0.5 text-[#991B1B] line-through decoration-[#DC2626]/60"
-                                >
-                                  {t.value}
-                                </mark>
-                              ) : (
-                                <React.Fragment key={idx}>{t.value}</React.Fragment>
-                              )
-                            )}
-                        </p>
-                      ) : (
-                        <p className="italic text-[#A8A29E]">No previous content (new entry)</p>
-                      )}
-                    </div>
-
-                    <div className="rounded-sm border border-[#16A34A]/25 bg-[#16A34A]/[0.03] p-3.5">
-                      <p className="mb-2 font-mono text-[10px] font-semibold uppercase tracking-wider text-[#15803D]">
-                        Proposed
-                      </p>
-                      {selectedRule.contentNl ? (
-                        <p className="whitespace-pre-wrap leading-relaxed text-[#444444]">
-                          {selectedRuleDiff.nl.tokens
-                            .filter((t) => t.type !== 'removed')
-                            .map((t, idx) =>
-                              t.type === 'added' ? (
-                                <mark
-                                  key={idx}
-                                  className="rounded-sm bg-[#16A34A]/15 px-0.5 text-[#14532D]"
-                                >
-                                  {t.value}
-                                </mark>
-                              ) : (
-                                <React.Fragment key={idx}>{t.value}</React.Fragment>
-                              )
-                            )}
-                        </p>
-                      ) : (
-                        <p className="italic text-[#A8A29E]">Removed content</p>
-                      )}
-                    </div>
-                  </div>
-                ) : (
-                  <p className="whitespace-pre-wrap text-sm leading-relaxed text-[#1C1917]">
-                    {selectedRule.contentNl}
-                  </p>
-                )}
-              </div>
-
-              {selectedRule.contentEn && (
-                <div className="space-y-1.5 border-t border-[#EBE6DF] pt-4">
-                  <p className="font-mono text-[10px] font-semibold uppercase tracking-wider text-[#6B6560]">
-                    English Subtext
-                  </p>
-                  {selectedRule.status === 'Under Review' &&
-                  showRuleDiff &&
-                  selectedRuleDiff?.en ? (
-                    <div className="grid grid-cols-1 gap-3 text-sm italic md:grid-cols-2">
+                  <div className="space-y-3">
+                    <div className="grid grid-cols-1 gap-3 text-sm md:grid-cols-2">
                       <div className="rounded-sm border border-[#DC2626]/25 bg-[#DC2626]/[0.03] p-3.5">
-                        <p className="mb-2 font-mono text-[10px] font-semibold not-italic uppercase tracking-wider text-[#B91C1C]">
-                          Before
+                        <p className="mb-2 font-mono text-[10px] font-semibold uppercase tracking-wider text-[#B91C1C]">
+                          {isSelectedRuleDeletion ? 'Before (Existing Item)' : 'Before'}
                         </p>
-                        {selectedRuleDiff.beforeEn ? (
+                        {selectedRuleDiff.beforeNl ? (
                           <p className="whitespace-pre-wrap leading-relaxed text-[#444444]">
-                            {selectedRuleDiff.en.tokens
+                            {selectedRuleDiff.nl.tokens
                               .filter((t) => t.type !== 'added')
                               .map((t, idx) =>
                                 t.type === 'removed' ? (
@@ -3251,17 +3756,23 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
                               )}
                           </p>
                         ) : (
-                          <p className="text-[#A8A29E]">No previous content (new entry)</p>
+                          <p className="italic text-[#A8A29E]">No previous content (new entry)</p>
                         )}
                       </div>
 
-                      <div className="rounded-sm border border-[#16A34A]/25 bg-[#16A34A]/[0.03] p-3.5">
-                        <p className="mb-2 font-mono text-[10px] font-semibold not-italic uppercase tracking-wider text-[#15803D]">
-                          Proposed
+                      <div className={`rounded-sm border p-3.5 ${
+                        isSelectedRuleDeletion
+                          ? 'border-[#DC2626]/25 bg-[#FAF9F7]'
+                          : 'border-[#16A34A]/25 bg-[#16A34A]/[0.03]'
+                      }`}>
+                        <p className={`mb-2 font-mono text-[10px] font-semibold uppercase tracking-wider ${
+                          isSelectedRuleDeletion ? 'text-[#B91C1C]' : 'text-[#15803D]'
+                        }`}>
+                          {isSelectedRuleDeletion ? 'After (Proposed Deletion)' : 'Proposed'}
                         </p>
-                        {selectedRule.contentEn ? (
+                        {!isSelectedRuleDeletion && selectedRule.contentNl ? (
                           <p className="whitespace-pre-wrap leading-relaxed text-[#444444]">
-                            {selectedRuleDiff.en.tokens
+                            {selectedRuleDiff.nl.tokens
                               .filter((t) => t.type !== 'removed')
                               .map((t, idx) =>
                                 t.type === 'added' ? (
@@ -3277,9 +3788,135 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
                               )}
                           </p>
                         ) : (
-                          <p className="text-[#A8A29E]">Removed content</p>
+                          <p className={`italic ${isSelectedRuleDeletion ? 'text-[#991B1B]' : 'text-[#A8A29E]'}`}>
+                            {isSelectedRuleDeletion
+                              ? 'Proposed for deletion — existing item will be removed.'
+                              : 'Removed content'}
+                          </p>
                         )}
                       </div>
+                    </div>
+
+                    {isSelectedRuleDeletion && selectedRule.contentNl && (
+                      <div className="rounded-sm border border-[#EBE6DF] bg-[#FAF9F7] p-3.5 text-xs">
+                        <p className="mb-1.5 font-mono text-[10px] font-semibold uppercase tracking-wider text-[#6B6560]">
+                          Proposal Note &amp; Linked Details (NL)
+                        </p>
+                        <p className="whitespace-pre-wrap leading-relaxed text-[#444444]">
+                          {selectedRule.contentNl}
+                        </p>
+                      </div>
+                    )}
+                  </div>
+                ) : isSelectedRuleDeletion && selectedRuleBaseline?.beforeNl ? (
+                  <div className="space-y-3">
+                    <div className="rounded-sm border border-[#DC2626]/25 bg-[#DC2626]/[0.03] p-3.5 text-sm">
+                      <p className="mb-1.5 font-mono text-[10px] font-semibold uppercase tracking-wider text-[#B91C1C]">
+                        Existing Item Proposed for Deletion
+                      </p>
+                      <p className="whitespace-pre-wrap leading-relaxed text-[#991B1B] line-through decoration-[#DC2626]/50">
+                        {selectedRuleBaseline.beforeNl}
+                      </p>
+                    </div>
+                    <div className="rounded-sm border border-[#EBE6DF] bg-[#FAF9F7] p-3.5 text-xs">
+                      <p className="mb-1.5 font-mono text-[10px] font-semibold uppercase tracking-wider text-[#6B6560]">
+                        Proposal Note &amp; Linked Details (NL)
+                      </p>
+                      <p className="whitespace-pre-wrap leading-relaxed text-[#444444]">
+                        {selectedRule.contentNl}
+                      </p>
+                    </div>
+                  </div>
+                ) : (
+                  <p className="whitespace-pre-wrap text-sm leading-relaxed text-[#1C1917]">
+                    {selectedRule.contentNl}
+                  </p>
+                )}
+              </div>
+
+              {selectedRule.contentEn && (
+                <div className="space-y-1.5 border-t border-[#EBE6DF] pt-4">
+                  <p className="font-mono text-[10px] font-semibold uppercase tracking-wider text-[#6B6560]">
+                    {isSelectedRuleDeletion ? 'Existing Item & Removal (EN)' : 'English Subtext'}
+                  </p>
+                  {selectedRule.status === 'Under Review' &&
+                  showRuleDiff &&
+                  selectedRuleDiff?.en ? (
+                    <div className="space-y-3">
+                      <div className="grid grid-cols-1 gap-3 text-sm italic md:grid-cols-2">
+                        <div className="rounded-sm border border-[#DC2626]/25 bg-[#DC2626]/[0.03] p-3.5">
+                          <p className="mb-2 font-mono text-[10px] font-semibold not-italic uppercase tracking-wider text-[#B91C1C]">
+                            {isSelectedRuleDeletion ? 'Before (Existing Item)' : 'Before'}
+                          </p>
+                          {selectedRuleDiff.beforeEn ? (
+                            <p className="whitespace-pre-wrap leading-relaxed text-[#444444]">
+                              {selectedRuleDiff.en.tokens
+                                .filter((t) => t.type !== 'added')
+                                .map((t, idx) =>
+                                  t.type === 'removed' ? (
+                                    <mark
+                                      key={idx}
+                                      className="rounded-sm bg-[#DC2626]/15 px-0.5 text-[#991B1B] line-through decoration-[#DC2626]/60"
+                                    >
+                                      {t.value}
+                                    </mark>
+                                  ) : (
+                                    <React.Fragment key={idx}>{t.value}</React.Fragment>
+                                  )
+                                )}
+                            </p>
+                          ) : (
+                            <p className="text-[#A8A29E]">No previous content (new entry)</p>
+                          )}
+                        </div>
+
+                        <div className={`rounded-sm border p-3.5 ${
+                          isSelectedRuleDeletion
+                            ? 'border-[#DC2626]/25 bg-[#FAF9F7]'
+                            : 'border-[#16A34A]/25 bg-[#16A34A]/[0.03]'
+                        }`}>
+                          <p className={`mb-2 font-mono text-[10px] font-semibold not-italic uppercase tracking-wider ${
+                            isSelectedRuleDeletion ? 'text-[#B91C1C]' : 'text-[#15803D]'
+                          }`}>
+                            {isSelectedRuleDeletion ? 'After (Proposed Deletion)' : 'Proposed'}
+                          </p>
+                          {!isSelectedRuleDeletion && selectedRule.contentEn ? (
+                            <p className="whitespace-pre-wrap leading-relaxed text-[#444444]">
+                              {selectedRuleDiff.en.tokens
+                                .filter((t) => t.type !== 'removed')
+                                .map((t, idx) =>
+                                  t.type === 'added' ? (
+                                    <mark
+                                      key={idx}
+                                      className="rounded-sm bg-[#16A34A]/15 px-0.5 text-[#14532D]"
+                                    >
+                                      {t.value}
+                                    </mark>
+                                  ) : (
+                                    <React.Fragment key={idx}>{t.value}</React.Fragment>
+                                  )
+                                )}
+                            </p>
+                          ) : (
+                            <p className={isSelectedRuleDeletion ? 'text-[#991B1B]' : 'text-[#A8A29E]'}>
+                              {isSelectedRuleDeletion
+                                ? 'Proposed for deletion — existing item will be removed.'
+                                : 'Removed content'}
+                            </p>
+                          )}
+                        </div>
+                      </div>
+
+                      {isSelectedRuleDeletion && selectedRule.contentEn && (
+                        <div className="rounded-sm border border-[#EBE6DF] bg-[#FAF9F7] p-3.5 text-xs not-italic">
+                          <p className="mb-1.5 font-mono text-[10px] font-semibold uppercase tracking-wider text-[#6B6560]">
+                            Proposal Note &amp; Linked Details (EN)
+                          </p>
+                          <p className="whitespace-pre-wrap italic leading-relaxed text-[#444444]">
+                            {selectedRule.contentEn}
+                          </p>
+                        </div>
+                      )}
                     </div>
                   ) : (
                     <p className="whitespace-pre-wrap text-sm italic leading-relaxed text-[#444444]">
@@ -3307,6 +3944,45 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
                         <span className="font-mono text-[11px] text-[#800020] tabular-nums">
                           {mat.inspirationCost} Insp, +{mat.imbueCap} Cap
                         </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {selectedRuleAffectedMundaneItems.length > 0 && (
+                <div className={`space-y-2 rounded-sm border p-3.5 ${
+                  isSelectedRuleDeletion
+                    ? 'border-[#D97706]/40 bg-[#D97706]/[0.05]'
+                    : 'border-[#EBE6DF] bg-[#FAF9F7]'
+                }`}>
+                  <p className={`font-mono text-[10px] font-semibold uppercase tracking-wider ${
+                    isSelectedRuleDeletion ? 'text-[#B45309]' : 'text-[#6B6560]'
+                  }`}>
+                    {isSelectedRuleDeletion
+                      ? `Affected / Linked Mundane Items (${selectedRuleAffectedMundaneItems.length})`
+                      : `Linked Mundane Items Using This Material (${selectedRuleAffectedMundaneItems.length})`}
+                  </p>
+                  <div className="flex flex-wrap gap-2">
+                    {selectedRuleAffectedMundaneItems.map((rec) => (
+                      <div
+                        key={rec.key}
+                        className="rounded-sm border border-[#EBE6DF] bg-white px-2.5 py-1.5 text-xs"
+                      >
+                        <span className="font-mono text-[10px] font-semibold text-[#800020]">
+                          {rec.code}
+                        </span>
+                        <span className="mx-1.5 text-[#EBE6DF]">·</span>
+                        <span className="font-semibold text-[#1C1917]">{rec.name}</span>
+                        <span className="mx-1.5 text-[#EBE6DF]">·</span>
+                        <span className="text-[#6B6560]">{rec.requiredSkill}</span>
+                        <span className="mx-1.5 text-[#EBE6DF]">·</span>
+                        <span className="font-mono text-[11px] text-[#444444]">{rec.cost}</span>
+                        {rec.source === 'proposal' && (
+                          <span className="ml-1.5 rounded-sm border border-[#D97706]/30 bg-[#D97706]/10 px-1 py-0.5 font-mono text-[9px] font-semibold uppercase text-[#B45309]">
+                            {rec.proposalStatus ?? 'Proposal'}
+                          </span>
+                        )}
                       </div>
                     ))}
                   </div>
@@ -3882,7 +4558,57 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
               )}
             </div>
 
-            <div className="flex justify-end border-t border-[#EBE6DF] bg-[#FAF9F7] px-6 py-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#EBE6DF] bg-[#FAF9F7] px-6 py-3.5">
+              <div className="flex flex-wrap items-center gap-2">
+                {currentUser.roles.includes('Committee') && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const target = selectedImbue;
+                      const isCustom = CUSTOM_IMBUE_INSCRIPTIONS.some(
+                        (c) => c.name === target.name
+                      );
+                      setSelectedImbueName(null);
+                      openEditImbueModal(target, isCustom);
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-sm border border-[#800020] bg-white px-3 py-1.5 text-xs font-semibold text-[#800020] hover:bg-[#800020]/5"
+                  >
+                    <Pencil className="h-3.5 w-3.5" />
+                    <span>Edit</span>
+                  </button>
+                )}
+                {currentUser.roles.includes('Committee') && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const target = selectedImbue;
+                      const isCustom = CUSTOM_IMBUE_INSCRIPTIONS.some(
+                        (c) => c.name === target.name
+                      );
+                      setSelectedImbueName(null);
+                      openDeleteImbueModal(target, isCustom);
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-sm border border-[#EBE6DF] bg-white px-3 py-1.5 text-xs font-medium text-[#6B6560] hover:border-[#DC2626]/40 hover:text-[#DC2626]"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    <span>Delete</span>
+                  </button>
+                )}
+                {selectedImbueProposal && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const propId = selectedImbueProposal.id;
+                      setSelectedImbueName(null);
+                      setSelectedRuleId(propId);
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-sm border border-[#D97706]/40 bg-[#D97706]/10 px-3 py-1.5 text-xs font-semibold text-[#B45309] hover:bg-[#D97706]/20"
+                  >
+                    <Megaphone className="h-3.5 w-3.5" />
+                    <span>Proposal ({selectedImbueProposal.status})</span>
+                  </button>
+                )}
+              </div>
               <button
                 type="button"
                 onClick={() => setSelectedImbueName(null)}
@@ -3939,6 +4665,67 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
             </div>
 
             <div className="flex-1 space-y-4 overflow-y-auto px-6 py-5">
+              {proposingTarget.sourceType === 'RuleDeletion' && (
+                <div className="rounded-sm border border-[#DC2626]/30 bg-[#DC2626]/[0.04] p-3.5 text-xs">
+                  <p className="font-mono text-[10px] font-semibold uppercase tracking-wider text-[#B91C1C]">
+                    Existing Item Proposed for Deletion
+                  </p>
+                  <p className="mt-1.5 whitespace-pre-wrap leading-relaxed text-[#991B1B] line-through decoration-[#DC2626]/50">
+                    {proposingTarget.descriptionNl}
+                  </p>
+                </div>
+              )}
+
+              {proposingTarget.sourceType === 'RuleDeletion' &&
+                proposingTarget.materialName && (
+                  proposingTarget.affectedMundaneItems &&
+                  proposingTarget.affectedMundaneItems.length > 0 ? (
+                    <div className="space-y-2 rounded-sm border border-[#D97706]/40 bg-[#D97706]/[0.06] p-3.5 text-xs">
+                      <p className="font-mono text-[10px] font-semibold uppercase tracking-wider text-[#B45309]">
+                        Material In Use — Linked Mundane Items (
+                        {proposingTarget.affectedMundaneItems.length})
+                      </p>
+                      <p className="text-[#444444]">
+                        <span className="font-semibold text-[#1C1917]">
+                          {proposingTarget.materialName}
+                        </span>{' '}
+                        is currently used by the following Mundane Item recipes. They are automatically listed and linked in this deletion proposal:
+                      </p>
+                      <div className="space-y-1.5 pt-1">
+                        {proposingTarget.affectedMundaneItems.map((rec) => (
+                          <div
+                            key={rec.key}
+                            className="flex flex-wrap items-center justify-between gap-2 rounded-sm border border-[#EBE6DF] bg-white px-2.5 py-1.5"
+                          >
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="font-mono text-[10px] font-semibold text-[#800020]">
+                                {rec.code}
+                              </span>
+                              <span className="font-semibold text-[#1C1917]">{rec.name}</span>
+                              {rec.source === 'proposal' && (
+                                <span className="rounded-sm border border-[#D97706]/30 bg-[#D97706]/10 px-1 py-0.5 font-mono text-[9px] font-semibold uppercase text-[#B45309]">
+                                  {rec.proposalStatus ?? 'Proposal'}
+                                </span>
+                              )}
+                            </div>
+                            <span className="font-mono text-[11px] text-[#6B6560]">
+                              {rec.requiredSkill} · {rec.cost}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="rounded-sm border border-[#EBE6DF] bg-[#FAF9F7] px-3.5 py-2.5 text-xs text-[#6B6560]">
+                      In-use check: no Mundane Item recipes currently reference{' '}
+                      <span className="font-semibold text-[#1C1917]">
+                        {proposingTarget.materialName}
+                      </span>
+                      .
+                    </div>
+                  )
+                )}
+
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div>
                   <label className="mb-1 block text-xs font-medium text-[#444444]">Rule Code</label>
@@ -3983,7 +4770,11 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
               </div>
 
               <div>
-                <label className="mb-1 block text-xs font-medium text-[#444444]">Dutch Rule Text</label>
+                <label className="mb-1 block text-xs font-medium text-[#444444]">
+                  {proposingTarget.sourceType === 'RuleDeletion'
+                    ? 'Deletion Rationale & Linked Details (NL)'
+                    : 'Dutch Rule Text'}
+                </label>
                 <textarea
                   required
                   rows={4}
@@ -3994,7 +4785,11 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
               </div>
 
               <div>
-                <label className="mb-1 block text-xs font-medium text-[#444444]">English Rule Text</label>
+                <label className="mb-1 block text-xs font-medium text-[#444444]">
+                  {proposingTarget.sourceType === 'RuleDeletion'
+                    ? 'Deletion Rationale & Linked Details (EN)'
+                    : 'English Rule Text'}
+                </label>
                 <textarea
                   rows={3}
                   value={propContentEn}
@@ -4421,6 +5216,259 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
               <button
                 type="button"
                 onClick={() => setCraftingModal(null)}
+                className="rounded-sm border border-[#EBE6DF] bg-white px-4 py-1.5 text-xs font-medium text-[#444444]"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="rounded-sm bg-[#800020] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#650016]"
+              >
+                Submit as Draft Proposal
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Structured Imbue Inscription Proposal Modal */}
+      {imbueModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#1C1917]/50 p-4 backdrop-blur-[1px]"
+          onClick={() => setImbueModal(null)}
+        >
+          <form
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="imbue-proposal-modal-title"
+            onSubmit={handleImbueProposalSubmit}
+            onClick={(e) => e.stopPropagation()}
+            className="flex max-h-[88vh] w-full max-w-2xl flex-col overflow-hidden rounded-sm border border-[#EBE6DF] bg-white shadow-xl"
+          >
+            <div className="flex items-start justify-between gap-4 border-b border-[#EBE6DF] bg-[#FAF9F7] px-6 py-4">
+              <div className="space-y-0.5">
+                <p className="font-mono text-[10px] font-semibold uppercase tracking-[0.16em] text-[#800020]">
+                  {imbueModal.isNew ? 'New Draft Proposal' : 'Propose Change (Draft)'}
+                </p>
+                <h2
+                  id="imbue-proposal-modal-title"
+                  className="font-serif text-2xl font-bold text-[#1C1917]"
+                >
+                  {imbueModal.isNew
+                    ? imbueModal.isCustom
+                      ? 'Propose New Custom Imbue'
+                      : 'Propose New Imbue Inscription'
+                    : `Edit Imbue: ${imbueModal.targetName}`}
+                </h2>
+                <p className="text-xs text-[#6B6560]">
+                  Submitted as a <span className="font-mono">Draft</span> proposal in{' '}
+                  <span className="font-medium text-[#1C1917]">Ambacht &amp; Imbues</span>.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setImbueModal(null)}
+                aria-label="Close modal"
+                className="rounded-sm border border-transparent p-1.5 text-[#6B6560] transition-colors hover:border-[#EBE6DF] hover:bg-white hover:text-[#1C1917]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="flex-1 space-y-4 overflow-y-auto px-6 py-5">
+              {imbueModal.isNew && isCommitteeUser && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-sm border border-[#EBE6DF] bg-[#FAF9F7] px-3 py-2 text-xs">
+                  <span className="font-medium text-[#444444]">Target Registry</span>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setImbueModal({ ...imbueModal, isCustom: false });
+                        if (!imbueCodeTouched) {
+                          setImbueCode(
+                            buildImbueCode(imbueName || 'CUSTOM', {
+                              isCustom: false,
+                              isNew: true,
+                            })
+                          );
+                        }
+                      }}
+                      className={`rounded-sm border px-2.5 py-1 text-xs font-medium ${
+                        !imbueModal.isCustom
+                          ? 'border-[#800020] bg-[#800020] text-white'
+                          : 'border-[#EBE6DF] bg-white text-[#444444]'
+                      }`}
+                    >
+                      Imbue Inscriptions
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setImbueModal({ ...imbueModal, isCustom: true });
+                        if (!imbueCodeTouched) {
+                          setImbueCode(
+                            buildImbueCode(imbueName || 'CUSTOM', {
+                              isCustom: true,
+                              isNew: true,
+                            })
+                          );
+                        }
+                      }}
+                      className={`rounded-sm border px-2.5 py-1 text-xs font-medium ${
+                        imbueModal.isCustom
+                          ? 'border-[#800020] bg-[#800020] text-white'
+                          : 'border-[#EBE6DF] bg-white text-[#444444]'
+                      }`}
+                    >
+                      Custom Imbue Inscriptions
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-[#444444]">
+                    Inscription Name (NL) *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={imbueName}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setImbueName(val);
+                      if (!imbueCodeTouched) {
+                        setImbueCode(
+                          buildImbueCode(val, {
+                            isCustom: imbueModal.isCustom,
+                            isNew: imbueModal.isNew,
+                          })
+                        );
+                      }
+                    }}
+                    placeholder="e.g. Graveer schildslag"
+                    className="w-full rounded-sm border border-[#EBE6DF] px-3 py-1.5 text-sm focus:border-[#800020] focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-[#444444]">
+                    English Name
+                  </label>
+                  <input
+                    type="text"
+                    value={imbueNameEn}
+                    onChange={(e) => setImbueNameEn(e.target.value)}
+                    placeholder="e.g. Inscribe Shield Bash"
+                    className="w-full rounded-sm border border-[#EBE6DF] px-3 py-1.5 text-sm focus:border-[#800020] focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-[#444444]">
+                    Type *
+                  </label>
+                  <select
+                    value={imbueType}
+                    onChange={(e) => setImbueType(e.target.value as ImbueTypeOption)}
+                    className="w-full rounded-sm border border-[#EBE6DF] bg-white px-3 py-1.5 text-sm focus:border-[#800020] focus:outline-none"
+                  >
+                    <option value="Both">Both (Rune &amp; Glyph)</option>
+                    <option value="Rune">Rune</option>
+                    <option value="Glyph">Glyph</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-[#444444]">
+                    Cap Cost *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={imbueCostText}
+                    onChange={(e) => setImbueCostText(e.target.value)}
+                    placeholder="e.g. 16 or 16 × XP-kosten"
+                    className="w-full rounded-sm border border-[#EBE6DF] px-3 py-1.5 font-mono text-sm focus:border-[#800020] focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-[#444444]">
+                    Rule Code
+                  </label>
+                  <input
+                    type="text"
+                    value={imbueCode}
+                    onChange={(e) => {
+                      setImbueCodeTouched(true);
+                      setImbueCode(e.target.value);
+                    }}
+                    className="w-full rounded-sm border border-[#EBE6DF] px-3 py-1.5 font-mono text-sm focus:border-[#800020] focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-medium text-[#444444]">
+                  Effect (NL) *
+                </label>
+                <textarea
+                  required
+                  rows={3}
+                  value={imbueEffectNl}
+                  onChange={(e) => setImbueEffectNl(e.target.value)}
+                  placeholder="Dutch mechanical effect, activation trigger, and frequency..."
+                  className="w-full rounded-sm border border-[#EBE6DF] px-3 py-2 text-sm leading-relaxed focus:border-[#800020] focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-medium text-[#444444]">
+                  Effect (EN)
+                </label>
+                <textarea
+                  rows={2}
+                  value={imbueEffectEn}
+                  onChange={(e) => setImbueEffectEn(e.target.value)}
+                  placeholder="English translation (defaults to NL if omitted)..."
+                  className="w-full rounded-sm border border-[#EBE6DF] px-3 py-2 text-sm leading-relaxed focus:border-[#800020] focus:outline-none"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-[#444444]">
+                    Requirements (NL) *
+                  </label>
+                  <textarea
+                    required
+                    rows={2}
+                    value={imbueReqNl}
+                    onChange={(e) => setImbueReqNl(e.target.value)}
+                    placeholder="e.g. 1 imbuer kent een spreuk die..."
+                    className="w-full rounded-sm border border-[#EBE6DF] px-3 py-2 text-sm leading-relaxed focus:border-[#800020] focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-[#444444]">
+                    Requirements (EN)
+                  </label>
+                  <textarea
+                    rows={2}
+                    value={imbueReqEn}
+                    onChange={(e) => setImbueReqEn(e.target.value)}
+                    placeholder="English requirement (defaults to NL if omitted)..."
+                    className="w-full rounded-sm border border-[#EBE6DF] px-3 py-2 text-sm leading-relaxed focus:border-[#800020] focus:outline-none"
+                  />
+                </div>
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2 border-t border-[#EBE6DF] bg-[#FAF9F7] px-6 py-3.5">
+              <button
+                type="button"
+                onClick={() => setImbueModal(null)}
                 className="rounded-sm border border-[#EBE6DF] bg-white px-4 py-1.5 text-xs font-medium text-[#444444]"
               >
                 Cancel

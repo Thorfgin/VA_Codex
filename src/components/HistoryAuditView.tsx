@@ -24,7 +24,11 @@ import {
   isItemOwner,
   isRefereeOnlyDraftViewer,
 } from '../types';
-import { computeWordDiff } from '../utils/wordDiff';
+import {
+  computeWordDiff,
+  isDeletionRevision,
+  resolveProposalBaseline,
+} from '../utils/wordDiff';
 
 interface HistoryAuditViewProps {
   revisions: ItemRevision[];
@@ -75,7 +79,11 @@ export const HistoryAuditView: React.FC<HistoryAuditViewProps> = ({
   const isRefereeOnly = isRefereeOnlyDraftViewer(currentUser, roleDefinitions);
 
   const visibleRevisions = useMemo(() => {
+    const isCommitteeUser = currentUser.roles.includes('Committee');
     return revisions.filter((rev) => {
+      if (rev.itemCode.toUpperCase().startsWith('VA-IMB-CUST-') && !isCommitteeUser) {
+        return false;
+      }
       const linkedItem = items.find((i) => i.id === rev.itemId);
       if (isRefereeOnly) {
         if (linkedItem) {
@@ -128,13 +136,62 @@ export const HistoryAuditView: React.FC<HistoryAuditViewProps> = ({
     [visibleChangelogs, selectedChangelogId]
   );
 
-  const activeDiff = useMemo(() => {
+  const revisionComparison = useMemo(() => {
     if (!selectedRevision) return null;
-    const before = selectedRevision.beforeValue ?? '';
-    const after = selectedRevision.afterValue ?? '';
-    if (!before && !after) return null;
-    return computeWordDiff(before, after);
-  }, [selectedRevision]);
+    const linkedItem = items.find((i) => i.id === selectedRevision.itemId) ?? null;
+    const isDel = isDeletionRevision(selectedRevision, linkedItem);
+
+    let before = selectedRevision.beforeValue ?? '';
+    let after = selectedRevision.afterValue ?? '';
+    let proposalNote = '';
+
+    if (isDel) {
+      if (!before) {
+        const lookupItem: RulesetItem = linkedItem ?? {
+          id: selectedRevision.itemId,
+          code: selectedRevision.itemCode,
+          titleNl: selectedRevision.itemTitle,
+          titleEn: '',
+          category: 'Spelregels',
+          sourceBook: '',
+          version: selectedRevision.rulesetVersion,
+          status: 'Draft',
+          contentNl: selectedRevision.afterValue ?? '',
+          contentEn: '',
+          tags: [],
+          updatedAt: selectedRevision.createdAt,
+          updatedBy: selectedRevision.authorName,
+          votesFor: 0,
+          votesAgainst: 0,
+          votesAbstain: 0,
+        };
+        const baseline = resolveProposalBaseline(lookupItem, items, revisions);
+        before = baseline.beforeNl || selectedRevision.afterValue || '';
+      }
+      if (selectedRevision.afterValue && selectedRevision.afterValue !== before) {
+        proposalNote = selectedRevision.afterValue;
+      } else if (linkedItem?.contentNl && linkedItem.contentNl !== before) {
+        proposalNote = linkedItem.contentNl;
+      }
+      after = '';
+    }
+
+    const displaySummary =
+      isDel && /^Proposed new draft ruling/i.test(selectedRevision.summary)
+        ? `Proposed deletion of existing item (${selectedRevision.itemCode}).`
+        : selectedRevision.summary;
+
+    return {
+      isDel,
+      before,
+      after,
+      proposalNote,
+      displaySummary,
+      diff: before || after ? computeWordDiff(before, after) : null,
+    };
+  }, [selectedRevision, items, revisions]);
+
+  const activeDiff = revisionComparison?.diff ?? null;
 
   useEffect(() => {
     const isModalOpen = Boolean(selectedRevisionId || selectedChangelogId);
@@ -363,7 +420,14 @@ export const HistoryAuditView: React.FC<HistoryAuditViewProps> = ({
                       <p className="truncate font-medium text-[#1C1917] group-hover:text-[#800020]">
                         {rev.itemTitle}
                       </p>
-                      <p className="truncate text-xs text-[#6B6560]">{rev.summary}</p>
+                      <p className="truncate text-xs text-[#6B6560]">
+                        {isDeletionRevision(
+                          rev,
+                          items.find((i) => i.id === rev.itemId) ?? null
+                        ) && /^Proposed new draft ruling/i.test(rev.summary)
+                          ? `Proposed deletion of existing item (${rev.itemCode}).`
+                          : rev.summary}
+                      </p>
                     </td>
                     <td className="whitespace-nowrap px-3 py-2.5">
                       <div className="flex items-center gap-1.5">
@@ -519,11 +583,18 @@ export const HistoryAuditView: React.FC<HistoryAuditViewProps> = ({
             <div className="flex-1 space-y-5 overflow-y-auto px-6 py-5">
               {/* Summary */}
               <div className="space-y-1">
-                <p className="font-mono text-[10px] font-semibold uppercase tracking-wider text-[#6B6560]">
-                  Change Summary
-                </p>
+                <div className="flex flex-wrap items-center gap-2">
+                  <p className="font-mono text-[10px] font-semibold uppercase tracking-wider text-[#6B6560]">
+                    Change Summary
+                  </p>
+                  {revisionComparison?.isDel && (
+                    <span className="rounded-sm border border-[#DC2626]/30 bg-[#DC2626]/5 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#B91C1C]">
+                      Deletion Proposal
+                    </span>
+                  )}
+                </div>
                 <p className="text-sm leading-relaxed text-[#1C1917]">
-                  {selectedRevision.summary}
+                  {revisionComparison?.displaySummary ?? selectedRevision.summary}
                 </p>
               </div>
 
@@ -615,9 +686,9 @@ export const HistoryAuditView: React.FC<HistoryAuditViewProps> = ({
                     <div className="grid grid-cols-1 gap-3 text-xs md:grid-cols-2">
                       <div className="rounded-sm border border-[#DC2626]/25 bg-[#DC2626]/[0.03] p-3.5">
                         <p className="mb-2 font-mono text-[10px] font-semibold uppercase tracking-wider text-[#B91C1C]">
-                          Before
+                          {revisionComparison?.isDel ? 'Before (Existing Item)' : 'Before'}
                         </p>
-                        {selectedRevision.beforeValue ? (
+                        {revisionComparison?.before ? (
                           <p className="whitespace-pre-wrap leading-relaxed text-[#444444]">
                             {activeDiff.tokens
                               .filter((t) => t.type !== 'added')
@@ -639,11 +710,17 @@ export const HistoryAuditView: React.FC<HistoryAuditViewProps> = ({
                         )}
                       </div>
 
-                      <div className="rounded-sm border border-[#16A34A]/25 bg-[#16A34A]/[0.03] p-3.5">
-                        <p className="mb-2 font-mono text-[10px] font-semibold uppercase tracking-wider text-[#15803D]">
-                          After
+                      <div className={`rounded-sm border p-3.5 ${
+                        revisionComparison?.isDel
+                          ? 'border-[#DC2626]/25 bg-[#FAF9F7]'
+                          : 'border-[#16A34A]/25 bg-[#16A34A]/[0.03]'
+                      }`}>
+                        <p className={`mb-2 font-mono text-[10px] font-semibold uppercase tracking-wider ${
+                          revisionComparison?.isDel ? 'text-[#B91C1C]' : 'text-[#15803D]'
+                        }`}>
+                          {revisionComparison?.isDel ? 'After (Proposed Deletion)' : 'After'}
                         </p>
-                        {selectedRevision.afterValue ? (
+                        {revisionComparison?.after ? (
                           <p className="whitespace-pre-wrap leading-relaxed text-[#444444]">
                             {activeDiff.tokens
                               .filter((t) => t.type !== 'removed')
@@ -661,7 +738,13 @@ export const HistoryAuditView: React.FC<HistoryAuditViewProps> = ({
                               )}
                           </p>
                         ) : (
-                          <p className="italic text-[#A8A29E]">Removed content</p>
+                          <p className={`italic ${
+                            revisionComparison?.isDel ? 'text-[#991B1B]' : 'text-[#A8A29E]'
+                          }`}>
+                            {revisionComparison?.isDel
+                              ? 'Proposed for deletion — existing item will be removed.'
+                              : 'Removed content'}
+                          </p>
                         )}
                       </div>
                     </div>
@@ -691,6 +774,17 @@ export const HistoryAuditView: React.FC<HistoryAuditViewProps> = ({
                           }
                           return <React.Fragment key={idx}>{t.value}</React.Fragment>;
                         })}
+                      </p>
+                    </div>
+                  )}
+
+                  {revisionComparison?.isDel && revisionComparison.proposalNote && (
+                    <div className="rounded-sm border border-[#EBE6DF] bg-[#FAF9F7] p-3.5 text-xs">
+                      <p className="mb-1.5 font-mono text-[10px] font-semibold uppercase tracking-wider text-[#6B6560]">
+                        Proposal Note &amp; Linked Details
+                      </p>
+                      <p className="whitespace-pre-wrap leading-relaxed text-[#444444]">
+                        {revisionComparison.proposalNote}
                       </p>
                     </div>
                   )}

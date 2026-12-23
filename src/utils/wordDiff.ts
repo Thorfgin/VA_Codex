@@ -3,8 +3,10 @@ import {
   ALCHEMY_RECIPES,
   COMBAT_CALLS,
   CRAFTING_MATERIALS,
+  CUSTOM_IMBUE_INSCRIPTIONS,
   GAME_SIGNALS,
   HERBS_DATA,
+  IMBUE_INSCRIPTIONS,
   MUNDANE_CRAFT_RECIPES,
 } from '../data/larpData';
 import {
@@ -13,6 +15,7 @@ import {
   formatMaterialProposalContent,
   formatMundaneProposalContent,
 } from './craftingMaterials';
+import { buildImbueCode, formatImbueProposalContent } from './imbues';
 
 export interface DiffToken {
   type: 'same' | 'added' | 'removed';
@@ -129,6 +132,23 @@ const HERB_BOOK_EN: Record<string, string> = {
   'Magische & Hallucinerende': 'Magical & Hallucinogenic',
 };
 
+export function isDeletionProposal(item: Pick<RulesetItem, 'code' | 'tags'>): boolean {
+  return (
+    item.code.toUpperCase().endsWith('-DEL') ||
+    item.tags.some((t) => t.toLowerCase() === 'removal proposal')
+  );
+}
+
+export function isDeletionRevision(
+  rev: Pick<ItemRevision, 'itemCode' | 'changeType' | 'summary'>,
+  linkedItem?: Pick<RulesetItem, 'code' | 'tags'> | null
+): boolean {
+  if (rev.changeType === 'Deleted') return true;
+  if (rev.itemCode.toUpperCase().endsWith('-DEL')) return true;
+  if (linkedItem && isDeletionProposal(linkedItem)) return true;
+  return /^Proposed deletion of/i.test(rev.summary);
+}
+
 export function resolveProposalBaseline(
   item: RulesetItem,
   allItems: RulesetItem[] = [],
@@ -136,6 +156,7 @@ export function resolveProposalBaseline(
 ): { beforeNl: string; beforeEn: string } {
   const codeUpper = item.code.toUpperCase();
   const baseCode = codeUpper.endsWith('-DEL') ? codeUpper.slice(0, -4) : codeUpper;
+  const isDel = isDeletionProposal(item);
 
   // 1. Check matching Combat Call
   if (baseCode.startsWith('VA-CALL-')) {
@@ -147,7 +168,7 @@ export function resolveProposalBaseline(
           item.tags.some((t) => t.toLowerCase() === c.name.toLowerCase())
       ) ?? null;
     if (call) {
-      if (item.contentNl.startsWith('Type:')) {
+      if (isDel || item.contentNl.startsWith('Type:')) {
         return {
           beforeNl: `Type: ${call.type}\nDamage/Duration: ${call.damageOrDuration}\n\n${call.descriptionNl}`,
           beforeEn: `Type: ${call.type}\nDamage/Duration: ${call.damageOrDurationEn}\n\n${call.descriptionEn}`,
@@ -170,7 +191,7 @@ export function resolveProposalBaseline(
           item.tags.some((t) => t.toLowerCase() === s.name.toLowerCase())
       ) ?? null;
     if (sig) {
-      if (item.contentNl.startsWith('Who can call:')) {
+      if (isDel || item.contentNl.startsWith('Who can call:')) {
         return {
           beforeNl: `Who can call: ${sig.whoCanCall}\n\n${sig.descriptionNl}`,
           beforeEn: `Who can call: ${sig.whoCanCall}\n\n${sig.descriptionEn}`,
@@ -193,7 +214,7 @@ export function resolveProposalBaseline(
           item.tags.some((t) => t.toLowerCase() === h.name.toLowerCase())
       ) ?? null;
     if (herb) {
-      if (item.contentNl.startsWith('Zeldzaamheid:')) {
+      if (isDel || item.contentNl.startsWith('Zeldzaamheid:')) {
         return {
           beforeNl: `Zeldzaamheid: ${herb.rarity}\nPrimair boek: ${herb.primaryBook}\nInspiratie-ruil: ${
             herb.replacesInspirationAt ? `${herb.replacesInspirationAt}:1` : 'Niet ruilbaar'
@@ -222,7 +243,7 @@ export function resolveProposalBaseline(
           item.tags.some((t) => t.toLowerCase() === r.name.toLowerCase())
       ) ?? null;
     if (rec) {
-      if (item.contentNl.startsWith('Boek:')) {
+      if (isDel || item.contentNl.startsWith('Boek:')) {
         return {
           beforeNl: `Boek: ${rec.book} · Tier ${rec.tier}\nInspiratie: ${rec.inspiration}\nKruiden: ${
             rec.herbs.length > 0 ? rec.herbs.join(', ') : 'Geen'
@@ -279,6 +300,35 @@ export function resolveProposalBaseline(
         cost: rec.cost,
         effectNl: rec.effectNl,
         effectEn: rec.effectEn,
+      });
+      return {
+        beforeNl: formatted.contentNl,
+        beforeEn: formatted.contentEn,
+      };
+    }
+  }
+
+  // 7. Check matching Imbue Inscription (ignore VA-IMB-NEW- proposals)
+  if (baseCode.startsWith('VA-IMB-') && !baseCode.startsWith('VA-IMB-NEW-')) {
+    const allImbues = [...IMBUE_INSCRIPTIONS, ...CUSTOM_IMBUE_INSCRIPTIONS];
+    const imb =
+      allImbues.find(
+        (ins) =>
+          buildImbueCode(ins.name) === baseCode ||
+          buildImbueCode(ins.name, { isCustom: true }) === baseCode ||
+          item.tags.some((t) => t.toLowerCase() === ins.name.toLowerCase())
+      ) ?? null;
+    if (imb) {
+      const formatted = formatImbueProposalContent({
+        name: imb.name,
+        nameEn: imb.nameEn,
+        type: imb.type,
+        costText: imb.costText,
+        effectNl: imb.effectNl,
+        effectEn: imb.effectEn,
+        requirementsNl: imb.requirementsNl,
+        requirementsEn: imb.requirementsEn,
+        isCustom: CUSTOM_IMBUE_INSCRIPTIONS.some((c) => c.name === imb.name),
       });
       return {
         beforeNl: formatted.contentNl,

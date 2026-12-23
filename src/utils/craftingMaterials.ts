@@ -1,5 +1,5 @@
 import { CraftingMaterial, RulesetItem } from '../types';
-import { CRAFTING_MATERIALS } from '../data/larpData';
+import { CRAFTING_MATERIALS, MUNDANE_CRAFT_RECIPES } from '../data/larpData';
 
 export const UNIVERSAL_CRAFT_SKILL = 'Elke crafting vaardigheid';
 
@@ -132,6 +132,151 @@ export function findLinkedMaterialsForRuleItem(item: RulesetItem): CraftingMater
   }
 
   return Array.from(matched.values());
+}
+
+export interface AffectedMundaneRecipe {
+  key: string;
+  name: string;
+  code: string;
+  requiredSkill: string;
+  cost: string;
+  source: 'canon' | 'proposal';
+  proposalId?: string;
+  proposalStatus?: string;
+}
+
+export function isMaterialProposal(item: Pick<RulesetItem, 'code' | 'tags'>): boolean {
+  const codeUpper = item.code.toUpperCase();
+  return (
+    codeUpper.startsWith('VA-MAT-') ||
+    item.tags.some((t) => t.toLowerCase() === 'crafting materials')
+  );
+}
+
+export function resolveMaterialNameFromProposal(item: RulesetItem): string | null {
+  if (!isMaterialProposal(item)) return null;
+
+  const lineMatch = item.contentNl.match(/^Materiaal:\s*(.+)$/im);
+  if (lineMatch?.[1]?.trim()) {
+    return lineMatch[1].trim();
+  }
+
+  const codeUpper = item.code.toUpperCase();
+  const baseCode = codeUpper.endsWith('-DEL') ? codeUpper.slice(0, -4) : codeUpper;
+  if (!baseCode.startsWith('VA-MAT-NEW-')) {
+    const matByCode = CRAFTING_MATERIALS.find(
+      (m) => buildMaterialCode(m.name, false) === baseCode
+    );
+    if (matByCode) return matByCode.name;
+  }
+
+  const matByTag = CRAFTING_MATERIALS.find((m) =>
+    item.tags.some((t) => t.toLowerCase() === m.name.toLowerCase())
+  );
+  return matByTag?.name ?? null;
+}
+
+export function findAffectedMundaneRecipesForMaterial(
+  materialName: string,
+  ruleItems: RulesetItem[] = []
+): AffectedMundaneRecipe[] {
+  const trimmedName = materialName.trim();
+  if (!trimmedName) return [];
+
+  const results: AffectedMundaneRecipe[] = [];
+  const seenKeys = new Set<string>();
+
+  for (const rec of MUNDANE_CRAFT_RECIPES) {
+    if (recipeUsesMaterial(rec.cost, trimmedName)) {
+      const code = buildMundaneCode(rec.name, rec.cost, false);
+      const key = `canon:${code}`;
+      if (!seenKeys.has(key)) {
+        seenKeys.add(key);
+        results.push({
+          key,
+          name: rec.name,
+          code,
+          requiredSkill: rec.requiredSkill,
+          cost: rec.cost,
+          source: 'canon',
+        });
+      }
+    }
+  }
+
+  for (const item of ruleItems) {
+    if (!isMundaneItemProposal(item)) continue;
+    const isRemoval =
+      item.code.toUpperCase().endsWith('-DEL') ||
+      item.tags.some((t) => t.toLowerCase() === 'removal proposal');
+    if (isRemoval) continue;
+
+    const costLine = item.contentNl.match(/^Kosten:\s*(.+)$/im)?.[1]?.trim() ?? '';
+    const skillLine = item.contentNl.match(/^Vaardigheid:\s*(.+)$/im)?.[1]?.trim() ?? '';
+    const linkedLine = item.contentNl.match(/^Gekoppelde materialen:\s*(.+)$/im)?.[1]?.trim() ?? '';
+
+    const usedInCost = costLine ? recipeUsesMaterial(costLine, trimmedName) : false;
+    const usedInLinked = linkedLine ? recipeUsesMaterial(linkedLine, trimmedName) : false;
+    const usedInTag = item.tags.some((t) => t.toLowerCase() === trimmedName.toLowerCase());
+
+    if (usedInCost || usedInLinked || usedInTag) {
+      const key = `proposal:${item.id}`;
+      if (!seenKeys.has(key)) {
+        seenKeys.add(key);
+        results.push({
+          key,
+          name: item.titleNl,
+          code: item.code,
+          requiredSkill: skillLine || item.sourceBook,
+          cost: costLine || 'See proposal',
+          source: 'proposal',
+          proposalId: item.id,
+          proposalStatus: item.status,
+        });
+      }
+    }
+  }
+
+  return results;
+}
+
+export function findAffectedMundaneItemsForMaterialProposal(
+  item: RulesetItem,
+  allItems: RulesetItem[] = []
+): AffectedMundaneRecipe[] {
+  const materialName = resolveMaterialNameFromProposal(item);
+  if (!materialName) return [];
+
+  const fromLookup = findAffectedMundaneRecipesForMaterial(
+    materialName,
+    allItems.filter((candidate) => candidate.id !== item.id)
+  );
+  const seenKeys = new Set(fromLookup.map((entry) => entry.key));
+
+  // Also capture any explicitly linked canon recipes referenced via tag or content
+  for (const rec of MUNDANE_CRAFT_RECIPES) {
+    const code = buildMundaneCode(rec.name, rec.cost, false);
+    const key = `canon:${code}`;
+    if (seenKeys.has(key)) continue;
+    const referencedInTags = item.tags.some(
+      (t) =>
+        t.toLowerCase() === rec.name.toLowerCase() ||
+        t.toUpperCase() === code
+    );
+    if (referencedInTags) {
+      seenKeys.add(key);
+      fromLookup.push({
+        key,
+        name: rec.name,
+        code,
+        requiredSkill: rec.requiredSkill,
+        cost: rec.cost,
+        source: 'canon',
+      });
+    }
+  }
+
+  return fromLookup;
 }
 
 export function buildMaterialCode(name: string, isNew = false): string {

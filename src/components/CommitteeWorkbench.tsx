@@ -27,8 +27,15 @@ import {
   isItemOwner,
   isRefereeOnlyDraftViewer,
 } from '../types';
-import { computeWordDiff, resolveProposalBaseline } from '../utils/wordDiff';
-import { findLinkedMaterialsForRuleItem } from '../utils/craftingMaterials';
+import {
+  computeWordDiff,
+  isDeletionProposal,
+  resolveProposalBaseline,
+} from '../utils/wordDiff';
+import {
+  findAffectedMundaneItemsForMaterialProposal,
+  findLinkedMaterialsForRuleItem,
+} from '../utils/craftingMaterials';
 
 interface CommitteeWorkbenchProps {
   items: RulesetItem[];
@@ -253,22 +260,38 @@ export const CommitteeWorkbench: React.FC<CommitteeWorkbenchProps> = ({
     [selectedItem, revisions, users]
   );
 
+  const isSelectedDeletion = useMemo(
+    () => (selectedItem ? isDeletionProposal(selectedItem) : false),
+    [selectedItem]
+  );
+
+  const selectedProposalBaseline = useMemo(
+    () => (selectedItem ? resolveProposalBaseline(selectedItem, items, revisions) : null),
+    [selectedItem, items, revisions]
+  );
+
   const selectedProposalDiff = useMemo(() => {
     if (!selectedItem || selectedItem.status !== 'Under Review') return null;
-    const { beforeNl, beforeEn } = resolveProposalBaseline(selectedItem, items, revisions);
+    const beforeNl = selectedProposalBaseline?.beforeNl ?? '';
+    const beforeEn = selectedProposalBaseline?.beforeEn ?? '';
+    const afterNl = isSelectedDeletion ? '' : selectedItem.contentNl;
+    const afterEn = isSelectedDeletion ? '' : selectedItem.contentEn;
     return {
       beforeNl,
       beforeEn,
-      nl: computeWordDiff(beforeNl, selectedItem.contentNl),
-      en: selectedItem.contentEn
-        ? computeWordDiff(beforeEn, selectedItem.contentEn)
-        : null,
+      nl: computeWordDiff(beforeNl, afterNl),
+      en: beforeEn || afterEn ? computeWordDiff(beforeEn, afterEn) : null,
     };
-  }, [selectedItem, items, revisions]);
+  }, [selectedItem, selectedProposalBaseline, isSelectedDeletion]);
 
   const selectedLinkedMaterials = useMemo(
     () => (selectedItem ? findLinkedMaterialsForRuleItem(selectedItem) : []),
     [selectedItem]
+  );
+
+  const selectedAffectedMundaneItems = useMemo(
+    () => (selectedItem ? findAffectedMundaneItemsForMaterialProposal(selectedItem, items) : []),
+    [selectedItem, items]
   );
 
   const itemComments = useMemo(() => {
@@ -930,10 +953,21 @@ export const CommitteeWorkbench: React.FC<CommitteeWorkbenchProps> = ({
                 </form>
               ) : (
                 <div className="space-y-3 text-sm leading-relaxed">
+                  {isSelectedDeletion && (
+                    <div className="rounded-sm border border-[#DC2626]/30 bg-[#DC2626]/[0.04] px-3.5 py-2.5 text-xs text-[#991B1B]">
+                      <p className="font-mono text-[10px] font-semibold uppercase tracking-wider text-[#B91C1C]">
+                        Deletion Proposal — Existing Item Removal
+                      </p>
+                      <p className="mt-0.5 text-[#444444]">
+                        This proposal requests removing the existing item from the ruleset. The current item text is shown as <span className="font-medium">Before</span> and proposed removal as <span className="font-medium">After</span>.
+                      </p>
+                    </div>
+                  )}
+
                   <div>
                     <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
                       <p className="font-mono text-[10px] font-semibold uppercase tracking-wider text-[#6B6560]">
-                        Ruling Text (NL)
+                        {isSelectedDeletion ? 'Existing Item & Removal (NL)' : 'Ruling Text (NL)'}
                       </p>
                       {selectedItem.status === 'Under Review' && selectedProposalDiff && (
                         <div className="flex items-center gap-2.5">
@@ -965,80 +999,15 @@ export const CommitteeWorkbench: React.FC<CommitteeWorkbenchProps> = ({
                     {selectedItem.status === 'Under Review' &&
                     showProposalDiff &&
                     selectedProposalDiff ? (
-                      <div className="grid grid-cols-1 gap-3 text-sm md:grid-cols-2">
-                        <div className="rounded-sm border border-[#DC2626]/25 bg-[#DC2626]/[0.03] p-3.5">
-                          <p className="mb-2 font-mono text-[10px] font-semibold uppercase tracking-wider text-[#B91C1C]">
-                            Before
-                          </p>
-                          {selectedProposalDiff.beforeNl ? (
-                            <p className="whitespace-pre-wrap leading-relaxed text-[#444444]">
-                              {selectedProposalDiff.nl.tokens
-                                .filter((t) => t.type !== 'added')
-                                .map((t, idx) =>
-                                  t.type === 'removed' ? (
-                                    <mark
-                                      key={idx}
-                                      className="rounded-sm bg-[#DC2626]/15 px-0.5 text-[#991B1B] line-through decoration-[#DC2626]/60"
-                                    >
-                                      {t.value}
-                                    </mark>
-                                  ) : (
-                                    <React.Fragment key={idx}>{t.value}</React.Fragment>
-                                  )
-                                )}
-                            </p>
-                          ) : (
-                            <p className="italic text-[#A8A29E]">No previous content (new entry)</p>
-                          )}
-                        </div>
-
-                        <div className="rounded-sm border border-[#16A34A]/25 bg-[#16A34A]/[0.03] p-3.5">
-                          <p className="mb-2 font-mono text-[10px] font-semibold uppercase tracking-wider text-[#15803D]">
-                            Proposed
-                          </p>
-                          {selectedItem.contentNl ? (
-                            <p className="whitespace-pre-wrap leading-relaxed text-[#444444]">
-                              {selectedProposalDiff.nl.tokens
-                                .filter((t) => t.type !== 'removed')
-                                .map((t, idx) =>
-                                  t.type === 'added' ? (
-                                    <mark
-                                      key={idx}
-                                      className="rounded-sm bg-[#16A34A]/15 px-0.5 text-[#14532D]"
-                                    >
-                                      {t.value}
-                                    </mark>
-                                  ) : (
-                                    <React.Fragment key={idx}>{t.value}</React.Fragment>
-                                  )
-                                )}
-                            </p>
-                          ) : (
-                            <p className="italic text-[#A8A29E]">Removed content</p>
-                          )}
-                        </div>
-                      </div>
-                    ) : (
-                      <p className="whitespace-pre-wrap text-[#1C1917]">{selectedItem.contentNl}</p>
-                    )}
-                  </div>
-
-                  {selectedItem.contentEn && (
-                    <div className="border-t border-[#EBE6DF] pt-3">
-                      <p className="mb-1.5 font-mono text-[10px] font-semibold uppercase tracking-wider text-[#6B6560]">
-                        English Subtext
-                      </p>
-                      {selectedItem.status === 'Under Review' &&
-                      showProposalDiff &&
-                      selectedProposalDiff?.en ? (
-                        <div className="grid grid-cols-1 gap-3 text-sm italic md:grid-cols-2">
+                      <div className="space-y-3">
+                        <div className="grid grid-cols-1 gap-3 text-sm md:grid-cols-2">
                           <div className="rounded-sm border border-[#DC2626]/25 bg-[#DC2626]/[0.03] p-3.5">
-                            <p className="mb-2 font-mono text-[10px] font-semibold not-italic uppercase tracking-wider text-[#B91C1C]">
-                              Before
+                            <p className="mb-2 font-mono text-[10px] font-semibold uppercase tracking-wider text-[#B91C1C]">
+                              {isSelectedDeletion ? 'Before (Existing Item)' : 'Before'}
                             </p>
-                            {selectedProposalDiff.beforeEn ? (
+                            {selectedProposalDiff.beforeNl ? (
                               <p className="whitespace-pre-wrap leading-relaxed text-[#444444]">
-                                {selectedProposalDiff.en.tokens
+                                {selectedProposalDiff.nl.tokens
                                   .filter((t) => t.type !== 'added')
                                   .map((t, idx) =>
                                     t.type === 'removed' ? (
@@ -1054,17 +1023,23 @@ export const CommitteeWorkbench: React.FC<CommitteeWorkbenchProps> = ({
                                   )}
                               </p>
                             ) : (
-                              <p className="text-[#A8A29E]">No previous content (new entry)</p>
+                              <p className="italic text-[#A8A29E]">No previous content (new entry)</p>
                             )}
                           </div>
 
-                          <div className="rounded-sm border border-[#16A34A]/25 bg-[#16A34A]/[0.03] p-3.5">
-                            <p className="mb-2 font-mono text-[10px] font-semibold not-italic uppercase tracking-wider text-[#15803D]">
-                              Proposed
+                          <div className={`rounded-sm border p-3.5 ${
+                            isSelectedDeletion
+                              ? 'border-[#DC2626]/25 bg-[#FAF9F7]'
+                              : 'border-[#16A34A]/25 bg-[#16A34A]/[0.03]'
+                          }`}>
+                            <p className={`mb-2 font-mono text-[10px] font-semibold uppercase tracking-wider ${
+                              isSelectedDeletion ? 'text-[#B91C1C]' : 'text-[#15803D]'
+                            }`}>
+                              {isSelectedDeletion ? 'After (Proposed Deletion)' : 'Proposed'}
                             </p>
-                            {selectedItem.contentEn ? (
+                            {!isSelectedDeletion && selectedItem.contentNl ? (
                               <p className="whitespace-pre-wrap leading-relaxed text-[#444444]">
-                                {selectedProposalDiff.en.tokens
+                                {selectedProposalDiff.nl.tokens
                                   .filter((t) => t.type !== 'removed')
                                   .map((t, idx) =>
                                     t.type === 'added' ? (
@@ -1080,9 +1055,133 @@ export const CommitteeWorkbench: React.FC<CommitteeWorkbenchProps> = ({
                                   )}
                               </p>
                             ) : (
-                              <p className="text-[#A8A29E]">Removed content</p>
+                              <p className={`italic ${isSelectedDeletion ? 'text-[#991B1B]' : 'text-[#A8A29E]'}`}>
+                                {isSelectedDeletion
+                                  ? 'Proposed for deletion — existing item will be removed.'
+                                  : 'Removed content'}
+                              </p>
                             )}
                           </div>
+                        </div>
+
+                        {isSelectedDeletion && selectedItem.contentNl && (
+                          <div className="rounded-sm border border-[#EBE6DF] bg-[#FAF9F7] p-3.5 text-xs">
+                            <p className="mb-1.5 font-mono text-[10px] font-semibold uppercase tracking-wider text-[#6B6560]">
+                              Proposal Note &amp; Linked Details (NL)
+                            </p>
+                            <p className="whitespace-pre-wrap leading-relaxed text-[#444444]">
+                              {selectedItem.contentNl}
+                            </p>
+                          </div>
+                        )}
+                      </div>
+                    ) : isSelectedDeletion && selectedProposalBaseline?.beforeNl ? (
+                      <div className="space-y-3">
+                        <div className="rounded-sm border border-[#DC2626]/25 bg-[#DC2626]/[0.03] p-3.5">
+                          <p className="mb-1.5 font-mono text-[10px] font-semibold uppercase tracking-wider text-[#B91C1C]">
+                            Existing Item Proposed for Deletion
+                          </p>
+                          <p className="whitespace-pre-wrap leading-relaxed text-[#991B1B] line-through decoration-[#DC2626]/50">
+                            {selectedProposalBaseline.beforeNl}
+                          </p>
+                        </div>
+                        <div className="rounded-sm border border-[#EBE6DF] bg-[#FAF9F7] p-3.5 text-xs">
+                          <p className="mb-1.5 font-mono text-[10px] font-semibold uppercase tracking-wider text-[#6B6560]">
+                            Proposal Note &amp; Linked Details (NL)
+                          </p>
+                          <p className="whitespace-pre-wrap leading-relaxed text-[#444444]">
+                            {selectedItem.contentNl}
+                          </p>
+                        </div>
+                      </div>
+                    ) : (
+                      <p className="whitespace-pre-wrap text-[#1C1917]">{selectedItem.contentNl}</p>
+                    )}
+                  </div>
+
+                  {selectedItem.contentEn && (
+                    <div className="border-t border-[#EBE6DF] pt-3">
+                      <p className="mb-1.5 font-mono text-[10px] font-semibold uppercase tracking-wider text-[#6B6560]">
+                        {isSelectedDeletion ? 'Existing Item & Removal (EN)' : 'English Subtext'}
+                      </p>
+                      {selectedItem.status === 'Under Review' &&
+                      showProposalDiff &&
+                      selectedProposalDiff?.en ? (
+                        <div className="space-y-3">
+                          <div className="grid grid-cols-1 gap-3 text-sm italic md:grid-cols-2">
+                            <div className="rounded-sm border border-[#DC2626]/25 bg-[#DC2626]/[0.03] p-3.5">
+                              <p className="mb-2 font-mono text-[10px] font-semibold not-italic uppercase tracking-wider text-[#B91C1C]">
+                                {isSelectedDeletion ? 'Before (Existing Item)' : 'Before'}
+                              </p>
+                              {selectedProposalDiff.beforeEn ? (
+                                <p className="whitespace-pre-wrap leading-relaxed text-[#444444]">
+                                  {selectedProposalDiff.en.tokens
+                                    .filter((t) => t.type !== 'added')
+                                    .map((t, idx) =>
+                                      t.type === 'removed' ? (
+                                        <mark
+                                          key={idx}
+                                          className="rounded-sm bg-[#DC2626]/15 px-0.5 text-[#991B1B] line-through decoration-[#DC2626]/60"
+                                        >
+                                          {t.value}
+                                        </mark>
+                                      ) : (
+                                        <React.Fragment key={idx}>{t.value}</React.Fragment>
+                                      )
+                                    )}
+                                </p>
+                              ) : (
+                                <p className="text-[#A8A29E]">No previous content (new entry)</p>
+                              )}
+                            </div>
+
+                            <div className={`rounded-sm border p-3.5 ${
+                              isSelectedDeletion
+                                ? 'border-[#DC2626]/25 bg-[#FAF9F7]'
+                                : 'border-[#16A34A]/25 bg-[#16A34A]/[0.03]'
+                            }`}>
+                              <p className={`mb-2 font-mono text-[10px] font-semibold not-italic uppercase tracking-wider ${
+                                isSelectedDeletion ? 'text-[#B91C1C]' : 'text-[#15803D]'
+                              }`}>
+                                {isSelectedDeletion ? 'After (Proposed Deletion)' : 'Proposed'}
+                              </p>
+                              {!isSelectedDeletion && selectedItem.contentEn ? (
+                                <p className="whitespace-pre-wrap leading-relaxed text-[#444444]">
+                                  {selectedProposalDiff.en.tokens
+                                    .filter((t) => t.type !== 'removed')
+                                    .map((t, idx) =>
+                                      t.type === 'added' ? (
+                                        <mark
+                                          key={idx}
+                                          className="rounded-sm bg-[#16A34A]/15 px-0.5 text-[#14532D]"
+                                        >
+                                          {t.value}
+                                        </mark>
+                                      ) : (
+                                        <React.Fragment key={idx}>{t.value}</React.Fragment>
+                                      )
+                                    )}
+                                </p>
+                              ) : (
+                                <p className={isSelectedDeletion ? 'text-[#991B1B]' : 'text-[#A8A29E]'}>
+                                  {isSelectedDeletion
+                                    ? 'Proposed for deletion — existing item will be removed.'
+                                    : 'Removed content'}
+                                </p>
+                              )}
+                            </div>
+                          </div>
+
+                          {isSelectedDeletion && selectedItem.contentEn && (
+                            <div className="rounded-sm border border-[#EBE6DF] bg-[#FAF9F7] p-3.5 text-xs not-italic">
+                              <p className="mb-1.5 font-mono text-[10px] font-semibold uppercase tracking-wider text-[#6B6560]">
+                                Proposal Note &amp; Linked Details (EN)
+                              </p>
+                              <p className="whitespace-pre-wrap italic leading-relaxed text-[#444444]">
+                                {selectedItem.contentEn}
+                              </p>
+                            </div>
+                          )}
                         </div>
                       ) : (
                         <p className="whitespace-pre-wrap italic text-[#444444]">
@@ -1112,6 +1211,45 @@ export const CommitteeWorkbench: React.FC<CommitteeWorkbenchProps> = ({
                         <span className="font-mono text-[11px] text-[#800020] tabular-nums">
                           {mat.inspirationCost} Insp, +{mat.imbueCap} Cap
                         </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {selectedAffectedMundaneItems.length > 0 && !isEditing && (
+                <div className={`space-y-2 rounded-sm border p-3.5 ${
+                  isSelectedDeletion
+                    ? 'border-[#D97706]/40 bg-[#D97706]/[0.05]'
+                    : 'border-[#EBE6DF] bg-[#FAF9F7]'
+                }`}>
+                  <p className={`font-mono text-[10px] font-semibold uppercase tracking-wider ${
+                    isSelectedDeletion ? 'text-[#B45309]' : 'text-[#6B6560]'
+                  }`}>
+                    {isSelectedDeletion
+                      ? `Affected / Linked Mundane Items (${selectedAffectedMundaneItems.length})`
+                      : `Linked Mundane Items Using This Material (${selectedAffectedMundaneItems.length})`}
+                  </p>
+                  <div className="flex flex-wrap gap-2">
+                    {selectedAffectedMundaneItems.map((rec) => (
+                      <div
+                        key={rec.key}
+                        className="rounded-sm border border-[#EBE6DF] bg-white px-2.5 py-1.5 text-xs"
+                      >
+                        <span className="font-mono text-[10px] font-semibold text-[#800020]">
+                          {rec.code}
+                        </span>
+                        <span className="mx-1.5 text-[#EBE6DF]">·</span>
+                        <span className="font-semibold text-[#1C1917]">{rec.name}</span>
+                        <span className="mx-1.5 text-[#EBE6DF]">·</span>
+                        <span className="text-[#6B6560]">{rec.requiredSkill}</span>
+                        <span className="mx-1.5 text-[#EBE6DF]">·</span>
+                        <span className="font-mono text-[11px] text-[#444444]">{rec.cost}</span>
+                        {rec.source === 'proposal' && (
+                          <span className="ml-1.5 rounded-sm border border-[#D97706]/30 bg-[#D97706]/10 px-1 py-0.5 font-mono text-[9px] font-semibold uppercase text-[#B45309]">
+                            {rec.proposalStatus ?? 'Proposal'}
+                          </span>
+                        )}
                       </div>
                     ))}
                   </div>

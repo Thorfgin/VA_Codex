@@ -35,6 +35,7 @@ import { AdminRoleManager } from './components/AdminRoleManager';
 import { AuthModal } from './components/AuthModal';
 import { PublishPdfModal } from './components/PublishPdfModal';
 import { VaCrestLogo } from './components/VaCrestLogo';
+import { isDeletionProposal, resolveProposalBaseline } from './utils/wordDiff';
 
 const STORAGE_KEY = 'codex_va_state_v1';
 
@@ -366,6 +367,10 @@ export default function App() {
       votesAbstain: 0,
       votedBy: {},
     };
+    const isDel = isDeletionProposal(newItem);
+    const baseline = isDel
+      ? resolveProposalBaseline(newItem, state.items, state.revisions)
+      : null;
     const rev: ItemRevision = {
       id: `rev-${Date.now()}`,
       itemId: id,
@@ -374,8 +379,11 @@ export default function App() {
       rulesetVersion: newItem.version,
       revisionNumber: 1,
       changeType: 'Created',
-      summary: `Proposed new draft ruling (${newItem.code}).`,
-      afterValue: newItem.contentNl,
+      summary: isDel
+        ? `Proposed deletion of existing item (${newItem.code}).`
+        : `Proposed new draft ruling (${newItem.code}).`,
+      beforeValue: isDel ? baseline?.beforeNl || newItem.contentNl : undefined,
+      afterValue: isDel ? '' : newItem.contentNl,
       authorId: currentUser.id,
       authorName: currentUser.name,
       authorRoles: currentUser.roles,
@@ -386,7 +394,11 @@ export default function App() {
       items: [newItem, ...prev.items],
       revisions: [rev, ...prev.revisions],
     }));
-    notify(`Draft ${newItem.code} submitted to the Committee Workbench.`);
+    notify(
+      isDel
+        ? `Deletion proposal ${newItem.code} submitted to the Committee Workbench.`
+        : `Draft ${newItem.code} submitted to the Committee Workbench.`
+    );
     return id;
   };
 

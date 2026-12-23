@@ -14,7 +14,7 @@ import {
 } from '../types';
 import { VaCrestLogo } from './VaCrestLogo';
 import { NavTab } from './Navbar';
-import codexHeroImg from '../assets/images/codex_hero_1797933698913.jpg';
+import codexHeroImg from '../assets/images/codex_active_canon_1798032613314.jpg';
 import knightlyArmourImg from '../assets/images/knightly_armour_1797933696569.jpg';
 import alchemicalApothecaryImg from '../assets/images/alchemical_apothecary_1797933697389.jpg';
 import pentagonGroundsImg from '../assets/images/pentagon_grounds_1797933698811.jpg';
@@ -125,16 +125,6 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 <span>Suggest a Change</span>
               </button>
             )}
-
-            {canCommittee && (
-              <button
-                type="button"
-                onClick={() => setActiveTab('committee')}
-                className="px-3 py-2.5 text-sm font-medium text-[#800020] underline-offset-4 transition-colors hover:text-[#650016] hover:underline"
-              >
-                Committee Review
-              </button>
-            )}
           </div>
         </div>
 
@@ -143,6 +133,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             <img
               src={codexHeroImg}
               alt="Open leather-bound rulebook resting on a wooden council table"
+              referrerPolicy="no-referrer"
               className="aspect-[4/3] w-full object-cover object-center"
             />
           </div>
