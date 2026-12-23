@@ -1,0 +1,6 @@
+{
+  "name": "Codex • Vortex Adventures Ruleset Hub",
+  "description": "Codex is the Vortex Adventures ruleset hub for versioned rulings, committee reviews, reference calculators, and campaign records.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
