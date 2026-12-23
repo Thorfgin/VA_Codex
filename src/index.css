@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
 
 @theme {
   --font-serif: "Cormorant Garamond", Georgia, Cambria, "Times New Roman", serif;
@@ -42,6 +43,404 @@
 
 .tabular-nums {
   font-variant-numeric: tabular-nums;
+}
+
+/* ==========================================================================
+   Dark Mode — Archival Obsidian / Warm Espresso Palette
+   Maps the app's closed set of editorial color tokens cleanly across all
+   pages, tables, calculators, forms, diffs, dropdowns, and modals.
+   ========================================================================== */
+
+html.dark {
+  color-scheme: dark;
+  color: #cfc7bc;
+  background-color: #141210;
+}
+
+html.dark body {
+  color: #cfc7bc;
+  background-color: #141210;
+}
+
+html.dark h1,
+html.dark h2,
+html.dark h3,
+html.dark h4 {
+  color: #f3eee6;
+}
+
+html.dark ::selection {
+  background-color: rgba(229, 122, 142, 0.28);
+  color: #fff5f7;
+}
+
+html.dark button:focus-visible,
+html.dark a:focus-visible,
+html.dark input:focus-visible,
+html.dark select:focus-visible,
+html.dark textarea:focus-visible {
+  outline-color: #e57a8e;
+}
+
+/* Surfaces */
+html.dark .bg-white {
+  background-color: #151311;
+}
+
+html.dark .bg-white\/95 {
+  background-color: rgba(20, 18, 16, 0.92);
+}
+
+html.dark .bg-\[\#FAF9F7\] {
+  background-color: #1f1b18;
+}
+
+html.dark .bg-\[\#EBE6DF\] {
+  background-color: #302a25;
+}
+
+html.dark .bg-\[\#1C1917\] {
+  background-color: #2f2924;
+}
+
+html.dark .bg-\[\#1C1917\]\/50 {
+  background-color: rgba(6, 5, 4, 0.74);
+}
+
+html.dark .bg-\[\#1C1917\]\/40 {
+  background-color: rgba(6, 5, 4, 0.68);
+}
+
+html.dark .bg-\[\#6B6560\] {
+  background-color: #544e48;
+}
+
+html.dark .bg-\[\#800020\] {
+  background-color: #8f1431;
+}
+
+html.dark .bg-\[\#800020\]\/5 {
+  background-color: rgba(229, 122, 142, 0.12);
+}
+
+html.dark .bg-\[\#800020\]\/\[0\.07\] {
+  background-color: rgba(229, 122, 142, 0.15);
+}
+
+html.dark .bg-\[\#FEF3C7\]\/40 {
+  background-color: rgba(217, 119, 6, 0.12);
+}
+
+/* Semantic Soft Surfaces */
+html.dark .bg-\[\#16A34A\]\/5 {
+  background-color: rgba(34, 197, 94, 0.1);
+}
+
+html.dark .bg-\[\#16A34A\]\/\[0\.03\] {
+  background-color: rgba(34, 197, 94, 0.07);
+}
+
+html.dark .bg-\[\#16A34A\]\/15 {
+  background-color: rgba(34, 197, 94, 0.2);
+}
+
+html.dark .bg-\[\#D97706\]\/5 {
+  background-color: rgba(245, 158, 11, 0.1);
+}
+
+html.dark .bg-\[\#D97706\]\/\[0\.05\] {
+  background-color: rgba(245, 158, 11, 0.1);
+}
+
+html.dark .bg-\[\#D97706\]\/\[0\.06\] {
+  background-color: rgba(245, 158, 11, 0.12);
+}
+
+html.dark .bg-\[\#D97706\]\/10 {
+  background-color: rgba(245, 158, 11, 0.16);
+}
+
+html.dark .bg-\[\#DC2626\]\/5 {
+  background-color: rgba(239, 68, 68, 0.12);
+}
+
+html.dark .bg-\[\#DC2626\]\/\[0\.03\] {
+  background-color: rgba(239, 68, 68, 0.08);
+}
+
+html.dark .bg-\[\#DC2626\]\/\[0\.04\] {
+  background-color: rgba(239, 68, 68, 0.1);
+}
+
+html.dark .bg-\[\#DC2626\]\/15 {
+  background-color: rgba(239, 68, 68, 0.22);
+}
+
+/* Text & Ink */
+html.dark .text-\[\#1C1917\] {
+  color: #f3eee6;
+}
+
+html.dark .text-\[\#444444\],
+html.dark .text-\[\#44403C\] {
+  color: #cfc7bc;
+}
+
+html.dark .text-\[\#6B6560\] {
+  color: #a69d92;
+}
+
+html.dark .text-\[\#8C847B\] {
+  color: #91887d;
+}
+
+html.dark .text-\[\#A8A29E\] {
+  color: #82796f;
+}
+
+html.dark .text-\[\#EBE6DF\] {
+  color: #3d352f;
+}
+
+html.dark .placeholder\:text-\[\#A8A29E\]::placeholder {
+  color: #7c7369;
+}
+
+/* Brand Burgundy Text (lifted for WCAG contrast on dark surfaces) */
+html.dark .text-\[\#800020\] {
+  color: #e88397;
+}
+
+html.dark .text-\[\#800020\]\/70 {
+  color: rgba(232, 131, 151, 0.78);
+}
+
+/* Semantic Text */
+html.dark .text-\[\#14532D\],
+html.dark .text-\[\#15803D\],
+html.dark .text-\[\#166534\],
+html.dark .text-\[\#16A34A\] {
+  color: #72e39f;
+}
+
+html.dark .text-\[\#B45309\],
+html.dark .text-\[\#92400E\] {
+  color: #f4be6a;
+}
+
+html.dark .text-\[\#DC2626\],
+html.dark .text-\[\#B91C1C\],
+html.dark .text-\[\#991B1B\] {
+  color: #f79292;
+}
+
+/* Borders & Dividers */
+html.dark .border-\[\#EBE6DF\],
+html.dark .divide-\[\#EBE6DF\] > :not(:last-child) {
+  border-color: #312b26;
+}
+
+html.dark .border-\[\#6B6560\] {
+  border-color: #7e756c;
+}
+
+html.dark .border-\[\#6B6560\]\/30 {
+  border-color: rgba(166, 157, 146, 0.35);
+}
+
+html.dark .border-\[\#800020\] {
+  border-color: #cf5670;
+}
+
+html.dark .border-\[\#800020\]\/25 {
+  border-color: rgba(232, 131, 151, 0.3);
+}
+
+html.dark .border-\[\#800020\]\/30 {
+  border-color: rgba(232, 131, 151, 0.36);
+}
+
+html.dark .border-\[\#800020\]\/50 {
+  border-color: rgba(232, 131, 151, 0.52);
+}
+
+html.dark .border-\[\#16A34A\] {
+  border-color: #4ade80;
+}
+
+html.dark .border-\[\#16A34A\]\/25 {
+  border-color: rgba(74, 222, 128, 0.3);
+}
+
+html.dark .border-\[\#16A34A\]\/30 {
+  border-color: rgba(74, 222, 128, 0.36);
+}
+
+html.dark .border-\[\#D97706\]\/30 {
+  border-color: rgba(244, 190, 106, 0.34);
+}
+
+html.dark .border-\[\#D97706\]\/40 {
+  border-color: rgba(244, 190, 106, 0.44);
+}
+
+html.dark .border-\[\#DC2626\] {
+  border-color: #f87171;
+}
+
+html.dark .border-\[\#DC2626\]\/25 {
+  border-color: rgba(248, 113, 113, 0.32);
+}
+
+html.dark .border-\[\#DC2626\]\/30 {
+  border-color: rgba(248, 113, 113, 0.38);
+}
+
+html.dark .border-\[\#DC2626\]\/40 {
+  border-color: rgba(248, 113, 113, 0.48);
+}
+
+/* Hover States */
+html.dark .hover\:bg-white:hover {
+  background-color: #26211d;
+}
+
+html.dark .hover\:bg-\[\#FAF9F7\]:hover {
+  background-color: #28231f;
+}
+
+html.dark .hover\:bg-\[\#FAF9F7\]\/60:hover {
+  background-color: rgba(40, 35, 31, 0.72);
+}
+
+html.dark .hover\:bg-\[\#650016\]:hover,
+html.dark .hover\:bg-\[\#66001A\]:hover {
+  background-color: #a81d3e;
+}
+
+html.dark .hover\:bg-\[\#800020\]:hover {
+  background-color: #8f1431;
+}
+
+html.dark .hover\:bg-\[\#800020\]\/5:hover {
+  background-color: rgba(229, 122, 142, 0.16);
+}
+
+html.dark .hover\:bg-\[\#16A34A\]\/10:hover {
+  background-color: rgba(34, 197, 94, 0.18);
+}
+
+html.dark .hover\:bg-\[\#D97706\]\/20:hover {
+  background-color: rgba(245, 158, 11, 0.24);
+}
+
+html.dark .hover\:bg-\[\#DC2626\]\/5:hover {
+  background-color: rgba(239, 68, 68, 0.18);
+}
+
+html.dark .hover\:text-\[\#1C1917\]:hover {
+  color: #f3eee6;
+}
+
+html.dark .hover\:text-\[\#800020\]:hover {
+  color: #f29eb0;
+}
+
+html.dark .hover\:text-\[\#650016\]:hover {
+  color: #f6b5c3;
+}
+
+html.dark .hover\:text-\[\#15803D\]:hover {
+  color: #86efac;
+}
+
+html.dark .hover\:text-\[\#DC2626\]:hover {
+  color: #fca5a5;
+}
+
+html.dark .hover\:border-\[\#EBE6DF\]:hover {
+  border-color: #463d35;
+}
+
+html.dark .hover\:border-\[\#1C1917\]\/30:hover {
+  border-color: rgba(243, 238, 230, 0.35);
+}
+
+html.dark .hover\:border-\[\#6B6560\]\/50:hover {
+  border-color: rgba(166, 157, 146, 0.55);
+}
+
+html.dark .hover\:border-\[\#800020\]:hover {
+  border-color: #e88397;
+}
+
+html.dark .hover\:border-\[\#800020\]\/30:hover {
+  border-color: rgba(232, 131, 151, 0.4);
+}
+
+html.dark .hover\:border-\[\#800020\]\/40:hover {
+  border-color: rgba(232, 131, 151, 0.5);
+}
+
+html.dark .hover\:border-\[\#800020\]\/50:hover {
+  border-color: rgba(232, 131, 151, 0.62);
+}
+
+html.dark .hover\:border-\[\#16A34A\]\/50:hover {
+  border-color: rgba(74, 222, 128, 0.55);
+}
+
+html.dark .hover\:border-\[\#D97706\]\/50:hover {
+  border-color: rgba(244, 190, 106, 0.55);
+}
+
+html.dark .hover\:border-\[\#DC2626\]\/40:hover {
+  border-color: rgba(248, 113, 113, 0.5);
+}
+
+html.dark .hover\:border-\[\#DC2626\]\/50:hover {
+  border-color: rgba(248, 113, 113, 0.62);
+}
+
+/* Group Hover States */
+html.dark .group:hover .group-hover\:text-\[\#44403C\] {
+  color: #f3eee6;
+}
+
+html.dark .group:hover .group-hover\:text-\[\#800020\] {
+  color: #f29eb0;
+}
+
+/* Focus States */
+html.dark .focus\:bg-white:focus {
+  background-color: #191613;
+}
+
+html.dark .focus\:bg-\[\#FAF9F7\]:focus {
+  background-color: #24201c;
+}
+
+html.dark .focus\:border-\[\#800020\]:focus {
+  border-color: #e88397;
+}
+
+/* Native form elements inside dark mode */
+html.dark input,
+html.dark select,
+html.dark textarea {
+  color: #f3eee6;
+}
+
+html.dark option,
+html.dark optgroup {
+  background-color: #1f1b18;
+  color: #f3eee6;
+}
+
+/* Slightly richer elevation shadows on dark backgrounds */
+html.dark .shadow-lg,
+html.dark .shadow-xl {
+  box-shadow: 0 20px 45px -12px rgba(0, 0, 0, 0.65), 0 0 0 1px rgba(255, 255, 255, 0.04);
 }
 
 @media (prefers-reduced-motion: reduce) {
