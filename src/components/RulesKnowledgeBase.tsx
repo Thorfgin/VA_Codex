@@ -11,11 +11,14 @@ import {
   BookOpen,
   X,
   ChevronRight,
+  ChevronDown,
   Gem,
   Minus,
   RotateCcw,
   Trash2,
   Columns2,
+  ScrollText,
+  Sparkles,
 } from 'lucide-react';
 import {
   ItemRevision,
@@ -69,6 +72,8 @@ import {
 
 export type RulesSubTab =
   | 'rules'
+  | 'skills'
+  | 'spells'
   | 'armour-calc'
   | 'calls'
   | 'alchemy'
@@ -116,14 +121,52 @@ const CATEGORIES: ('All' | RuleCategory)[] = [
   'Landerijen & Legers',
 ];
 
-const SUB_TABS: { id: RulesSubTab; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
-  { id: 'rules', label: 'Rules Index', icon: BookOpen },
-  { id: 'armour-calc', label: 'Armour & Casting', icon: Shield },
-  { id: 'calls', label: 'Calls & Signals', icon: Megaphone },
-  { id: 'alchemy', label: 'Alchemy & Herbs', icon: FlaskConical },
-  { id: 'crafting', label: 'Crafting', icon: Hammer },
-  { id: 'imbues', label: 'Imbues', icon: Gem },
-  { id: 'lands', label: 'Lands & Armies', icon: Globe },
+interface SubTabEntry {
+  id: RulesSubTab;
+  label: string;
+  icon: React.ComponentType<{ className?: string }>;
+}
+
+interface SubTabGroup {
+  index: string;
+  title: string;
+  items: SubTabEntry[];
+}
+
+const SUB_TAB_GROUPS: SubTabGroup[] = [
+  {
+    index: '01',
+    title: 'Core Rules',
+    items: [
+      { id: 'rules', label: 'Rules Index', icon: BookOpen },
+      { id: 'skills', label: 'Skills', icon: ScrollText },
+      { id: 'spells', label: 'Spells', icon: Sparkles },
+    ],
+  },
+  {
+    index: '02',
+    title: 'Combat & Safety',
+    items: [
+      { id: 'armour-calc', label: 'Armour & Casting', icon: Shield },
+      { id: 'calls', label: 'Calls & Signals', icon: Megaphone },
+    ],
+  },
+  {
+    index: '03',
+    title: 'Crafting & Magic',
+    items: [
+      { id: 'alchemy', label: 'Alchemy & Herbs', icon: FlaskConical },
+      { id: 'crafting', label: 'Crafting', icon: Hammer },
+      { id: 'imbues', label: 'Imbues', icon: Gem },
+    ],
+  },
+  {
+    index: '04',
+    title: 'World & Campaign',
+    items: [
+      { id: 'lands', label: 'Lands & Armies', icon: Globe },
+    ],
+  },
 ];
 
 type ArmourTier = 'None' | 'A' | 'B' | 'C' | 'D';
@@ -1249,10 +1292,14 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
   const totalAp = Math.min(11, basePhysicalAp + effectiveExtraAp);
   const paladinAllowance = paladinRank === 0 ? 0 : 4 + (paladinRank - 1) * 2;
 
+  const activeGroup =
+    SUB_TAB_GROUPS.find((group) => group.items.some((item) => item.id === subTab)) ??
+    SUB_TAB_GROUPS[0];
+
   return (
     <div className="mx-auto max-w-7xl space-y-8 px-4 py-8 sm:px-6 lg:px-8">
       {/* Page Header */}
-      <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
+      <div className="flex flex-col justify-between gap-4 border-b border-[#EBE6DF] pb-6 sm:flex-row sm:items-end">
         <div className="space-y-1">
           <p className="font-mono text-xs uppercase tracking-[0.16em] text-[#800020]">
             Reference &amp; Rules
@@ -1277,182 +1324,131 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
         )}
       </div>
 
-      {/* Clean Underline Sub-Tabs */}
-      <div className="overflow-x-auto border-b border-[#EBE6DF]">
-        <div className="flex min-w-max gap-1">
-          {SUB_TABS.map(({ id, label, icon: Icon }) => {
-            const isActive = subTab === id;
-            return (
-              <button
-                key={id}
-                type="button"
-                onClick={() => setSubTab(id)}
-                className={`inline-flex items-center gap-2 whitespace-nowrap border-b-2 px-4 py-3 text-sm font-medium transition-colors ${
-                  isActive
-                    ? 'border-[#800020] text-[#800020]'
-                    : 'border-transparent text-[#6B6560] hover:text-[#1C1917]'
-                }`}
-              >
-                <Icon className="h-4 w-4" />
-                <span>{label}</span>
-              </button>
-            );
-          })}
-        </div>
-      </div>
-
-      {/* TAB 1: RULES INDEX */}
-      {subTab === 'rules' && (
-        <div className="space-y-4">
-          {/* Compact Filters */}
-          <div className="grid grid-cols-1 gap-2.5 rounded-sm border border-[#EBE6DF] bg-[#FAF9F7] p-3 md:grid-cols-12">
-            <div className="relative md:col-span-5">
-              <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#A8A29E]" />
-              <input
-                type="text"
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                placeholder="Search by code, title, tag, or rule text..."
-                className="w-full rounded-sm border border-[#EBE6DF] bg-white py-1.5 pl-8 pr-3 text-sm text-[#1C1917] placeholder:text-[#A8A29E] focus:border-[#800020] focus:outline-none"
-              />
-            </div>
-
-            <div className="md:col-span-3">
-              <select
-                value={category}
-                onChange={(e) => setCategory(e.target.value as 'All' | RuleCategory)}
-                aria-label="Filter by category"
-                className="w-full rounded-sm border border-[#EBE6DF] bg-white px-2.5 py-1.5 text-sm text-[#1C1917] focus:border-[#800020] focus:outline-none"
-              >
-                {CATEGORIES.map((c) => (
-                  <option key={c} value={c}>
-                    {c === 'All' ? 'All categories' : c}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div className="md:col-span-2">
-              <select
-                value={edition}
-                onChange={(e) => setEdition(e.target.value)}
-                aria-label="Filter by edition"
-                className="w-full rounded-sm border border-[#EBE6DF] bg-white px-2.5 py-1.5 text-sm text-[#1C1917] focus:border-[#800020] focus:outline-none"
-              >
-                {editions.map((ed) => (
-                  <option key={ed} value={ed}>
-                    {ed === 'All' ? 'All editions' : ed}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div className="flex items-center justify-start md:col-span-2 md:justify-end">
-              <label className="flex cursor-pointer items-center gap-2 text-xs font-medium text-[#444444]">
-                <input
-                  type="checkbox"
-                  checked={showEnglish}
-                  onChange={(e) => setShowEnglish(e.target.checked)}
-                  className="h-3.5 w-3.5 accent-[#800020]"
-                />
-                <span>English subtext</span>
-              </label>
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#6B6560]">
-            <span className="font-mono tabular-nums">
-              Showing {filteredItems.length} {filteredItems.length === 1 ? 'entry' : 'entries'}
-            </span>
-            {!canSeeRulesIndex ? (
-              <span>The Rules Index is currently empty for Player accounts.</span>
-            ) : !canViewDrafts ? (
-              <span>Unpublished Draft and Under Review entries are hidden for your role.</span>
-            ) : isRefereeOnly ? (
-              <span>Only Draft and Under Review proposals you own are shown for the Referee role.</span>
-            ) : null}
-          </div>
-
-          {/* Compact Rules Table */}
-          {filteredItems.length === 0 ? (
-            <div className="rounded-sm border border-[#EBE6DF] bg-[#FAF9F7] px-6 py-10 text-center">
-              <p className="font-serif text-lg text-[#1C1917]">
-                {!canSeeRulesIndex ? 'Rules Index is currently empty' : 'No matching rules found'}
-              </p>
-              <p className="mt-1 text-xs text-[#6B6560]">
-                {!canSeeRulesIndex
-                  ? 'Use the reference tabs above to browse combat calls, armour rules, alchemy, crafting, imbues, and lands.'
-                  : 'Try clearing your filters or search query.'}
-              </p>
-            </div>
-          ) : (
-            <div className="overflow-x-auto rounded-sm border border-[#EBE6DF] bg-white">
-              <table className="w-full min-w-[720px] border-collapse text-left text-sm">
-                <thead>
-                  <tr className="border-b border-[#EBE6DF] bg-[#FAF9F7] font-mono text-[10px] uppercase tracking-wider text-[#6B6560]">
-                    <th className="py-2.5 pl-4 pr-3 font-semibold">Rule</th>
-                    <th className="px-3 py-2.5 font-semibold">Title</th>
-                    <th className="px-3 py-2.5 font-semibold">Status</th>
-                    <th className="px-3 py-2.5 font-semibold">Category</th>
-                    <th className="px-3 py-2.5 font-semibold">Edition</th>
-                    <th className="px-3 py-2.5 font-semibold">Updated</th>
-                    <th className="w-8 py-2.5 pr-3" aria-label="Open details" />
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[#EBE6DF]">
-                  {filteredItems.map((item) => (
-                    <tr
-                      key={item.id}
-                      onClick={() => setSelectedRuleId(item.id)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' || e.key === ' ') {
-                          e.preventDefault();
-                          setSelectedRuleId(item.id);
-                        }
-                      }}
-                      tabIndex={0}
-                      role="button"
-                      aria-label={`View details for ${item.code} ${item.titleNl}`}
-                      className="group cursor-pointer transition-colors hover:bg-[#FAF9F7] focus:bg-[#FAF9F7] focus:outline-none"
-                    >
-                      <td className="whitespace-nowrap py-2.5 pl-4 pr-3">
-                        <span className="font-mono text-xs font-semibold text-[#800020]">
-                          {item.code}
-                        </span>
-                      </td>
-                      <td className="max-w-xs px-3 py-2.5">
-                        <p className="truncate font-medium text-[#1C1917] group-hover:text-[#800020]">
-                          {item.titleNl}
-                        </p>
-                        {showEnglish && item.titleEn && (
-                          <p className="truncate text-xs italic text-[#6B6560]">{item.titleEn}</p>
-                        )}
-                      </td>
-                      <td className="whitespace-nowrap px-3 py-2.5">
-                        <span
-                          className={`rounded-sm border px-2 py-0.5 text-[10px] font-medium ${STATUS_STYLES[item.status]}`}
-                        >
-                          {item.status}
-                        </span>
-                      </td>
-                      <td className="whitespace-nowrap px-3 py-2.5 text-xs text-[#444444]">
-                        {item.category}
-                      </td>
-                      <td className="whitespace-nowrap px-3 py-2.5 font-mono text-xs text-[#6B6560]">
-                        {item.version}
-                      </td>
-                      <td className="whitespace-nowrap px-3 py-2.5 font-mono text-[11px] text-[#6B6560] tabular-nums">
-                        {item.updatedAt}
-                      </td>
-                      <td className="py-2.5 pr-3 text-right text-[#A8A29E] group-hover:text-[#800020]">
-                        <ChevronRight className="ml-auto h-4 w-4" />
-                      </td>
-                    </tr>
+      {/* Grouped Category Navigation + Active Content */}
+      <div className="flex flex-col gap-6 lg:flex-row lg:items-start lg:gap-8">
+        {/* Mobile & Tablet Grouped Selector */}
+        <div className="lg:hidden">
+          <label
+            htmlFor="rules-section-select"
+            className="mb-1.5 flex items-center justify-between font-mono text-[10px] uppercase tracking-[0.14em] text-[#6B6560]"
+          >
+            <span>Section</span>
+            <span className="text-[#800020]">{activeGroup.title}</span>
+          </label>
+          <div className="relative">
+            <select
+              id="rules-section-select"
+              value={subTab}
+              onChange={(e) => setSubTab(e.target.value as RulesSubTab)}
+              className="min-h-[44px] w-full appearance-none rounded-sm border border-[#EBE6DF] bg-[#FAF9F7] px-3.5 pr-10 text-sm font-medium text-[#1C1917] transition-colors focus:border-[#800020] focus:bg-white focus:outline-none"
+            >
+              {SUB_TAB_GROUPS.map((group) => (
+                <optgroup key={group.title} label={group.title}>
+                  {group.items.map(({ id, label }) => (
+                    <option key={id} value={id}>
+                      {label}
+                    </option>
                   ))}
-                </tbody>
-              </table>
-            </div>
-          )}
+                </optgroup>
+              ))}
+            </select>
+            <ChevronDown className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#6B6560]" />
+          </div>
+        </div>
+
+        {/* Desktop Grouped Sidebar Navigation */}
+        <nav
+          aria-label="Rules and calculators sections"
+          className="hidden w-60 shrink-0 lg:sticky lg:top-20 lg:block lg:border-r lg:border-[#EBE6DF] lg:pr-6"
+        >
+          <div className="space-y-6">
+            {SUB_TAB_GROUPS.map((group) => (
+              <div key={group.title} className="space-y-1.5">
+                <div className="flex items-baseline gap-2 px-3 pb-1">
+                  <span className="font-mono text-[10px] text-[#8C847B]">
+                    {group.index}
+                  </span>
+                  <h2 className="font-mono text-[10px] font-semibold uppercase tracking-[0.14em] text-[#6B6560]">
+                    {group.title}
+                  </h2>
+                </div>
+                <ul className="space-y-0.5">
+                  {group.items.map(({ id, label, icon: Icon }) => {
+                    const isActive = subTab === id;
+                    return (
+                      <li key={id}>
+                        <button
+                          type="button"
+                          onClick={() => setSubTab(id)}
+                          aria-current={isActive ? 'page' : undefined}
+                          className={`group flex min-h-[40px] w-full items-center justify-between gap-2 rounded-sm px-3 py-2 text-left text-sm transition-colors ${
+                            isActive
+                              ? 'bg-[#800020]/[0.07] font-medium text-[#800020]'
+                              : 'text-[#44403C] hover:bg-[#FAF9F7] hover:text-[#1C1917]'
+                          }`}
+                        >
+                          <span className="flex min-w-0 items-center gap-2.5">
+                            <Icon
+                              className={`h-4 w-4 shrink-0 transition-colors ${
+                                isActive
+                                  ? 'text-[#800020]'
+                                  : 'text-[#8C847B] group-hover:text-[#44403C]'
+                              }`}
+                            />
+                            <span className="truncate whitespace-nowrap">{label}</span>
+                          </span>
+                          {isActive && (
+                            <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[#800020]/70" />
+                          )}
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </div>
+            ))}
+          </div>
+        </nav>
+
+        {/* Active Section Content */}
+        <div className="min-w-0 flex-1 space-y-6">
+
+      {/* TAB 1: RULES INDEX (cleared for future Major Ruleset versions) */}
+      {subTab === 'rules' && (
+        <div className="rounded-sm border border-[#EBE6DF] bg-[#FAF9F7] px-6 py-16 text-center">
+          <BookOpen className="mx-auto h-7 w-7 text-[#800020]/70" />
+          <h2 className="mt-3 font-serif text-xl font-semibold text-[#1C1917]">
+            Rules Index
+          </h2>
+          <p className="mx-auto mt-1.5 max-w-md text-xs leading-relaxed text-[#6B6560]">
+            The Rules Index is currently cleared and reserved for major ruleset versions. Use the other reference tabs to browse skills, spells, calls, armour, alchemy, crafting, imbues, and lands.
+          </p>
+        </div>
+      )}
+
+      {/* TAB 2: SKILLS (basic setup) */}
+      {subTab === 'skills' && (
+        <div className="rounded-sm border border-[#EBE6DF] bg-[#FAF9F7] px-6 py-16 text-center">
+          <ScrollText className="mx-auto h-7 w-7 text-[#800020]/70" />
+          <h2 className="mt-3 font-serif text-xl font-semibold text-[#1C1917]">
+            Skills
+          </h2>
+          <p className="mx-auto mt-1.5 max-w-md text-xs leading-relaxed text-[#6B6560]">
+            This tab is ready for the character skills catalog. Skill entries, categories, and costs will be added here next.
+          </p>
+        </div>
+      )}
+
+      {/* TAB 3: SPELLS (basic setup) */}
+      {subTab === 'spells' && (
+        <div className="rounded-sm border border-[#EBE6DF] bg-[#FAF9F7] px-6 py-16 text-center">
+          <Sparkles className="mx-auto h-7 w-7 text-[#800020]/70" />
+          <h2 className="mt-3 font-serif text-xl font-semibold text-[#1C1917]">
+            Spells
+          </h2>
+          <p className="mx-auto mt-1.5 max-w-md text-xs leading-relaxed text-[#6B6560]">
+            This tab is ready for the spells catalog. Spell schools, levels, costs, and effects will be added here next.
+          </p>
         </div>
       )}
 
@@ -3633,6 +3629,8 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
           </div>
         </div>
       )}
+        </div>
+      </div>
 
       {/* Rule Detail Modal */}
       {selectedRule && (
