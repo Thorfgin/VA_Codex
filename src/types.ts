@@ -64,9 +64,8 @@ export const ROLE_PERMISSIONS: Record<string, Permission[]> = {
     'view_drafts',
     'vote_review',
     'comment_review',
-    'export_pdf',
   ],
-  Referee: ['propose_rules', 'view_drafts', 'comment_review', 'export_pdf'],
+  Referee: ['propose_rules', 'view_drafts', 'comment_review'],
   Moderator: [
     'view_drafts',
     'comment_review',
@@ -74,9 +73,8 @@ export const ROLE_PERMISSIONS: Record<string, Permission[]> = {
     'moderate_comments',
     'undo_revisions',
     'delete_items',
-    'export_pdf',
   ],
-  Player: ['comment_review', 'export_pdf'],
+  Player: ['comment_review'],
 };
 
 export const ALL_ROLES: Role[] = ['Admin', 'Committee', 'Referee', 'Moderator', 'Player'];
@@ -108,7 +106,7 @@ export const DEFAULT_ROLE_DEFINITIONS: RoleDefinition[] = [
   },
   {
     name: 'Player',
-    description: 'Standard member access to published rules, calculators, comments, and PDF export.',
+    description: 'Standard member access to published rules, calculators, and comments.',
     permissions: [...ROLE_PERMISSIONS.Player],
     isSystem: true,
   },
@@ -164,6 +162,113 @@ export function hasPermission(
   return getUserPermissions(user.roles, roleDefinitions).includes(permission);
 }
 
+export function isRefereeOnlyDraftViewer(
+  user: User | null | undefined,
+  roleDefinitions?: RoleDefinition[]
+): boolean {
+  if (!user) return false;
+  if (!hasPermission(user, 'view_drafts', roleDefinitions)) return false;
+  const defs = roleDefinitions ?? DEFAULT_ROLE_DEFINITIONS;
+  const rolesWithViewDrafts = user.roles.filter((role) => {
+    const match = defs.find((d) => d.name === role);
+    const perms = match ? match.permissions : ROLE_PERMISSIONS[role] ?? [];
+    return perms.includes('view_drafts');
+  });
+  return rolesWithViewDrafts.length > 0 && rolesWithViewDrafts.every((role) => role === 'Referee');
+}
+
+export function isItemOwner(
+  item: RulesetItem,
+  user: User | null | undefined,
+  revisions: ItemRevision[] = []
+): boolean {
+  if (!user) return false;
+  if (item.createdById === user.id) return true;
+  const createdRevision = revisions.find(
+    (r) => r.itemId === item.id && r.changeType === 'Created'
+  );
+  if (createdRevision?.authorId === user.id) return true;
+  return !item.createdById && !createdRevision && item.updatedBy === user.name;
+}
+
+export function canInspectItem(
+  item: RulesetItem,
+  user: User | null | undefined,
+  roleDefinitions?: RoleDefinition[],
+  revisions: ItemRevision[] = []
+): boolean {
+  if (item.status !== 'Draft' && item.status !== 'Under Review') return true;
+  if (!hasPermission(user, 'view_drafts', roleDefinitions)) return false;
+  if (isRefereeOnlyDraftViewer(user, roleDefinitions)) {
+    return isItemOwner(item, user, revisions);
+  }
+  return true;
+}
+
+export function canAccessCommitteePage(
+  user: User | null | undefined,
+  roleDefinitions?: RoleDefinition[]
+): boolean {
+  if (!user) return false;
+  return (
+    hasAnyRole(user, ['Admin', 'Committee', 'Referee', 'Moderator']) ||
+    hasPermission(user, 'propose_rules', roleDefinitions) ||
+    hasPermission(user, 'edit_rules', roleDefinitions) ||
+    hasPermission(user, 'approve_rules', roleDefinitions) ||
+    hasPermission(user, 'publish_ruleset', roleDefinitions) ||
+    hasPermission(user, 'view_drafts', roleDefinitions) ||
+    hasPermission(user, 'vote_review', roleDefinitions)
+  );
+}
+
+export function canAccessHistoryPage(
+  user: User | null | undefined,
+  roleDefinitions?: RoleDefinition[]
+): boolean {
+  if (!user) return false;
+  return (
+    canAccessCommitteePage(user, roleDefinitions) ||
+    hasPermission(user, 'undo_revisions', roleDefinitions) ||
+    hasPermission(user, 'delete_items', roleDefinitions) ||
+    hasPermission(user, 'manage_users', roleDefinitions)
+  );
+}
+
+export function canRevertRevision(
+  revision: ItemRevision,
+  allRevisions: ItemRevision[],
+  items: RulesetItem[],
+  versions: RulesetVersion[] = []
+): boolean {
+  if (!revision.previousSnapshot || revision.reverted || revision.changeType === 'Reverted') {
+    return false;
+  }
+
+  const linkedItem = items.find((i) => i.id === revision.itemId);
+  if (!linkedItem) return false;
+  if (linkedItem.status === 'Archived') return false;
+  if (revision.rulesetVersion !== linkedItem.version) return false;
+
+  const itemRevisions = allRevisions.filter((r) => r.itemId === revision.itemId);
+  if (itemRevisions.length === 0) return false;
+  const maxRevisionNumber = Math.max(...itemRevisions.map((r) => r.revisionNumber));
+  if (revision.revisionNumber !== maxRevisionNumber) return false;
+
+  if (versions.length > 0) {
+    const versionEntry = versions.find((v) => v.version === revision.rulesetVersion);
+    if (versionEntry?.status === 'Archived') return false;
+    const currentWorkingVersion =
+      versions.find((v) => v.status === 'Draft')?.version ??
+      versions.find((v) => v.status === 'Active')?.version ??
+      versions[0].version;
+    if (versionEntry && revision.rulesetVersion !== currentWorkingVersion) {
+      return false;
+    }
+  }
+
+  return true;
+}
+
 export type UserStatus = 'Active' | 'Pending' | 'Denied' | 'Inactive';
 
 export interface User {
@@ -202,6 +307,7 @@ export interface RulesetItem {
   tags: string[];
   updatedAt: string;
   updatedBy: string;
+  createdById?: string;
   votesFor: number;
   votesAgainst: number;
   votesAbstain: number;
@@ -225,10 +331,12 @@ export interface CommitteeComment {
   authorName: string;
   authorRoles: Role[];
   content: string;
+  originalContent?: string;
   createdAt: string;
   moderated?: boolean;
   moderatedBy?: string;
   moderatedReason?: string;
+  moderatedAt?: string;
 }
 
 export type RevisionChangeType =
@@ -258,6 +366,7 @@ export interface ItemRevision {
   createdAt: string;
   reverted?: boolean;
   revertedBy?: string;
+  revertReason?: string;
 }
 
 export interface RulesetChangelog {

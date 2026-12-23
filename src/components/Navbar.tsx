@@ -1,6 +1,13 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { ChevronDown, FileText, LogOut, Menu, UserRound, X } from 'lucide-react';
-import { RoleDefinition, User, hasPermission } from '../types';
+import {
+  RoleDefinition,
+  User,
+  canAccessCommitteePage,
+  canAccessHistoryPage,
+  hasPermission,
+  hasRole,
+} from '../types';
 import { VaCrestLogo } from './VaCrestLogo';
 
 export type NavTab = 'dashboard' | 'rules' | 'committee' | 'history' | 'admin';
@@ -33,13 +40,16 @@ export const Navbar: React.FC<NavbarProps> = ({
   const dropdownRef = useRef<HTMLDivElement>(null);
 
   const canManageUsers = hasPermission(currentUser, 'manage_users', roleDefinitions);
-  const canExportPdf = hasPermission(currentUser, 'export_pdf', roleDefinitions);
+  const canCommittee = canAccessCommitteePage(currentUser, roleDefinitions);
+  const canHistory = canAccessHistoryPage(currentUser, roleDefinitions);
+  const canExportPdf =
+    hasRole(currentUser, 'Admin') && hasPermission(currentUser, 'export_pdf', roleDefinitions);
 
   const navItems: { id: NavTab; label: string }[] = [
     { id: 'dashboard', label: 'Overview' },
     { id: 'rules', label: 'Rules & Tools' },
-    { id: 'committee', label: 'Committee' },
-    { id: 'history', label: 'History' },
+    ...(canCommittee ? [{ id: 'committee' as NavTab, label: 'Committee' }] : []),
+    ...(canHistory ? [{ id: 'history' as NavTab, label: 'History' }] : []),
     ...(canManageUsers ? [{ id: 'admin' as NavTab, label: 'Admin' }] : []),
   ];
 

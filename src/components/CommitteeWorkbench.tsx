@@ -12,20 +12,29 @@ import {
   Trash2,
   Search,
   ChevronRight,
+  Columns2,
 } from 'lucide-react';
 import {
   CommitteeComment,
+  ItemRevision,
   RoleDefinition,
   RuleCategory,
   RuleStatus,
   RulesetItem,
   User,
+  canInspectItem,
   hasPermission,
+  isItemOwner,
+  isRefereeOnlyDraftViewer,
 } from '../types';
+import { computeWordDiff, resolveProposalBaseline } from '../utils/wordDiff';
+import { findLinkedMaterialsForRuleItem } from '../utils/craftingMaterials';
 
 interface CommitteeWorkbenchProps {
   items: RulesetItem[];
   comments: CommitteeComment[];
+  revisions?: ItemRevision[];
+  users?: User[];
   currentUser: User;
   roleDefinitions?: RoleDefinition[];
   focusedItemId?: string | null;
@@ -49,8 +58,9 @@ interface CommitteeWorkbenchProps {
   onChangeStatus: (itemId: string, newStatus: RuleStatus) => void;
   onVote: (itemId: string, vote: 'for' | 'against' | 'abstain') => void;
   onAddComment: (itemId: string, content: string) => void;
-  onRedactComment: (commentId: string, reason: string) => void;
+  onRedactComment: (commentId: string, updatedContent: string, reason: string) => void;
   onDeleteComment: (commentId: string) => void;
+  onDeleteItem: (itemId: string) => void;
 }
 
 const CATEGORIES: RuleCategory[] = [
@@ -74,6 +84,8 @@ const STATUS_BADGE: Record<RuleStatus, string> = {
 export const CommitteeWorkbench: React.FC<CommitteeWorkbenchProps> = ({
   items,
   comments,
+  revisions = [],
+  users = [],
   currentUser,
   roleDefinitions,
   focusedItemId,
@@ -85,6 +97,7 @@ export const CommitteeWorkbench: React.FC<CommitteeWorkbenchProps> = ({
   onAddComment,
   onRedactComment,
   onDeleteComment,
+  onDeleteItem,
 }) => {
   const canPropose = hasPermission(currentUser, 'propose_rules', roleDefinitions);
   const canEdit = hasPermission(currentUser, 'edit_rules', roleDefinitions);
@@ -94,12 +107,20 @@ export const CommitteeWorkbench: React.FC<CommitteeWorkbenchProps> = ({
   const canComment = hasPermission(currentUser, 'comment_review', roleDefinitions);
   const canModerate = hasPermission(currentUser, 'moderate_comments', roleDefinitions);
   const canViewDrafts = hasPermission(currentUser, 'view_drafts', roleDefinitions);
+  const isRefereeOnly = isRefereeOnlyDraftViewer(currentUser, roleDefinitions);
+  const isModOrAdmin =
+    hasPermission(currentUser, 'delete_items', roleDefinitions) ||
+    currentUser.roles.includes('Moderator') ||
+    currentUser.roles.includes('Admin');
 
   const visibleItems = useMemo(() => {
-    return items.filter(
-      (i) => canViewDrafts || (i.status !== 'Draft' && i.status !== 'Under Review')
+    if (isRefereeOnly) {
+      return items.filter((i) => isItemOwner(i, currentUser, revisions));
+    }
+    return items.filter((i) =>
+      canInspectItem(i, currentUser, roleDefinitions, revisions)
     );
-  }, [items, canViewDrafts]);
+  }, [items, isRefereeOnly, currentUser, roleDefinitions, revisions]);
 
   // Filters
   const [search, setSearch] = useState('');
@@ -111,6 +132,8 @@ export const CommitteeWorkbench: React.FC<CommitteeWorkbenchProps> = ({
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [isCreating, setIsCreating] = useState(false);
   const [isEditing, setIsEditing] = useState(false);
+  const [showProposalDiff, setShowProposalDiff] = useState(true);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
   // Proposal form state
   const [newCode, setNewCode] = useState('');
@@ -134,6 +157,7 @@ export const CommitteeWorkbench: React.FC<CommitteeWorkbenchProps> = ({
   // Comments & Moderation state
   const [commentText, setCommentText] = useState('');
   const [redactingId, setRedactingId] = useState<string | null>(null);
+  const [redactContent, setRedactContent] = useState('');
   const [redactReason, setRedactReason] = useState('');
 
   useEffect(() => {
@@ -141,6 +165,7 @@ export const CommitteeWorkbench: React.FC<CommitteeWorkbenchProps> = ({
       setSelectedId(focusedItemId);
       setIsCreating(false);
       setIsEditing(false);
+      setShowProposalDiff(true);
     }
   }, [focusedItemId]);
 
@@ -180,6 +205,24 @@ export const CommitteeWorkbench: React.FC<CommitteeWorkbenchProps> = ({
     return map;
   }, [comments]);
 
+  const getProposerInfo = (item: RulesetItem) => {
+    const createdRev = revisions.find(
+      (r) => r.itemId === item.id && r.changeType === 'Created'
+    );
+    const ownerUser =
+      (item.createdById && users.find((u) => u.id === item.createdById)) ||
+      (createdRev?.authorId && users.find((u) => u.id === createdRev.authorId)) ||
+      users.find((u) => u.name === item.updatedBy) ||
+      null;
+    const name = createdRev?.authorName ?? ownerUser?.name ?? item.updatedBy;
+    const roles =
+      createdRev?.authorRoles && createdRev.authorRoles.length > 0
+        ? createdRev.authorRoles
+        : ownerUser?.roles ?? [];
+    const timestamp = createdRev?.createdAt ?? item.updatedAt;
+    return { name, roles, timestamp };
+  };
+
   const filteredItems = useMemo(() => {
     const q = search.trim().toLowerCase();
     return visibleItems.filter((i) => {
@@ -187,19 +230,45 @@ export const CommitteeWorkbench: React.FC<CommitteeWorkbenchProps> = ({
       if (statusFilter !== 'All' && i.status !== statusFilter) return false;
       if (editionFilter !== 'All' && i.version !== editionFilter) return false;
       if (!q) return true;
+      const proposer = getProposerInfo(i);
       return (
         i.code.toLowerCase().includes(q) ||
         i.titleNl.toLowerCase().includes(q) ||
         i.titleEn.toLowerCase().includes(q) ||
         i.category.toLowerCase().includes(q) ||
+        i.updatedBy.toLowerCase().includes(q) ||
+        proposer.name.toLowerCase().includes(q) ||
         i.tags.some((t) => t.toLowerCase().includes(q))
       );
     });
-  }, [visibleItems, search, categoryFilter, statusFilter, editionFilter]);
+  }, [visibleItems, search, categoryFilter, statusFilter, editionFilter, revisions, users]);
 
   const selectedItem = useMemo(
     () => visibleItems.find((i) => i.id === selectedId) ?? null,
     [visibleItems, selectedId]
+  );
+
+  const selectedProposer = useMemo(
+    () => (selectedItem ? getProposerInfo(selectedItem) : null),
+    [selectedItem, revisions, users]
+  );
+
+  const selectedProposalDiff = useMemo(() => {
+    if (!selectedItem || selectedItem.status !== 'Under Review') return null;
+    const { beforeNl, beforeEn } = resolveProposalBaseline(selectedItem, items, revisions);
+    return {
+      beforeNl,
+      beforeEn,
+      nl: computeWordDiff(beforeNl, selectedItem.contentNl),
+      en: selectedItem.contentEn
+        ? computeWordDiff(beforeEn, selectedItem.contentEn)
+        : null,
+    };
+  }, [selectedItem, items, revisions]);
+
+  const selectedLinkedMaterials = useMemo(
+    () => (selectedItem ? findLinkedMaterialsForRuleItem(selectedItem) : []),
+    [selectedItem]
   );
 
   const itemComments = useMemo(() => {
@@ -211,10 +280,12 @@ export const CommitteeWorkbench: React.FC<CommitteeWorkbenchProps> = ({
     setSelectedId(null);
     setIsEditing(false);
     setRedactingId(null);
+    setConfirmDeleteId(null);
     setCommentText('');
   };
 
   const beginEdit = (item: RulesetItem) => {
+    if (item.status !== 'Draft') return;
     setEditTitleNl(item.titleNl);
     setEditTitleEn(item.titleEn);
     setEditContentNl(item.contentNl);
@@ -255,7 +326,7 @@ export const CommitteeWorkbench: React.FC<CommitteeWorkbenchProps> = ({
 
   const submitEdit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedItem || !editTitleNl.trim() || !editContentNl.trim()) return;
+    if (!selectedItem || selectedItem.status !== 'Draft' || !editTitleNl.trim() || !editContentNl.trim()) return;
     onUpdateItem(
       selectedItem.id,
       {
@@ -275,7 +346,14 @@ export const CommitteeWorkbench: React.FC<CommitteeWorkbenchProps> = ({
 
   const submitComment = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedItem || !commentText.trim()) return;
+    if (
+      !selectedItem ||
+      !commentText.trim() ||
+      selectedItem.status === 'Published' ||
+      selectedItem.status === 'Archived'
+    ) {
+      return;
+    }
     onAddComment(selectedItem.id, commentText.trim());
     setCommentText('');
   };
@@ -284,6 +362,31 @@ export const CommitteeWorkbench: React.FC<CommitteeWorkbenchProps> = ({
   const totalVotes = selectedItem
     ? selectedItem.votesFor + selectedItem.votesAgainst + selectedItem.votesAbstain
     : 0;
+
+  const isSelectedItemOwner = useMemo(
+    () => (selectedItem ? isItemOwner(selectedItem, currentUser, revisions) : false),
+    [selectedItem, currentUser, revisions]
+  );
+
+  const canEditSelectedProposal = canEdit || isSelectedItemOwner;
+
+  const isRefereeOwnerWorkflow =
+    currentUser.roles.includes('Referee') && isSelectedItemOwner;
+
+  const canDeleteSelectedProposal = useMemo(() => {
+    if (!selectedItem) return false;
+    const isCreator = isItemOwner(selectedItem, currentUser, revisions);
+
+    if (
+      isModOrAdmin &&
+      (selectedItem.status === 'Draft' ||
+        selectedItem.status === 'Under Review' ||
+        selectedItem.status === 'Archived')
+    ) {
+      return true;
+    }
+    return isCreator && selectedItem.status === 'Draft';
+  }, [selectedItem, revisions, currentUser, isModOrAdmin]);
 
   return (
     <div className="mx-auto max-w-7xl space-y-5 px-4 py-8 sm:px-6 lg:px-8">
@@ -330,7 +433,7 @@ export const CommitteeWorkbench: React.FC<CommitteeWorkbenchProps> = ({
             type="text"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Filter by code, title, or tag..."
+            placeholder="Filter by code, title, tag, or user..."
             className="w-full rounded-sm border border-[#EBE6DF] bg-white py-1.5 pl-8 pr-3 text-sm text-[#1C1917] placeholder:text-[#A8A29E] focus:border-[#800020] focus:outline-none"
           />
         </div>
@@ -386,7 +489,11 @@ export const CommitteeWorkbench: React.FC<CommitteeWorkbenchProps> = ({
       {/* Compact Rulings Table */}
       {filteredItems.length === 0 ? (
         <div className="rounded-sm border border-[#EBE6DF] bg-[#FAF9F7] px-6 py-10 text-center">
-          <p className="font-serif text-lg text-[#1C1917]">No rulings match your filters</p>
+          <p className="font-serif text-lg text-[#1C1917]">
+            {isRefereeOnly && visibleItems.length === 0
+              ? 'No proposals assigned to you yet'
+              : 'No rulings match your filters'}
+          </p>
         </div>
       ) : (
         <div className="overflow-x-auto rounded-sm border border-[#EBE6DF] bg-white">
@@ -413,6 +520,7 @@ export const CommitteeWorkbench: React.FC<CommitteeWorkbenchProps> = ({
                       setSelectedId(item.id);
                       setIsEditing(false);
                       setIsCreating(false);
+                      setShowProposalDiff(true);
                     }}
                     onKeyDown={(e) => {
                       if (e.key === 'Enter' || e.key === ' ') {
@@ -420,6 +528,7 @@ export const CommitteeWorkbench: React.FC<CommitteeWorkbenchProps> = ({
                         setSelectedId(item.id);
                         setIsEditing(false);
                         setIsCreating(false);
+                        setShowProposalDiff(true);
                       }
                     }}
                     tabIndex={0}
@@ -691,6 +800,22 @@ export const CommitteeWorkbench: React.FC<CommitteeWorkbenchProps> = ({
                 {selectedItem.titleEn && (
                   <p className="text-xs italic text-[#6B6560]">{selectedItem.titleEn}</p>
                 )}
+                {selectedProposer && (
+                  <div className="flex flex-wrap items-center gap-2 pt-1 text-xs">
+                    <span className="text-[#6B6560]">Proposed by</span>
+                    <span className="font-semibold text-[#1C1917]">{selectedProposer.name}</span>
+                    {selectedProposer.roles.length > 0 && (
+                      <span className="font-mono text-[10px] text-[#800020]">
+                        {selectedProposer.roles.join(' · ')}
+                      </span>
+                    )}
+                    {selectedProposer.timestamp && (
+                      <span className="font-mono text-[10px] text-[#6B6560] tabular-nums">
+                        {selectedProposer.timestamp}
+                      </span>
+                    )}
+                  </div>
+                )}
               </div>
               <button
                 type="button"
@@ -806,21 +931,190 @@ export const CommitteeWorkbench: React.FC<CommitteeWorkbenchProps> = ({
               ) : (
                 <div className="space-y-3 text-sm leading-relaxed">
                   <div>
-                    <p className="mb-1 font-mono text-[10px] font-semibold uppercase tracking-wider text-[#6B6560]">
-                      Ruling Text (NL)
-                    </p>
-                    <p className="whitespace-pre-wrap text-[#1C1917]">{selectedItem.contentNl}</p>
+                    <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
+                      <p className="font-mono text-[10px] font-semibold uppercase tracking-wider text-[#6B6560]">
+                        Ruling Text (NL)
+                      </p>
+                      {selectedItem.status === 'Under Review' && selectedProposalDiff && (
+                        <div className="flex items-center gap-2.5">
+                          <div className="flex items-center gap-2 font-mono text-[11px] tabular-nums">
+                            <span className="font-semibold text-[#15803D]">
+                              +{selectedProposalDiff.nl.addedWords}
+                            </span>
+                            <span className="font-semibold text-[#B91C1C]">
+                              −{selectedProposalDiff.nl.removedWords}
+                            </span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => setShowProposalDiff((prev) => !prev)}
+                            aria-pressed={showProposalDiff}
+                            className={`inline-flex items-center gap-1.5 rounded-sm border px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                              showProposalDiff
+                                ? 'border-[#800020] bg-[#800020] text-white hover:bg-[#650016]'
+                                : 'border-[#EBE6DF] bg-white text-[#444444] hover:border-[#800020] hover:text-[#800020]'
+                            }`}
+                          >
+                            <Columns2 className="h-3 w-3" />
+                            <span>{showProposalDiff ? 'Hide Diff' : 'Show Diff'}</span>
+                          </button>
+                        </div>
+                      )}
+                    </div>
+
+                    {selectedItem.status === 'Under Review' &&
+                    showProposalDiff &&
+                    selectedProposalDiff ? (
+                      <div className="grid grid-cols-1 gap-3 text-sm md:grid-cols-2">
+                        <div className="rounded-sm border border-[#DC2626]/25 bg-[#DC2626]/[0.03] p-3.5">
+                          <p className="mb-2 font-mono text-[10px] font-semibold uppercase tracking-wider text-[#B91C1C]">
+                            Before
+                          </p>
+                          {selectedProposalDiff.beforeNl ? (
+                            <p className="whitespace-pre-wrap leading-relaxed text-[#444444]">
+                              {selectedProposalDiff.nl.tokens
+                                .filter((t) => t.type !== 'added')
+                                .map((t, idx) =>
+                                  t.type === 'removed' ? (
+                                    <mark
+                                      key={idx}
+                                      className="rounded-sm bg-[#DC2626]/15 px-0.5 text-[#991B1B] line-through decoration-[#DC2626]/60"
+                                    >
+                                      {t.value}
+                                    </mark>
+                                  ) : (
+                                    <React.Fragment key={idx}>{t.value}</React.Fragment>
+                                  )
+                                )}
+                            </p>
+                          ) : (
+                            <p className="italic text-[#A8A29E]">No previous content (new entry)</p>
+                          )}
+                        </div>
+
+                        <div className="rounded-sm border border-[#16A34A]/25 bg-[#16A34A]/[0.03] p-3.5">
+                          <p className="mb-2 font-mono text-[10px] font-semibold uppercase tracking-wider text-[#15803D]">
+                            Proposed
+                          </p>
+                          {selectedItem.contentNl ? (
+                            <p className="whitespace-pre-wrap leading-relaxed text-[#444444]">
+                              {selectedProposalDiff.nl.tokens
+                                .filter((t) => t.type !== 'removed')
+                                .map((t, idx) =>
+                                  t.type === 'added' ? (
+                                    <mark
+                                      key={idx}
+                                      className="rounded-sm bg-[#16A34A]/15 px-0.5 text-[#14532D]"
+                                    >
+                                      {t.value}
+                                    </mark>
+                                  ) : (
+                                    <React.Fragment key={idx}>{t.value}</React.Fragment>
+                                  )
+                                )}
+                            </p>
+                          ) : (
+                            <p className="italic text-[#A8A29E]">Removed content</p>
+                          )}
+                        </div>
+                      </div>
+                    ) : (
+                      <p className="whitespace-pre-wrap text-[#1C1917]">{selectedItem.contentNl}</p>
+                    )}
                   </div>
+
                   {selectedItem.contentEn && (
                     <div className="border-t border-[#EBE6DF] pt-3">
-                      <p className="mb-1 font-mono text-[10px] font-semibold uppercase tracking-wider text-[#6B6560]">
+                      <p className="mb-1.5 font-mono text-[10px] font-semibold uppercase tracking-wider text-[#6B6560]">
                         English Subtext
                       </p>
-                      <p className="whitespace-pre-wrap italic text-[#444444]">
-                        {selectedItem.contentEn}
-                      </p>
+                      {selectedItem.status === 'Under Review' &&
+                      showProposalDiff &&
+                      selectedProposalDiff?.en ? (
+                        <div className="grid grid-cols-1 gap-3 text-sm italic md:grid-cols-2">
+                          <div className="rounded-sm border border-[#DC2626]/25 bg-[#DC2626]/[0.03] p-3.5">
+                            <p className="mb-2 font-mono text-[10px] font-semibold not-italic uppercase tracking-wider text-[#B91C1C]">
+                              Before
+                            </p>
+                            {selectedProposalDiff.beforeEn ? (
+                              <p className="whitespace-pre-wrap leading-relaxed text-[#444444]">
+                                {selectedProposalDiff.en.tokens
+                                  .filter((t) => t.type !== 'added')
+                                  .map((t, idx) =>
+                                    t.type === 'removed' ? (
+                                      <mark
+                                        key={idx}
+                                        className="rounded-sm bg-[#DC2626]/15 px-0.5 text-[#991B1B] line-through decoration-[#DC2626]/60"
+                                      >
+                                        {t.value}
+                                      </mark>
+                                    ) : (
+                                      <React.Fragment key={idx}>{t.value}</React.Fragment>
+                                    )
+                                  )}
+                              </p>
+                            ) : (
+                              <p className="text-[#A8A29E]">No previous content (new entry)</p>
+                            )}
+                          </div>
+
+                          <div className="rounded-sm border border-[#16A34A]/25 bg-[#16A34A]/[0.03] p-3.5">
+                            <p className="mb-2 font-mono text-[10px] font-semibold not-italic uppercase tracking-wider text-[#15803D]">
+                              Proposed
+                            </p>
+                            {selectedItem.contentEn ? (
+                              <p className="whitespace-pre-wrap leading-relaxed text-[#444444]">
+                                {selectedProposalDiff.en.tokens
+                                  .filter((t) => t.type !== 'removed')
+                                  .map((t, idx) =>
+                                    t.type === 'added' ? (
+                                      <mark
+                                        key={idx}
+                                        className="rounded-sm bg-[#16A34A]/15 px-0.5 text-[#14532D]"
+                                      >
+                                        {t.value}
+                                      </mark>
+                                    ) : (
+                                      <React.Fragment key={idx}>{t.value}</React.Fragment>
+                                    )
+                                  )}
+                              </p>
+                            ) : (
+                              <p className="text-[#A8A29E]">Removed content</p>
+                            )}
+                          </div>
+                        </div>
+                      ) : (
+                        <p className="whitespace-pre-wrap italic text-[#444444]">
+                          {selectedItem.contentEn}
+                        </p>
+                      )}
                     </div>
                   )}
+                </div>
+              )}
+
+              {selectedLinkedMaterials.length > 0 && !isEditing && (
+                <div className="space-y-2 rounded-sm border border-[#EBE6DF] bg-[#FAF9F7] p-3.5">
+                  <p className="font-mono text-[10px] font-semibold uppercase tracking-wider text-[#6B6560]">
+                    Linked Crafting Materials ({selectedLinkedMaterials.length})
+                  </p>
+                  <div className="flex flex-wrap gap-2">
+                    {selectedLinkedMaterials.map((mat) => (
+                      <div
+                        key={mat.name}
+                        className="rounded-sm border border-[#EBE6DF] bg-white px-2.5 py-1.5 text-xs"
+                      >
+                        <span className="font-semibold text-[#1C1917]">{mat.name}</span>
+                        <span className="mx-1.5 text-[#EBE6DF]">·</span>
+                        <span className="text-[#6B6560]">{mat.requiredSkill}</span>
+                        <span className="mx-1.5 text-[#EBE6DF]">·</span>
+                        <span className="font-mono text-[11px] text-[#800020] tabular-nums">
+                          {mat.inspirationCost} Insp, +{mat.imbueCap} Cap
+                        </span>
+                      </div>
+                    ))}
+                  </div>
                 </div>
               )}
 
@@ -849,7 +1143,7 @@ export const CommitteeWorkbench: React.FC<CommitteeWorkbenchProps> = ({
               </div>
 
               {/* Workflow Status Transitions */}
-              {(canApprove || canPublish) && (
+              {(canApprove || canPublish || isRefereeOwnerWorkflow) && (
                 <div className="space-y-2 border-t border-[#EBE6DF] pt-4">
                   <p className="font-mono text-[10px] font-semibold uppercase tracking-wider text-[#6B6560]">
                     Workflow Status
@@ -858,14 +1152,23 @@ export const CommitteeWorkbench: React.FC<CommitteeWorkbenchProps> = ({
                     {(['Draft', 'Under Review', 'Approved', 'Published', 'Archived'] as RuleStatus[]).map(
                       (status) => {
                         const isCurrent = selectedItem.status === status;
+                        const canRefereeDraftToggle =
+                          isRefereeOwnerWorkflow &&
+                          (selectedItem.status === 'Draft' || selectedItem.status === 'Under Review') &&
+                          (status === 'Draft' || status === 'Under Review');
                         const locked =
-                          (status === 'Published' || status === 'Archived') && !canPublish;
+                          !canApprove && !canPublish
+                            ? !canRefereeDraftToggle
+                            : (status === 'Published' || status === 'Archived') && !canPublish;
                         return (
                           <button
                             key={status}
                             type="button"
                             disabled={isCurrent || locked}
-                            onClick={() => onChangeStatus(selectedItem.id, status)}
+                            onClick={() => {
+                              if (status !== 'Draft') setIsEditing(false);
+                              onChangeStatus(selectedItem.id, status);
+                            }}
                             className={`rounded-sm border px-2.5 py-1 text-[11px] font-medium transition-colors ${
                               isCurrent
                                 ? 'border-[#800020] bg-[#800020] text-white'
@@ -883,202 +1186,302 @@ export const CommitteeWorkbench: React.FC<CommitteeWorkbenchProps> = ({
                 </div>
               )}
 
-              {/* Committee Vote Tally */}
-              <div className="flex flex-wrap items-center justify-between gap-4 border-t border-[#EBE6DF] pt-4">
-                <div className="space-y-0.5">
-                  <p className="font-mono text-[10px] font-semibold uppercase tracking-wider text-[#6B6560]">
-                    Committee Vote Tally
-                  </p>
-                  <p className="font-mono text-xs text-[#444444] tabular-nums">
-                    <span className="text-[#15803D]">{selectedItem.votesFor} Approve</span> ·{' '}
-                    <span className="text-[#B91C1C]">{selectedItem.votesAgainst} Oppose</span> ·{' '}
-                    {selectedItem.votesAbstain} Abstain ({totalVotes} total)
-                  </p>
-                </div>
-
-                {canVote && (
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => onVote(selectedItem.id, 'for')}
-                      className={`inline-flex items-center gap-1.5 rounded-sm border px-3 py-1.5 text-xs font-medium transition-colors ${
-                        userVote === 'for'
-                          ? 'border-[#16A34A] bg-[#16A34A] text-white'
-                          : 'border-[#EBE6DF] bg-white text-[#444444] hover:border-[#16A34A]/50 hover:text-[#15803D]'
-                      }`}
-                    >
-                      <ThumbsUp className="h-3.5 w-3.5" />
-                      <span>Approve</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => onVote(selectedItem.id, 'against')}
-                      className={`inline-flex items-center gap-1.5 rounded-sm border px-3 py-1.5 text-xs font-medium transition-colors ${
-                        userVote === 'against'
-                          ? 'border-[#DC2626] bg-[#DC2626] text-white'
-                          : 'border-[#EBE6DF] bg-white text-[#444444] hover:border-[#DC2626]/50 hover:text-[#DC2626]'
-                      }`}
-                    >
-                      <ThumbsDown className="h-3.5 w-3.5" />
-                      <span>Oppose</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => onVote(selectedItem.id, 'abstain')}
-                      className={`inline-flex items-center gap-1.5 rounded-sm border px-3 py-1.5 text-xs font-medium transition-colors ${
-                        userVote === 'abstain'
-                          ? 'border-[#6B6560] bg-[#6B6560] text-white'
-                          : 'border-[#EBE6DF] bg-white text-[#444444] hover:border-[#6B6560]/50'
-                      }`}
-                    >
-                      <Minus className="h-3.5 w-3.5" />
-                      <span>Abstain</span>
-                    </button>
+              {/* Committee Vote Tally (shown only in Under Review and Approved) */}
+              {(selectedItem.status === 'Under Review' || selectedItem.status === 'Approved') && (
+                <div className="flex flex-wrap items-center justify-between gap-4 border-t border-[#EBE6DF] pt-4">
+                  <div className="space-y-0.5">
+                    <p className="font-mono text-[10px] font-semibold uppercase tracking-wider text-[#6B6560]">
+                      Committee Vote Tally
+                    </p>
+                    <p className="font-mono text-xs text-[#444444] tabular-nums">
+                      <span className="text-[#15803D]">{selectedItem.votesFor} Approve</span> ·{' '}
+                      <span className="text-[#B91C1C]">{selectedItem.votesAgainst} Oppose</span> ·{' '}
+                      {selectedItem.votesAbstain} Abstain ({totalVotes} total)
+                    </p>
                   </div>
-                )}
-              </div>
 
-              {/* Review Commentary & Moderation */}
-              <div className="space-y-3 border-t border-[#EBE6DF] pt-4">
-                <div className="flex items-center gap-2">
-                  <MessageSquare className="h-3.5 w-3.5 text-[#800020]" />
-                  <p className="font-mono text-[10px] font-semibold uppercase tracking-wider text-[#6B6560]">
-                    Review Commentary ({itemComments.length})
-                  </p>
+                  {canVote && selectedItem.status === 'Under Review' && (
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => onVote(selectedItem.id, 'for')}
+                        className={`inline-flex items-center gap-1.5 rounded-sm border px-3 py-1.5 text-xs font-medium transition-colors ${
+                          userVote === 'for'
+                            ? 'border-[#16A34A] bg-[#16A34A] text-white'
+                            : 'border-[#EBE6DF] bg-white text-[#444444] hover:border-[#16A34A]/50 hover:text-[#15803D]'
+                        }`}
+                      >
+                        <ThumbsUp className="h-3.5 w-3.5" />
+                        <span>Approve</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onVote(selectedItem.id, 'against')}
+                        className={`inline-flex items-center gap-1.5 rounded-sm border px-3 py-1.5 text-xs font-medium transition-colors ${
+                          userVote === 'against'
+                            ? 'border-[#DC2626] bg-[#DC2626] text-white'
+                            : 'border-[#EBE6DF] bg-white text-[#444444] hover:border-[#DC2626]/50 hover:text-[#DC2626]'
+                        }`}
+                      >
+                        <ThumbsDown className="h-3.5 w-3.5" />
+                        <span>Oppose</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onVote(selectedItem.id, 'abstain')}
+                        className={`inline-flex items-center gap-1.5 rounded-sm border px-3 py-1.5 text-xs font-medium transition-colors ${
+                          userVote === 'abstain'
+                            ? 'border-[#6B6560] bg-[#6B6560] text-white'
+                            : 'border-[#EBE6DF] bg-white text-[#444444] hover:border-[#6B6560]/50'
+                        }`}
+                      >
+                        <Minus className="h-3.5 w-3.5" />
+                        <span>Abstain</span>
+                      </button>
+                    </div>
+                  )}
                 </div>
+              )}
 
-                {itemComments.length === 0 ? (
-                  <p className="text-xs italic text-[#6B6560]">
-                    No comments on this ruling yet.
-                  </p>
-                ) : (
-                  <div className="divide-y divide-[#EBE6DF] rounded-sm border border-[#EBE6DF] bg-[#FAF9F7]">
-                    {itemComments.map((cmt) => (
-                      <div key={cmt.id} className="space-y-1.5 p-3.5 text-xs">
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span className="font-semibold text-[#1C1917]">{cmt.authorName}</span>
-                            <span className="font-mono text-[10px] text-[#800020]">
-                              {cmt.authorRoles.join(' · ')}
-                            </span>
-                            <span className="font-mono text-[10px] text-[#6B6560] tabular-nums">
-                              {cmt.createdAt}
-                            </span>
-                          </div>
+              {/* Review Commentary & Moderation (hidden when Archived) */}
+              {selectedItem.status !== 'Archived' ? (
+                <div className="space-y-3 border-t border-[#EBE6DF] pt-4">
+                  <div className="flex items-center gap-2">
+                    <MessageSquare className="h-3.5 w-3.5 text-[#800020]" />
+                    <p className="font-mono text-[10px] font-semibold uppercase tracking-wider text-[#6B6560]">
+                      Review Commentary ({itemComments.length})
+                    </p>
+                  </div>
 
-                          {canModerate && (
-                            <div className="flex items-center gap-1.5">
-                              {!cmt.moderated && (
+                  {itemComments.length === 0 ? (
+                    <p className="text-xs italic text-[#6B6560]">
+                      No comments on this ruling yet.
+                    </p>
+                  ) : (
+                    <div className="divide-y divide-[#EBE6DF] rounded-sm border border-[#EBE6DF] bg-[#FAF9F7]">
+                      {itemComments.map((cmt) => (
+                        <div key={cmt.id} className="space-y-1.5 p-3.5 text-xs">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="font-semibold text-[#1C1917]">{cmt.authorName}</span>
+                              <span className="font-mono text-[10px] text-[#800020]">
+                                {cmt.authorRoles.join(' · ')}
+                              </span>
+                              <span className="font-mono text-[10px] text-[#6B6560] tabular-nums">
+                                {cmt.createdAt}
+                              </span>
+                            </div>
+
+                            {canModerate && (
+                              <div className="flex items-center gap-1.5">
                                 <button
                                   type="button"
                                   onClick={() => {
                                     setRedactingId(cmt.id);
-                                    setRedactReason('');
+                                    setRedactContent(cmt.content);
+                                    setRedactReason(cmt.moderatedReason ?? '');
                                   }}
                                   className="inline-flex items-center gap-1 rounded-sm border border-[#EBE6DF] bg-white px-2 py-0.5 text-[10px] text-[#B45309] hover:border-[#D97706]/50"
                                 >
                                   <ShieldAlert className="h-3 w-3" />
-                                  <span>Redact</span>
+                                  <span>{cmt.moderated ? 'Edit Redaction' : 'Redact'}</span>
                                 </button>
-                              )}
-                              <button
-                                type="button"
-                                onClick={() => onDeleteComment(cmt.id)}
-                                aria-label="Delete comment"
-                                className="rounded-sm border border-[#EBE6DF] bg-white p-1 text-[#6B6560] hover:text-[#DC2626]"
-                              >
-                                <Trash2 className="h-3 w-3" />
-                              </button>
+                                <button
+                                  type="button"
+                                  onClick={() => onDeleteComment(cmt.id)}
+                                  aria-label="Delete comment"
+                                  className="rounded-sm border border-[#EBE6DF] bg-white p-1 text-[#6B6560] hover:text-[#DC2626]"
+                                >
+                                  <Trash2 className="h-3 w-3" />
+                                </button>
+                              </div>
+                            )}
+                          </div>
+
+                          {redactingId !== cmt.id && (
+                            <p
+                              className={`whitespace-pre-wrap leading-relaxed ${
+                                cmt.moderated &&
+                                cmt.content.startsWith('[') &&
+                                cmt.content.endsWith(']')
+                                  ? 'italic text-[#6B6560]'
+                                  : 'text-[#444444]'
+                              }`}
+                            >
+                              {cmt.content}
+                            </p>
+                          )}
+
+                          {cmt.moderated && cmt.moderatedReason && redactingId !== cmt.id && (
+                            <p className="font-mono text-[10px] text-[#B45309]">
+                              Moderated by {cmt.moderatedBy}: {cmt.moderatedReason}
+                            </p>
+                          )}
+
+                          {redactingId === cmt.id && (
+                            <div className="mt-1 space-y-2 rounded-sm border border-[#D97706]/30 bg-[#FAF9F7] p-3">
+                              <div>
+                                <label className="mb-1 block font-mono text-[10px] font-semibold uppercase tracking-wider text-[#6B6560]">
+                                  Edit Comment Message
+                                </label>
+                                <textarea
+                                  rows={3}
+                                  value={redactContent}
+                                  onChange={(e) => setRedactContent(e.target.value)}
+                                  placeholder="Edit or redact parts of the comment (leave empty to replace with [Comment redacted by Moderator])..."
+                                  className="w-full rounded-sm border border-[#EBE6DF] bg-white px-2.5 py-1.5 text-xs text-[#1C1917] focus:border-[#800020] focus:outline-none"
+                                />
+                              </div>
+                              <div>
+                                <label className="mb-1 block font-mono text-[10px] font-semibold uppercase tracking-wider text-[#6B6560]">
+                                  Moderation Reason
+                                </label>
+                                <input
+                                  type="text"
+                                  value={redactReason}
+                                  onChange={(e) => setRedactReason(e.target.value)}
+                                  placeholder="Reason for redaction or edit..."
+                                  className="w-full rounded-sm border border-[#EBE6DF] bg-white px-2.5 py-1 text-xs focus:border-[#800020] focus:outline-none"
+                                />
+                              </div>
+                              <div className="flex justify-end gap-2 pt-0.5">
+                                <button
+                                  type="button"
+                                  onClick={() => setRedactingId(null)}
+                                  className="rounded-sm border border-[#EBE6DF] bg-white px-2.5 py-1 text-[11px] font-medium text-[#444444]"
+                                >
+                                  Cancel
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    onRedactComment(
+                                      cmt.id,
+                                      redactContent,
+                                      redactReason.trim() || 'Edited by Moderator.'
+                                    );
+                                    setRedactingId(null);
+                                  }}
+                                  className="rounded-sm bg-[#D97706] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#B45309]"
+                                >
+                                  Apply
+                                </button>
+                              </div>
                             </div>
                           )}
                         </div>
+                      ))}
+                    </div>
+                  )}
 
-                        <p
-                          className={`leading-relaxed ${
-                            cmt.moderated ? 'italic text-[#6B6560]' : 'text-[#444444]'
+                  {canComment && (
+                    <form onSubmit={submitComment} className="space-y-2">
+                      <textarea
+                        rows={2}
+                        disabled={selectedItem.status === 'Published'}
+                        value={commentText}
+                        onChange={(e) => setCommentText(e.target.value)}
+                        placeholder={
+                          selectedItem.status === 'Published'
+                            ? 'Comments are closed for published rulings.'
+                            : 'Add feedback, edge cases, or suggestions for this ruling...'
+                        }
+                        className={`w-full rounded-sm border border-[#EBE6DF] px-3 py-2 text-sm focus:outline-none ${
+                          selectedItem.status === 'Published'
+                            ? 'cursor-not-allowed bg-[#FAF9F7] text-[#A8A29E] placeholder:text-[#A8A29E]'
+                            : 'bg-white text-[#1C1917] placeholder:text-[#A8A29E] focus:border-[#800020]'
+                        }`}
+                      />
+                      <div className="flex justify-end">
+                        <button
+                          type="submit"
+                          disabled={
+                            selectedItem.status === 'Published' || !commentText.trim()
+                          }
+                          className={`rounded-sm px-3.5 py-1.5 text-xs font-semibold transition-colors ${
+                            selectedItem.status === 'Published'
+                              ? 'cursor-not-allowed border border-[#EBE6DF] bg-[#FAF9F7] text-[#A8A29E]'
+                              : 'bg-[#1C1917] text-white hover:bg-[#800020] disabled:opacity-40'
                           }`}
                         >
-                          {cmt.content}
-                        </p>
-
-                        {cmt.moderated && cmt.moderatedReason && (
-                          <p className="font-mono text-[10px] text-[#B45309]">
-                            Moderated by {cmt.moderatedBy}: {cmt.moderatedReason}
-                          </p>
-                        )}
-
-                        {redactingId === cmt.id && (
-                          <div className="flex gap-2 pt-1">
-                            <input
-                              type="text"
-                              value={redactReason}
-                              onChange={(e) => setRedactReason(e.target.value)}
-                              placeholder="Reason for redaction..."
-                              className="flex-1 rounded-sm border border-[#EBE6DF] bg-white px-2.5 py-1 text-xs focus:border-[#800020] focus:outline-none"
-                            />
-                            <button
-                              type="button"
-                              onClick={() => {
-                                onRedactComment(
-                                  cmt.id,
-                                  redactReason.trim() || 'Removed by Moderator.'
-                                );
-                                setRedactingId(null);
-                              }}
-                              className="rounded-sm bg-[#D97706] px-2.5 py-1 text-[11px] font-semibold text-white"
-                            >
-                              Apply
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setRedactingId(null)}
-                              className="rounded-sm border border-[#EBE6DF] bg-white px-2 py-1 text-[11px]"
-                            >
-                              Cancel
-                            </button>
-                          </div>
-                        )}
+                          Post Comment
+                        </button>
                       </div>
-                    ))}
+                    </form>
+                  )}
+                </div>
+              ) : (
+                canComment && (
+                  <div className="flex justify-end border-t border-[#EBE6DF] pt-4">
+                    <button
+                      type="button"
+                      disabled
+                      className="cursor-not-allowed rounded-sm border border-[#EBE6DF] bg-[#FAF9F7] px-3.5 py-1.5 text-xs font-semibold text-[#A8A29E]"
+                    >
+                      Post Comment
+                    </button>
                   </div>
-                )}
-
-                {canComment && (
-                  <form onSubmit={submitComment} className="space-y-2">
-                    <textarea
-                      rows={2}
-                      value={commentText}
-                      onChange={(e) => setCommentText(e.target.value)}
-                      placeholder="Add feedback, edge cases, or suggestions for this ruling..."
-                      className="w-full rounded-sm border border-[#EBE6DF] bg-white px-3 py-2 text-sm text-[#1C1917] placeholder:text-[#A8A29E] focus:border-[#800020] focus:outline-none"
-                    />
-                    <div className="flex justify-end">
-                      <button
-                        type="submit"
-                        disabled={!commentText.trim()}
-                        className="rounded-sm bg-[#1C1917] px-3.5 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-[#800020] disabled:opacity-40"
-                      >
-                        Post Comment
-                      </button>
-                    </div>
-                  </form>
-                )}
-              </div>
+                )
+              )}
             </div>
 
             {/* Modal Footer */}
             <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#EBE6DF] bg-[#FAF9F7] px-6 py-3.5">
-              <div>
-                {canEdit && !isEditing && (
+              <div className="flex flex-wrap items-center gap-2">
+                {canEditSelectedProposal && !isEditing && (
                   <button
                     type="button"
+                    disabled={selectedItem.status !== 'Draft'}
                     onClick={() => beginEdit(selectedItem)}
-                    className="inline-flex items-center gap-1.5 rounded-sm border border-[#800020] bg-white px-3 py-1.5 text-xs font-semibold text-[#800020] transition-colors hover:bg-[#800020]/5"
+                    title={
+                      selectedItem.status !== 'Draft'
+                        ? 'Editing is only available while the ruling is in Draft status'
+                        : 'Edit Ruling'
+                    }
+                    className={`inline-flex items-center gap-1.5 rounded-sm border px-3 py-1.5 text-xs font-semibold transition-colors ${
+                      selectedItem.status === 'Draft'
+                        ? 'border-[#800020] bg-white text-[#800020] hover:bg-[#800020]/5'
+                        : 'cursor-not-allowed border-[#EBE6DF] bg-[#FAF9F7] text-[#A8A29E]'
+                    }`}
                   >
                     <Pencil className="h-3.5 w-3.5" />
                     <span>Edit Ruling</span>
                   </button>
                 )}
+
+                {canDeleteSelectedProposal &&
+                  !isEditing &&
+                  (confirmDeleteId === selectedItem.id ? (
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onDeleteItem(selectedItem.id);
+                          closeDetailModal();
+                        }}
+                        className="inline-flex items-center gap-1 rounded-sm bg-[#DC2626] px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-[#B91C1C]"
+                      >
+                        <Check className="h-3.5 w-3.5" />
+                        <span>Confirm delete</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteId(null)}
+                        className="rounded-sm border border-[#EBE6DF] bg-white px-2.5 py-1.5 text-xs text-[#444444] hover:text-[#1C1917]"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDeleteId(selectedItem.id)}
+                      className="inline-flex items-center gap-1.5 rounded-sm border border-[#EBE6DF] bg-white px-3 py-1.5 text-xs font-medium text-[#6B6560] transition-colors hover:border-[#DC2626]/40 hover:text-[#DC2626]"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                      <span>Delete Proposal</span>
+                    </button>
+                  ))}
               </div>
 
               <button

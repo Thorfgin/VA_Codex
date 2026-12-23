@@ -1,0 +1,322 @@
+import { ItemRevision, RulesetItem } from '../types';
+import {
+  ALCHEMY_RECIPES,
+  COMBAT_CALLS,
+  CRAFTING_MATERIALS,
+  GAME_SIGNALS,
+  HERBS_DATA,
+  MUNDANE_CRAFT_RECIPES,
+} from '../data/larpData';
+import {
+  buildMaterialCode,
+  buildMundaneCode,
+  formatMaterialProposalContent,
+  formatMundaneProposalContent,
+} from './craftingMaterials';
+
+export interface DiffToken {
+  type: 'same' | 'added' | 'removed';
+  value: string;
+}
+
+export function computeWordDiff(
+  before: string,
+  after: string
+): {
+  tokens: DiffToken[];
+  addedWords: number;
+  removedWords: number;
+} {
+  if (before === after) {
+    return {
+      tokens: before ? [{ type: 'same', value: before }] : [],
+      addedWords: 0,
+      removedWords: 0,
+    };
+  }
+  if (!before) {
+    const addedWords = after.trim() ? after.trim().split(/\s+/).length : 0;
+    return { tokens: [{ type: 'added', value: after }], addedWords, removedWords: 0 };
+  }
+  if (!after) {
+    const removedWords = before.trim() ? before.trim().split(/\s+/).length : 0;
+    return { tokens: [{ type: 'removed', value: before }], addedWords: 0, removedWords };
+  }
+
+  const a = before.split(/(\s+)/);
+  const b = after.split(/(\s+)/);
+
+  // Fallback for very long passages to keep UI instant
+  if (a.length * b.length > 160000) {
+    return {
+      tokens: [
+        { type: 'removed', value: before },
+        { type: 'added', value: after },
+      ],
+      addedWords: after.trim().split(/\s+/).length,
+      removedWords: before.trim().split(/\s+/).length,
+    };
+  }
+
+  const m = a.length;
+  const n = b.length;
+  const dp: number[][] = Array.from({ length: m + 1 }, () => new Array(n + 1).fill(0));
+
+  for (let i = m - 1; i >= 0; i--) {
+    for (let j = n - 1; j >= 0; j--) {
+      dp[i][j] =
+        a[i] === b[j]
+          ? dp[i + 1][j + 1] + 1
+          : Math.max(dp[i + 1][j], dp[i][j + 1]);
+    }
+  }
+
+  const raw: DiffToken[] = [];
+  let i = 0;
+  let j = 0;
+  let addedWords = 0;
+  let removedWords = 0;
+
+  while (i < m && j < n) {
+    if (a[i] === b[j]) {
+      raw.push({ type: 'same', value: a[i] });
+      i++;
+      j++;
+    } else if (dp[i + 1][j] >= dp[i][j + 1]) {
+      if (a[i].trim()) removedWords++;
+      raw.push({ type: 'removed', value: a[i] });
+      i++;
+    } else {
+      if (b[j].trim()) addedWords++;
+      raw.push({ type: 'added', value: b[j] });
+      j++;
+    }
+  }
+  while (i < m) {
+    if (a[i].trim()) removedWords++;
+    raw.push({ type: 'removed', value: a[i] });
+    i++;
+  }
+  while (j < n) {
+    if (b[j].trim()) addedWords++;
+    raw.push({ type: 'added', value: b[j] });
+    j++;
+  }
+
+  // Merge adjacent tokens of the same type for clean rendering
+  const tokens: DiffToken[] = [];
+  for (const t of raw) {
+    const prev = tokens[tokens.length - 1];
+    if (prev && prev.type === t.type) {
+      prev.value += t.value;
+    } else {
+      tokens.push({ ...t });
+    }
+  }
+
+  return { tokens, addedWords, removedWords };
+}
+
+const HERB_BOOK_EN: Record<string, string> = {
+  'Genezende Dranken': 'Healing Potions',
+  'Kruiden Elixers': 'Herbal Elixirs',
+  'Magische Elixers': 'Magical Elixirs',
+  'Hallucinerende Elixers': 'Hallucinogenic Elixirs',
+  Giffen: 'Poisons',
+  'Meerdere boeken': 'Multiple books',
+  'Genezende & Kruiden C': 'Healing & Herbal C',
+  'Giffen C / Kruiden C': 'Poisons C / Herbal C',
+  'Magische & Hallucinerende': 'Magical & Hallucinogenic',
+};
+
+export function resolveProposalBaseline(
+  item: RulesetItem,
+  allItems: RulesetItem[] = [],
+  revisions: ItemRevision[] = []
+): { beforeNl: string; beforeEn: string } {
+  const codeUpper = item.code.toUpperCase();
+  const baseCode = codeUpper.endsWith('-DEL') ? codeUpper.slice(0, -4) : codeUpper;
+
+  // 1. Check matching Combat Call
+  if (baseCode.startsWith('VA-CALL-')) {
+    const callSlug = baseCode.replace('VA-CALL-', '');
+    const call =
+      COMBAT_CALLS.find(
+        (c) =>
+          c.name.replace(/[^A-Za-z0-9]/g, '').toUpperCase().slice(0, 8) === callSlug ||
+          item.tags.some((t) => t.toLowerCase() === c.name.toLowerCase())
+      ) ?? null;
+    if (call) {
+      if (item.contentNl.startsWith('Type:')) {
+        return {
+          beforeNl: `Type: ${call.type}\nDamage/Duration: ${call.damageOrDuration}\n\n${call.descriptionNl}`,
+          beforeEn: `Type: ${call.type}\nDamage/Duration: ${call.damageOrDurationEn}\n\n${call.descriptionEn}`,
+        };
+      }
+      return {
+        beforeNl: call.descriptionNl,
+        beforeEn: call.descriptionEn,
+      };
+    }
+  }
+
+  // 2. Check matching Safety / Field Signal
+  if (baseCode.startsWith('VA-SIG-')) {
+    const sigSlug = baseCode.replace('VA-SIG-', '');
+    const sig =
+      GAME_SIGNALS.find(
+        (s) =>
+          s.name.replace(/[^A-Za-z0-9]/g, '').toUpperCase().slice(0, 8) === sigSlug ||
+          item.tags.some((t) => t.toLowerCase() === s.name.toLowerCase())
+      ) ?? null;
+    if (sig) {
+      if (item.contentNl.startsWith('Who can call:')) {
+        return {
+          beforeNl: `Who can call: ${sig.whoCanCall}\n\n${sig.descriptionNl}`,
+          beforeEn: `Who can call: ${sig.whoCanCall}\n\n${sig.descriptionEn}`,
+        };
+      }
+      return {
+        beforeNl: sig.descriptionNl,
+        beforeEn: sig.descriptionEn,
+      };
+    }
+  }
+
+  // 3. Check matching Herb
+  if (baseCode.startsWith('VA-HERB-')) {
+    const herbSlug = baseCode.replace('VA-HERB-', '');
+    const herb =
+      HERBS_DATA.find(
+        (h) =>
+          h.name.replace(/[^A-Za-z0-9]/g, '').toUpperCase().slice(0, 8) === herbSlug ||
+          item.tags.some((t) => t.toLowerCase() === h.name.toLowerCase())
+      ) ?? null;
+    if (herb) {
+      if (item.contentNl.startsWith('Zeldzaamheid:')) {
+        return {
+          beforeNl: `Zeldzaamheid: ${herb.rarity}\nPrimair boek: ${herb.primaryBook}\nInspiratie-ruil: ${
+            herb.replacesInspirationAt ? `${herb.replacesInspirationAt}:1` : 'Niet ruilbaar'
+          }\n\n${herb.loreNl}`,
+          beforeEn: `Rarity: ${herb.rarity}\nPrimary book: ${
+            HERB_BOOK_EN[herb.primaryBook] ?? herb.primaryBook
+          }\nInspiration swap: ${
+            herb.replacesInspirationAt ? `${herb.replacesInspirationAt}:1` : 'Not swappable'
+          }\n\n${herb.loreEn}`,
+        };
+      }
+      return {
+        beforeNl: herb.loreNl,
+        beforeEn: herb.loreEn,
+      };
+    }
+  }
+
+  // 4. Check matching Alchemy Recipe
+  if (baseCode.startsWith('VA-ALC-')) {
+    const recSlug = baseCode.replace('VA-ALC-', '');
+    const rec =
+      ALCHEMY_RECIPES.find(
+        (r) =>
+          r.name.replace(/[^A-Za-z0-9]/g, '').toUpperCase().slice(0, 8) === recSlug ||
+          item.tags.some((t) => t.toLowerCase() === r.name.toLowerCase())
+      ) ?? null;
+    if (rec) {
+      if (item.contentNl.startsWith('Boek:')) {
+        return {
+          beforeNl: `Boek: ${rec.book} · Tier ${rec.tier}\nInspiratie: ${rec.inspiration}\nKruiden: ${
+            rec.herbs.length > 0 ? rec.herbs.join(', ') : 'Geen'
+          }\n\n${rec.effectNl}`,
+          beforeEn: `Book: ${HERB_BOOK_EN[rec.book] ?? rec.book} · Tier ${rec.tier}\nInspiration: ${
+            rec.inspiration
+          }\nHerbs: ${rec.herbs.length > 0 ? rec.herbs.join(', ') : 'None'}\n\n${rec.effectEn}`,
+        };
+      }
+      return {
+        beforeNl: rec.effectNl,
+        beforeEn: rec.effectEn,
+      };
+    }
+  }
+
+  // 5. Check matching Crafting Material (ignore VA-MAT-NEW- proposals)
+  if (baseCode.startsWith('VA-MAT-') && !baseCode.startsWith('VA-MAT-NEW-')) {
+    const mat =
+      CRAFTING_MATERIALS.find(
+        (m) =>
+          buildMaterialCode(m.name) === baseCode ||
+          item.tags.some((t) => t.toLowerCase() === m.name.toLowerCase())
+      ) ?? null;
+    if (mat) {
+      const formatted = formatMaterialProposalContent({
+        name: mat.name,
+        nameEn: mat.name === 'Extra Creativiteit' ? 'Extra Creativity' : undefined,
+        requiredSkill: mat.requiredSkill,
+        inspirationCost: mat.inspirationCost,
+        imbueCap: mat.imbueCap,
+      });
+      return {
+        beforeNl: formatted.contentNl,
+        beforeEn: formatted.contentEn,
+      };
+    }
+  }
+
+  // 6. Check matching Mundane Craft Recipe (ignore VA-MCR-NEW- proposals)
+  if (baseCode.startsWith('VA-MCR-') && !baseCode.startsWith('VA-MCR-NEW-')) {
+    const rec =
+      MUNDANE_CRAFT_RECIPES.find(
+        (r) =>
+          buildMundaneCode(r.name, r.cost) === baseCode ||
+          item.tags.some(
+            (t) => t.toLowerCase() === `${r.name} (${r.cost})`.toLowerCase()
+          )
+      ) ?? null;
+    if (rec) {
+      const formatted = formatMundaneProposalContent({
+        name: rec.name,
+        requiredSkill: rec.requiredSkill,
+        cost: rec.cost,
+        effectNl: rec.effectNl,
+        effectEn: rec.effectEn,
+      });
+      return {
+        beforeNl: formatted.contentNl,
+        beforeEn: formatted.contentEn,
+      };
+    }
+  }
+
+  // 5. Check deletion proposal targeting an existing ruleset item
+  if (codeUpper.endsWith('-DEL')) {
+    const originalItem = allItems.find(
+      (i) => i.id !== item.id && i.code.toUpperCase() === baseCode
+    );
+    if (originalItem) {
+      return {
+        beforeNl: originalItem.contentNl,
+        beforeEn: originalItem.contentEn,
+      };
+    }
+  }
+
+  // 6. Check revision history on this item (Content Edit snapshot or Created beforeValue)
+  const itemRevs = revisions.filter((r) => r.itemId === item.id);
+  const earliestEdit = [...itemRevs].reverse().find((r) => r.changeType === 'Content Edit');
+  if (earliestEdit) {
+    return {
+      beforeNl: earliestEdit.previousSnapshot?.contentNl ?? earliestEdit.beforeValue ?? '',
+      beforeEn: earliestEdit.previousSnapshot?.contentEn ?? '',
+    };
+  }
+
+  const createdRev = itemRevs.find((r) => r.changeType === 'Created');
+  if (createdRev?.beforeValue) {
+    return {
+      beforeNl: createdRev.beforeValue,
+      beforeEn: '',
+    };
+  }
+
+  return { beforeNl: '', beforeEn: '' };
+}

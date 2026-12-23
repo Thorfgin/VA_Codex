@@ -123,6 +123,27 @@ export const INITIAL_VERSIONS: RulesetVersion[] = [
 
 export const INITIAL_RULES_ITEMS: RulesetItem[] = [
   {
+    id: 'rule-shatter',
+    code: 'VA-CALL-SHATTER',
+    titleNl: 'Shatter: 6 AP Schade Mechaniek',
+    titleEn: 'Shatter: 6 AP Damage Mechanics',
+    category: 'Spelregels',
+    sourceBook: 'Spelregels pp. 12-14',
+    version: 'V07-Draft',
+    status: 'Under Review',
+    contentNl:
+      'Shatter haalt direct 6 armourpoints weg (eerst extra AP, dan fysiek AP). Doet géén HP-schade. Voorstel V07: verduidelijking interactie met magische schilden en extra AP.',
+    contentEn:
+      'Shatter removes 6 armour points only (bypassing extra AP then physical AP); deals no HP damage. V07 proposal clarifies magic shield interactions.',
+    tags: ['Shatter', 'AP', 'Calls'],
+    updatedAt: '2025-05-10',
+    updatedBy: 'Marisa van Dijk',
+    votesFor: 3,
+    votesAgainst: 0,
+    votesAbstain: 1,
+    votedBy: { 'u-admin': 'for' },
+  },
+  {
     id: 'rule-01',
     code: 'VA-CORE-01',
     titleNl: 'THP, Armourpoints & Harde Maxima (9 HP / 11 AP)',

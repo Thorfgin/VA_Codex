@@ -3,28 +3,43 @@ import {
   Search,
   Plus,
   Pencil,
-  Trash2,
   Shield,
   FlaskConical,
   Hammer,
   Globe,
   Megaphone,
   BookOpen,
-  Check,
   X,
   ChevronRight,
   Gem,
   Minus,
   RotateCcw,
+  Trash2,
+  Columns2,
 } from 'lucide-react';
 import {
+  ItemRevision,
   RuleCategory,
   RoleDefinition,
   RuleStatus,
   RulesetItem,
   User,
+  canAccessCommitteePage,
+  canInspectItem,
   hasPermission,
+  isRefereeOnlyDraftViewer,
 } from '../types';
+import { computeWordDiff, resolveProposalBaseline } from '../utils/wordDiff';
+import {
+  CRAFT_SKILL_OPTIONS,
+  UNIVERSAL_CRAFT_SKILL,
+  buildMaterialCode,
+  buildMundaneCode,
+  findLinkedMaterialsForRecipe,
+  findLinkedMaterialsForRuleItem,
+  formatMaterialProposalContent,
+  formatMundaneProposalContent,
+} from '../utils/craftingMaterials';
 import {
   ALCHEMY_RECIPES,
   ARMY_MECHANICS,
@@ -51,12 +66,23 @@ export type RulesSubTab =
 
 interface RulesKnowledgeBaseProps {
   items: RulesetItem[];
+  revisions?: ItemRevision[];
   currentUser: User;
   roleDefinitions?: RoleDefinition[];
   initialSubTab?: RulesSubTab;
   onOpenSuggest: () => void;
   onEditItem: (item: RulesetItem) => void;
-  onDeleteItem: (itemId: string) => void;
+  onCreateItem: (draft: {
+    code: string;
+    titleNl: string;
+    titleEn: string;
+    category: RuleCategory;
+    sourceBook: string;
+    version: string;
+    contentNl: string;
+    contentEn: string;
+    tags: string[];
+  }) => string;
 }
 
 const STATUS_STYLES: Record<RuleStatus, string> = {
@@ -151,8 +177,6 @@ const BOOK_EN_MAP: Record<string, string> = {
   'Elke crafting vaardigheid': 'Any crafting skill',
 };
 
-const UNIVERSAL_CRAFT_SKILL = 'Elke crafting vaardigheid';
-
 function isUniversalMaterial(requiredSkill: string): boolean {
   return requiredSkill === UNIVERSAL_CRAFT_SKILL;
 }
@@ -200,6 +224,60 @@ function parseCraftMaterials(cost: string): string {
   return cost.replace(/\s*\(reduceerbaar met [^)]+\)/i, '').trim();
 }
 
+function findSpecificRuleItem(
+  name: string,
+  items: RulesetItem[],
+  cost?: string
+): RulesetItem | null {
+  const rawName = name.trim().toLowerCase();
+  const cleanName = name.replace(/\s*\([^)]+\)/g, '').replace(/[*]/g, '').trim().toLowerCase();
+  if (!cleanName) return null;
+  const normalizedCode = cleanName.replace(/[^a-z0-9]/g, '').slice(0, 8);
+  const costKey = cost ? `${rawName} (${cost.trim().toLowerCase()})` : null;
+  const variantCode = cost
+    ? buildMundaneCode(name, cost).toLowerCase()
+    : null;
+  const matches = items.filter((i) => {
+    const codeLower = i.code.toLowerCase();
+    if (costKey && variantCode) {
+      const exactVariantTag = i.tags.some((t) => t.toLowerCase() === costKey);
+      const exactVariantCode =
+        codeLower === variantCode || codeLower === `${variantCode}-del`;
+      return exactVariantTag || exactVariantCode;
+    }
+
+    const tagMatch = i.tags.some((t) => {
+      const tagLower = t.toLowerCase();
+      return tagLower === rawName || tagLower === cleanName;
+    });
+    const codeMatch =
+      normalizedCode.length >= 3 &&
+      (codeLower === `va-call-${normalizedCode}` ||
+        codeLower === `va-call-${normalizedCode}-del` ||
+        codeLower === `va-sig-${normalizedCode}` ||
+        codeLower === `va-sig-${normalizedCode}-del` ||
+        codeLower === `va-herb-${normalizedCode}` ||
+        codeLower === `va-herb-${normalizedCode}-del` ||
+        codeLower === `va-alc-${normalizedCode}` ||
+        codeLower === `va-alc-${normalizedCode}-del` ||
+        codeLower === `va-mat-${normalizedCode}` ||
+        codeLower === `va-mat-${normalizedCode}-del`);
+    const exactTitleMatch =
+      i.titleNl.toLowerCase().includes(cleanName) &&
+      (i.code.startsWith('VA-CALL') ||
+        i.code.startsWith('VA-SIG') ||
+        i.code.startsWith('VA-HERB') ||
+        i.code.startsWith('VA-MAT') ||
+        (i.category === 'Spelregels' && i.code !== 'VA-CORE-04'));
+    return tagMatch || codeMatch || exactTitleMatch;
+  });
+  return (
+    matches.find((i) => i.status === 'Under Review' || i.status === 'Draft') ??
+    matches[0] ??
+    null
+  );
+}
+
 function recipeUsesMaterial(cost: string, materialName: string): boolean {
   let cleaned = cost.toLowerCase();
   const target = materialName.toLowerCase();
@@ -216,12 +294,13 @@ function recipeUsesMaterial(cost: string, materialName: string): boolean {
 
 export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
   items,
+  revisions = [],
   currentUser,
   roleDefinitions,
   initialSubTab = 'rules',
   onOpenSuggest,
   onEditItem,
-  onDeleteItem,
+  onCreateItem,
 }) => {
   const [subTab, setSubTab] = useState<RulesSubTab>(initialSubTab);
 
@@ -230,9 +309,10 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
   }, [initialSubTab]);
 
   const canViewDrafts = hasPermission(currentUser, 'view_drafts', roleDefinitions);
+  const isRefereeOnly = isRefereeOnlyDraftViewer(currentUser, roleDefinitions);
+  const canSeeRulesIndex = canAccessCommitteePage(currentUser, roleDefinitions);
   const canPropose = hasPermission(currentUser, 'propose_rules', roleDefinitions);
   const canEdit = hasPermission(currentUser, 'edit_rules', roleDefinitions);
-  const canDelete = hasPermission(currentUser, 'delete_items', roleDefinitions);
 
   // Rules Index Filters
   const [search, setSearch] = useState('');
@@ -240,7 +320,6 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
   const [edition, setEdition] = useState<'All' | string>('All');
   const [showEnglish, setShowEnglish] = useState(true);
   const [selectedRuleId, setSelectedRuleId] = useState<string | null>(null);
-  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
   // Armour Calculator State
   const [headTier, setHeadTier] = useState<ArmourTier>('C');
@@ -256,6 +335,43 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
   // Combat Calls Filter
   const [callSearch, setCallSearch] = useState('');
   const [callType, setCallType] = useState<'All' | 'Direct' | 'Enchantment' | 'Modifier' | 'Response'>('All');
+
+  // Rule Proposal Modal state for Calls & Signals / Alchemy Edit & Deletion Proposals
+  const [proposingTarget, setProposingTarget] = useState<{
+    name: string;
+    type?: string;
+    damageOrDuration?: string;
+    damageOrDurationEn?: string;
+    descriptionNl: string;
+    descriptionEn: string;
+    sourceType?: 'Call' | 'Signal' | 'Herb' | 'Recipe' | 'RuleDeletion';
+    category?: RuleCategory;
+    sourceBook?: string;
+  } | null>(null);
+
+  const [propCode, setPropCode] = useState('');
+  const [propTitleNl, setPropTitleNl] = useState('');
+  const [propTitleEn, setPropTitleEn] = useState('');
+  const [propContentNl, setPropContentNl] = useState('');
+  const [propContentEn, setPropContentEn] = useState('');
+  const [propTags, setPropTags] = useState('');
+
+  const handleQuickProposalSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!propTitleNl.trim() || !propContentNl.trim()) return;
+    onCreateItem({
+      code: propCode.trim().toUpperCase() || `VA-RULE-${Date.now().toString().slice(-4)}`,
+      titleNl: propTitleNl.trim(),
+      titleEn: propTitleEn.trim() || propTitleNl.trim(),
+      category: proposingTarget?.category ?? 'Spelregels',
+      sourceBook: proposingTarget?.sourceBook ?? 'Calls & Signals Loresheet V07-Draft',
+      version: 'V07-Draft',
+      contentNl: propContentNl.trim(),
+      contentEn: propContentEn.trim() || propContentNl.trim(),
+      tags: propTags.split(',').map((t) => t.trim()).filter(Boolean),
+    });
+    setProposingTarget(null);
+  };
 
   // Alchemy Filter & 3:1 Herb Swap Calculator
   const [alchemyBook, setAlchemyBook] = useState<'All' | string>('All');
@@ -279,17 +395,21 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
   const [imbueTypeFilter, setImbueTypeFilter] = useState<'All' | 'Rune' | 'Glyph' | 'Both'>('All');
   const [selectedImbueName, setSelectedImbueName] = useState<string | null>(null);
 
+  const inspectableItems = useMemo(
+    () => items.filter((item) => canInspectItem(item, currentUser, roleDefinitions, revisions)),
+    [items, currentUser, roleDefinitions, revisions]
+  );
+
   const editions = useMemo(() => {
-    const unique = Array.from(new Set(items.map((i) => i.version)));
+    if (!canSeeRulesIndex) return ['All'];
+    const unique = Array.from(new Set(inspectableItems.map((i) => i.version)));
     return ['All', ...unique];
-  }, [items]);
+  }, [inspectableItems, canSeeRulesIndex]);
 
   const filteredItems = useMemo(() => {
+    if (!canSeeRulesIndex) return [];
     const q = search.trim().toLowerCase();
-    return items.filter((item) => {
-      if (!canViewDrafts && (item.status === 'Draft' || item.status === 'Under Review')) {
-        return false;
-      }
+    return inspectableItems.filter((item) => {
       if (category !== 'All' && item.category !== category) return false;
       if (edition !== 'All' && item.version !== edition) return false;
       if (!q) return true;
@@ -302,18 +422,268 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
         item.tags.some((t) => t.toLowerCase().includes(q))
       );
     });
-  }, [items, canViewDrafts, category, edition, search]);
+  }, [inspectableItems, canSeeRulesIndex, category, edition, search]);
+
+  const [showRuleDiff, setShowRuleDiff] = useState(true);
 
   const selectedRule = useMemo(
-    () => items.find((i) => i.id === selectedRuleId) ?? null,
-    [items, selectedRuleId]
+    () => inspectableItems.find((i) => i.id === selectedRuleId) ?? null,
+    [inspectableItems, selectedRuleId]
   );
 
-  useEffect(() => {
-    if (!selectedRuleId) {
-      setConfirmDeleteId(null);
+  const selectedRuleDiff = useMemo(() => {
+    if (!selectedRule || selectedRule.status !== 'Under Review') return null;
+    const { beforeNl, beforeEn } = resolveProposalBaseline(selectedRule, items, revisions);
+    return {
+      beforeNl,
+      beforeEn,
+      nl: computeWordDiff(beforeNl, selectedRule.contentNl),
+      en: selectedRule.contentEn
+        ? computeWordDiff(beforeEn, selectedRule.contentEn)
+        : null,
+    };
+  }, [selectedRule, items, revisions]);
+
+  const selectedRuleLinkedMaterials = useMemo(
+    () => (selectedRule ? findLinkedMaterialsForRuleItem(selectedRule) : []),
+    [selectedRule]
+  );
+
+  // Dedicated Crafting Material & Mundane Item Proposal Modal state
+  const [craftingModal, setCraftingModal] = useState<{
+    mode: 'material' | 'mundane';
+    isNew: boolean;
+    targetName?: string;
+  } | null>(null);
+  const [craftMatCode, setCraftMatCode] = useState('');
+  const [craftMatCodeTouched, setCraftMatCodeTouched] = useState(false);
+  const [craftMatName, setCraftMatName] = useState('');
+  const [craftMatNameEn, setCraftMatNameEn] = useState('');
+  const [craftMatSkill, setCraftMatSkill] = useState<string>(CRAFT_SKILL_OPTIONS[0]);
+  const [craftMatTier, setCraftMatTier] = useState<'A' | 'B' | 'C'>('A');
+  const [craftMatInsp, setCraftMatInsp] = useState('1');
+  const [craftMatCap, setCraftMatCap] = useState('3');
+  const [craftMatNotesNl, setCraftMatNotesNl] = useState('');
+  const [craftMatNotesEn, setCraftMatNotesEn] = useState('');
+
+  const [craftItemCode, setCraftItemCode] = useState('');
+  const [craftItemCodeTouched, setCraftItemCodeTouched] = useState(false);
+  const [craftItemName, setCraftItemName] = useState('');
+  const [craftItemSkill, setCraftItemSkill] = useState<string>(CRAFT_SKILL_OPTIONS[0]);
+  const [craftItemTier, setCraftItemTier] = useState<'A' | 'B' | 'C'>('A');
+  const [craftItemCost, setCraftItemCost] = useState('');
+  const [craftItemEffectNl, setCraftItemEffectNl] = useState('');
+  const [craftItemEffectEn, setCraftItemEffectEn] = useState('');
+  const [craftInsertMatName, setCraftInsertMatName] = useState<string>(CRAFTING_MATERIALS[0].name);
+  const [craftInsertMatQty, setCraftInsertMatQty] = useState<number>(1);
+
+  const craftModalRequiredSkill = useMemo(() => {
+    if (!craftingModal) return '';
+    if (craftingModal.mode === 'material') {
+      return craftMatSkill === UNIVERSAL_CRAFT_SKILL
+        ? UNIVERSAL_CRAFT_SKILL
+        : `${craftMatSkill} ${craftMatTier}`;
+    }
+    return `${craftItemSkill} ${craftItemTier}`;
+  }, [craftingModal, craftMatSkill, craftMatTier, craftItemSkill, craftItemTier]);
+
+  const craftModalLinkedMaterials = useMemo(() => {
+    if (!craftingModal || craftingModal.mode !== 'mundane') return [];
+    return findLinkedMaterialsForRecipe(craftItemCost, `${craftItemSkill} ${craftItemTier}`);
+  }, [craftingModal, craftItemCost, craftItemSkill, craftItemTier]);
+
+  const sortedInsertMaterials = useMemo(() => {
+    const targetSkill = `${craftItemSkill} ${craftItemTier}`.toLowerCase();
+    return [...CRAFTING_MATERIALS].sort((a, b) => {
+      const aMatch = a.requiredSkill.toLowerCase() === targetSkill ? 0 : 1;
+      const bMatch = b.requiredSkill.toLowerCase() === targetSkill ? 0 : 1;
+      return aMatch - bMatch;
+    });
+  }, [craftItemSkill, craftItemTier]);
+
+  const openNewMaterialModal = () => {
+    const defaultSkill =
+      materialBook !== 'All' &&
+      (CRAFT_SKILL_OPTIONS.includes(materialBook as (typeof CRAFT_SKILL_OPTIONS)[number]) ||
+        materialBook === UNIVERSAL_CRAFT_SKILL)
+        ? materialBook
+        : CRAFT_SKILL_OPTIONS[0];
+    const defaultTier =
+      materialTier !== 'All' ? materialTier : 'A';
+    setCraftingModal({ mode: 'material', isNew: true });
+    setCraftMatName('');
+    setCraftMatNameEn('');
+    setCraftMatSkill(defaultSkill);
+    setCraftMatTier(defaultTier);
+    setCraftMatInsp('1');
+    setCraftMatCap('3');
+    setCraftMatNotesNl('');
+    setCraftMatNotesEn('');
+    setCraftMatCode('VA-MAT-NEW-CUSTOM');
+    setCraftMatCodeTouched(false);
+  };
+
+  const openEditMaterialModal = (mat: (typeof CRAFTING_MATERIALS)[number]) => {
+    const book = parseCraftBook(mat.requiredSkill);
+    const tier = parseCraftTier(mat.requiredSkill);
+    setCraftingModal({ mode: 'material', isNew: false, targetName: mat.name });
+    setCraftMatName(mat.name);
+    setCraftMatNameEn(getMaterialNameEn(mat.name) ?? '');
+    setCraftMatSkill(book);
+    setCraftMatTier(tier === 'B' || tier === 'C' ? tier : 'A');
+    setCraftMatInsp(String(mat.inspirationCost));
+    setCraftMatCap(String(mat.imbueCap));
+    setCraftMatNotesNl('');
+    setCraftMatNotesEn('');
+    setCraftMatCode(buildMaterialCode(mat.name, false));
+    setCraftMatCodeTouched(true);
+  };
+
+  const openNewMundaneModal = () => {
+    const defaultSkill =
+      craftRecipeBook !== 'All' &&
+      CRAFT_SKILL_OPTIONS.includes(craftRecipeBook as (typeof CRAFT_SKILL_OPTIONS)[number])
+        ? craftRecipeBook
+        : CRAFT_SKILL_OPTIONS[0];
+    const defaultTier = craftRecipeTier !== 'All' ? craftRecipeTier : 'A';
+    const matchingMat = CRAFTING_MATERIALS.find(
+      (m) => m.requiredSkill.toLowerCase() === `${defaultSkill} ${defaultTier}`.toLowerCase()
+    );
+    setCraftingModal({ mode: 'mundane', isNew: true });
+    setCraftItemName('');
+    setCraftItemSkill(defaultSkill);
+    setCraftItemTier(defaultTier);
+    setCraftItemCost(matchingMat ? `1 ${matchingMat.name}` : '2 insp');
+    setCraftItemEffectNl('');
+    setCraftItemEffectEn('');
+    setCraftItemCode('VA-MCR-NEW-ITEM');
+    setCraftItemCodeTouched(false);
+    setCraftInsertMatName(matchingMat?.name ?? CRAFTING_MATERIALS[0].name);
+    setCraftInsertMatQty(1);
+  };
+
+  const openEditMundaneModal = (rec: (typeof MUNDANE_CRAFT_RECIPES)[number]) => {
+    const book = parseCraftBook(rec.requiredSkill);
+    const tier = parseCraftTier(rec.requiredSkill);
+    const matchingMat = findLinkedMaterialsForRecipe(rec.cost, rec.requiredSkill)[0]?.material;
+    setCraftingModal({ mode: 'mundane', isNew: false, targetName: rec.name });
+    setCraftItemName(rec.name);
+    setCraftItemSkill(book);
+    setCraftItemTier(tier === 'B' || tier === 'C' ? tier : 'A');
+    setCraftItemCost(rec.cost);
+    setCraftItemEffectNl(rec.effectNl);
+    setCraftItemEffectEn(rec.effectEn);
+    setCraftItemCode(buildMundaneCode(rec.name, rec.cost, false));
+    setCraftItemCodeTouched(true);
+    setCraftInsertMatName(matchingMat?.name ?? CRAFTING_MATERIALS[0].name);
+    setCraftInsertMatQty(1);
+  };
+
+  const insertMaterialIntoCost = (materialName: string, qty: number) => {
+    const safeQty = Math.max(1, Math.floor(qty || 1));
+    const entry = `${safeQty} ${materialName}`;
+    setCraftItemCost((prev) => {
+      const trimmed = prev.trim();
+      if (!trimmed || /^\d+(?:\*[a-z])?\s*insp$/i.test(trimmed)) {
+        return entry;
+      }
+      if (new RegExp(`\\b${materialName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}s?\\b`, 'i').test(trimmed)) {
+        return trimmed;
+      }
+      return `${trimmed} + ${entry}`;
+    });
+  };
+
+  const handleCraftingProposalSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!craftingModal) return;
+
+    if (craftingModal.mode === 'material') {
+      const cleanName = craftMatName.trim();
+      if (!cleanName) return;
+      const inspCost = Math.max(0, Number(craftMatInsp) || 0);
+      const imbueCap = Math.max(0, Math.round(Number(craftMatCap) || 0));
+      const { contentNl, contentEn } = formatMaterialProposalContent({
+        name: cleanName,
+        nameEn: craftMatNameEn.trim() || undefined,
+        requiredSkill: craftModalRequiredSkill,
+        inspirationCost: inspCost,
+        imbueCap,
+        notesNl: craftMatNotesNl,
+        notesEn: craftMatNotesEn,
+      });
+      const tags = Array.from(
+        new Set([
+          cleanName,
+          'Crafting Materials',
+          craftModalRequiredSkill,
+          'Ambacht & Imbues',
+          ...(craftingModal.isNew ? ['New Material'] : []),
+        ])
+      );
+      onCreateItem({
+        code:
+          craftMatCode.trim().toUpperCase() ||
+          buildMaterialCode(cleanName, craftingModal.isNew),
+        titleNl: craftingModal.isNew ? `Nieuw Materiaal: ${cleanName}` : cleanName,
+        titleEn: craftingModal.isNew
+          ? `New Material: ${craftMatNameEn.trim() || cleanName}`
+          : craftMatNameEn.trim() || cleanName,
+        category: 'Ambacht & Imbues',
+        sourceBook: `Crafting Materials (${craftModalRequiredSkill})`,
+        version: 'V07-Draft',
+        contentNl,
+        contentEn,
+        tags,
+      });
+      setCraftingModal(null);
       return;
     }
+
+    const cleanName = craftItemName.trim();
+    const cleanCost = craftItemCost.trim();
+    const cleanEffectNl = craftItemEffectNl.trim();
+    if (!cleanName || !cleanCost || !cleanEffectNl) return;
+
+    const linked = findLinkedMaterialsForRecipe(cleanCost, craftModalRequiredSkill);
+    const { contentNl, contentEn } = formatMundaneProposalContent({
+      name: cleanName,
+      requiredSkill: craftModalRequiredSkill,
+      cost: cleanCost,
+      effectNl: cleanEffectNl,
+      effectEn: craftItemEffectEn.trim() || cleanEffectNl,
+      linkedMaterials: linked,
+    });
+    const tags = Array.from(
+      new Set([
+        cleanName,
+        `${cleanName} (${cleanCost})`,
+        'Mundane Item Crafting',
+        craftModalRequiredSkill,
+        'Ambacht & Imbues',
+        ...linked.map((l) => l.material.name),
+        ...(craftingModal.isNew ? ['New Mundane Item'] : []),
+      ])
+    );
+    onCreateItem({
+      code:
+        craftItemCode.trim().toUpperCase() ||
+        buildMundaneCode(cleanName, cleanCost, craftingModal.isNew),
+      titleNl: craftingModal.isNew ? `Nieuw Voorwerp: ${cleanName}` : cleanName,
+      titleEn: craftingModal.isNew ? `New Mundane Item: ${cleanName}` : cleanName,
+      category: 'Ambacht & Imbues',
+      sourceBook: `Mundane Item Crafting (${craftModalRequiredSkill})`,
+      version: 'V07-Draft',
+      contentNl,
+      contentEn,
+      tags,
+    });
+    setCraftingModal(null);
+  };
+
+  useEffect(() => {
+    setShowRuleDiff(true);
+    if (!selectedRuleId) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setSelectedRuleId(null);
@@ -504,6 +874,15 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
     [selectedMaterial, recipesByMaterial]
   );
 
+  const selectedMaterialProposedRecipes = useMemo(() => {
+    if (!selectedMaterial) return [];
+    return inspectableItems.filter(
+      (item) =>
+        (item.status === 'Draft' || item.status === 'Under Review' || item.status === 'Approved') &&
+        findLinkedMaterialsForRuleItem(item).some((m) => m.name === selectedMaterial.name)
+    );
+  }, [selectedMaterial, inspectableItems]);
+
   const filteredImbues = useMemo(() => {
     const q = imbueSearch.trim().toLowerCase();
     return IMBUE_INSCRIPTIONS.filter((ins) => {
@@ -556,16 +935,17 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
   }, [selectedImbue]);
 
   useEffect(() => {
-    if (!selectedMaterialName && !selectedImbueName) return;
+    if (!selectedMaterialName && !selectedImbueName && !craftingModal) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setSelectedMaterialName(null);
         setSelectedImbueName(null);
+        setCraftingModal(null);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [selectedMaterialName, selectedImbueName]);
+  }, [selectedMaterialName, selectedImbueName, craftingModal]);
 
   const filteredCalls = useMemo(() => {
     const q = callSearch.trim().toLowerCase();
@@ -579,6 +959,10 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
       );
     });
   }, [callSearch, callType]);
+
+  const callsRuleItem = useMemo(() => {
+    return items.find((i) => i.code === 'VA-CORE-04') ?? items.find((i) => i.category === 'Spelregels') ?? items[0];
+  }, [items]);
 
   const filteredRecipes = useMemo(() => {
     return ALCHEMY_RECIPES.filter((r) => {
@@ -714,17 +1098,25 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
             <span className="font-mono tabular-nums">
               Showing {filteredItems.length} {filteredItems.length === 1 ? 'entry' : 'entries'}
             </span>
-            {!canViewDrafts && (
+            {!canSeeRulesIndex ? (
+              <span>The Rules Index is currently empty for Player accounts.</span>
+            ) : !canViewDrafts ? (
               <span>Unpublished Draft and Under Review entries are hidden for your role.</span>
-            )}
+            ) : isRefereeOnly ? (
+              <span>Only Draft and Under Review proposals you own are shown for the Referee role.</span>
+            ) : null}
           </div>
 
           {/* Compact Rules Table */}
           {filteredItems.length === 0 ? (
             <div className="rounded-sm border border-[#EBE6DF] bg-[#FAF9F7] px-6 py-10 text-center">
-              <p className="font-serif text-lg text-[#1C1917]">No matching rules found</p>
+              <p className="font-serif text-lg text-[#1C1917]">
+                {!canSeeRulesIndex ? 'Rules Index is currently empty' : 'No matching rules found'}
+              </p>
               <p className="mt-1 text-xs text-[#6B6560]">
-                Try clearing your filters or search query.
+                {!canSeeRulesIndex
+                  ? 'Use the reference tabs above to browse combat calls, armour rules, alchemy, crafting, imbues, and lands.'
+                  : 'Try clearing your filters or search query.'}
               </p>
             </div>
           ) : (
@@ -1038,6 +1430,13 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
       {/* TAB 3: CALLS & SIGNALS */}
       {subTab === 'calls' && (
         <div className="space-y-8">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="font-serif text-2xl font-semibold text-[#1C1917]">Calls &amp; Signals</h2>
+              <p className="text-xs text-[#6B6560]">Standaard strijdkreten, direct schade, enchantments en veldsignalen.</p>
+            </div>
+          </div>
+
           <div className="grid grid-cols-1 gap-3 rounded-sm border border-[#EBE6DF] bg-[#FAF9F7] p-4 sm:grid-cols-12">
             <div className="relative sm:col-span-8">
               <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#A8A29E]" />
@@ -1072,30 +1471,111 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
                   <th className="px-4 py-3 font-medium">Type</th>
                   <th className="px-4 py-3 font-medium">Damage / Duration (NL / EN)</th>
                   <th className="px-4 py-3 font-medium">Effect (NL / EN)</th>
+                  <th className="px-4 py-3 font-medium">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#EBE6DF]">
-                {filteredCalls.map((call) => (
-                  <tr key={call.name}>
-                    <td className="whitespace-nowrap px-4 py-3 font-mono font-semibold text-[#800020]">
-                      {call.name}
-                      {call.mindAffecting && (
-                        <span className="ml-1.5 text-[10px] font-normal text-[#6B6560]">*</span>
-                      )}
-                    </td>
-                    <td className="whitespace-nowrap px-4 py-3 text-xs text-[#6B6560]">
-                      {call.type}
-                    </td>
-                    <td className="whitespace-nowrap px-4 py-3 text-xs">
-                      <p className="font-mono text-[#1C1917]">{call.damageOrDuration}</p>
-                      <p className="mt-0.5 italic text-[#6B6560]">{call.damageOrDurationEn}</p>
-                    </td>
-                    <td className="px-4 py-3 text-xs leading-relaxed">
-                      <p className="text-[#444444]">{call.descriptionNl}</p>
-                      <p className="mt-0.5 italic text-[#6B6560]">{call.descriptionEn}</p>
-                    </td>
-                  </tr>
-                ))}
+                {filteredCalls.map((call) => {
+                  const specificRule = findSpecificRuleItem(call.name, inspectableItems);
+                  const isCommittee = currentUser.roles.includes('Committee');
+                  const hasProposal = specificRule && (specificRule.status === 'Under Review' || specificRule.status === 'Draft');
+                  return (
+                    <tr key={call.name}>
+                      <td className="whitespace-nowrap px-4 py-3 font-mono font-semibold text-[#800020]">
+                        {call.name}
+                        {call.mindAffecting && (
+                          <span className="ml-1.5 text-[10px] font-normal text-[#6B6560]">*</span>
+                        )}
+                      </td>
+                      <td className="whitespace-nowrap px-4 py-3 text-xs text-[#6B6560]">
+                        {call.type}
+                      </td>
+                      <td className="whitespace-nowrap px-4 py-3 text-xs">
+                        <p className="font-mono text-[#1C1917]">{call.damageOrDuration}</p>
+                        <p className="mt-0.5 italic text-[#6B6560]">{call.damageOrDurationEn}</p>
+                      </td>
+                      <td className="px-4 py-3 text-xs leading-relaxed">
+                        <p className="text-[#444444]">{call.descriptionNl}</p>
+                        <p className="mt-0.5 italic text-[#6B6560]">{call.descriptionEn}</p>
+                      </td>
+                      <td className="whitespace-nowrap px-4 py-3 text-xs">
+                        <div className="flex items-center gap-1.5">
+                          {isCommittee && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setProposingTarget({
+                                  name: call.name,
+                                  type: call.type,
+                                  damageOrDuration: call.damageOrDuration,
+                                  damageOrDurationEn: call.damageOrDurationEn,
+                                  descriptionNl: call.descriptionNl,
+                                  descriptionEn: call.descriptionEn,
+                                  sourceType: 'Call',
+                                });
+                                setPropCode(`VA-CALL-${call.name.replace(/[^A-Za-z0-9]/g, '').toUpperCase().slice(0, 8)}`);
+                                setPropTitleNl(call.name);
+                                setPropTitleEn(call.name);
+                                setPropContentNl(`Type: ${call.type}\nDamage/Duration: ${call.damageOrDuration}\n\n${call.descriptionNl}`);
+                                setPropContentEn(`Type: ${call.type}\nDamage/Duration: ${call.damageOrDurationEn}\n\n${call.descriptionEn}`);
+                                setPropTags(`${call.name}, Combat Calls, Spelregels`);
+                              }}
+                              className="inline-flex items-center gap-1 rounded-sm border border-[#EBE6DF] bg-white px-2 py-1 text-[10px] font-medium text-[#6B6560] hover:border-[#800020]/40 hover:text-[#800020]"
+                              title="Propose rule change"
+                            >
+                              <Pencil className="h-3 w-3" />
+                              <span>Edit</span>
+                            </button>
+                          )}
+                          {isCommittee && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setProposingTarget({
+                                  name: `${call.name} Removal`,
+                                  type: call.type,
+                                  damageOrDuration: call.damageOrDuration,
+                                  damageOrDurationEn: call.damageOrDurationEn,
+                                  descriptionNl: call.descriptionNl,
+                                  descriptionEn: call.descriptionEn,
+                                  sourceType: 'RuleDeletion',
+                                  category: 'Spelregels',
+                                  sourceBook: 'Calls & Signals Loresheet V07-Draft',
+                                });
+                                setPropCode(`VA-CALL-${call.name.replace(/[^A-Za-z0-9]/g, '').toUpperCase().slice(0, 8)}-DEL`);
+                                setPropTitleNl(`Verwijderingsvoorstel: ${call.name}`);
+                                setPropTitleEn(`Removal proposal: ${call.name}`);
+                                setPropContentNl(
+                                  `Voorstel om combat call "${call.name}" (${call.type}, ${call.damageOrDuration}) te verwijderen.\n\nHuidige tekst:\n${call.descriptionNl}`
+                                );
+                                setPropContentEn(
+                                  `Proposal to remove combat call "${call.name}" (${call.type}, ${call.damageOrDurationEn}).\n\nCurrent text:\n${call.descriptionEn}`
+                                );
+                                setPropTags(`${call.name}, Combat Calls, Removal Proposal, Spelregels`);
+                              }}
+                              className="inline-flex items-center gap-1 rounded-sm border border-[#EBE6DF] bg-white px-2 py-1 text-[10px] font-medium text-[#6B6560] transition-colors hover:border-[#DC2626]/40 hover:text-[#DC2626]"
+                              title="Propose deletion"
+                            >
+                              <Trash2 className="h-3 w-3" />
+                              <span>Delete</span>
+                            </button>
+                          )}
+                          {hasProposal && (
+                            <button
+                              type="button"
+                              onClick={() => setSelectedRuleId(specificRule.id)}
+                              className="inline-flex items-center gap-1 rounded-sm border border-[#D97706]/40 bg-[#D97706]/10 px-2 py-1 text-[10px] font-semibold text-[#B45309] hover:bg-[#D97706]/20"
+                              title="Open proposal modal"
+                            >
+                              <Megaphone className="h-3 w-3" />
+                              <span>Proposal</span>
+                            </button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -1103,16 +1583,93 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
           <div className="space-y-3">
             <h2 className="font-serif text-2xl font-semibold text-[#1C1917]">Safety &amp; Field Signals</h2>
             <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-              {GAME_SIGNALS.map((sig) => (
-                <div key={sig.name} className="rounded-sm border border-[#EBE6DF] bg-white p-5">
-                  <div className="flex items-baseline justify-between gap-2">
-                    <h3 className="font-mono text-sm font-semibold text-[#800020]">{sig.name}</h3>
-                    <span className="text-[11px] text-[#6B6560]">{sig.whoCanCall}</span>
+              {GAME_SIGNALS.map((sig) => {
+                const specificRule = findSpecificRuleItem(sig.name, inspectableItems);
+                const isCommittee = currentUser.roles.includes('Committee');
+                const hasProposal = specificRule && (specificRule.status === 'Under Review' || specificRule.status === 'Draft');
+                return (
+                  <div key={sig.name} className="flex flex-col justify-between rounded-sm border border-[#EBE6DF] bg-white p-5">
+                    <div>
+                      <div className="flex items-baseline justify-between gap-2">
+                        <h3 className="font-mono text-sm font-semibold text-[#800020]">{sig.name}</h3>
+                        <span className="text-[11px] text-[#6B6560]">{sig.whoCanCall}</span>
+                      </div>
+                      <p className="mt-2 text-xs leading-relaxed text-[#444444]">{sig.descriptionNl}</p>
+                      <p className="mt-1 text-xs italic text-[#6B6560]">{sig.descriptionEn}</p>
+                    </div>
+
+                    <div className="mt-4 flex items-center justify-end gap-1.5 border-t border-[#EBE6DF] pt-3">
+                      {isCommittee && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setProposingTarget({
+                              name: sig.name,
+                              damageOrDuration: sig.whoCanCall,
+                              descriptionNl: sig.descriptionNl,
+                              descriptionEn: sig.descriptionEn,
+                              sourceType: 'Signal',
+                            });
+                            setPropCode(`VA-SIG-${sig.name.replace(/[^A-Za-z0-9]/g, '').toUpperCase().slice(0, 8)}`);
+                            setPropTitleNl(sig.name);
+                            setPropTitleEn(sig.name);
+                            setPropContentNl(`Who can call: ${sig.whoCanCall}\n\n${sig.descriptionNl}`);
+                            setPropContentEn(`Who can call: ${sig.whoCanCall}\n\n${sig.descriptionEn}`);
+                            setPropTags(`${sig.name}, Safety Signals, Spelregels`);
+                          }}
+                          className="inline-flex items-center gap-1 rounded-sm border border-[#EBE6DF] bg-white px-2 py-1 text-[10px] font-medium text-[#6B6560] hover:border-[#800020]/40 hover:text-[#800020]"
+                          title="Propose rule change"
+                        >
+                          <Pencil className="h-3 w-3" />
+                          <span>Edit</span>
+                        </button>
+                      )}
+                      {isCommittee && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setProposingTarget({
+                              name: `${sig.name} Removal`,
+                              damageOrDuration: sig.whoCanCall,
+                              descriptionNl: sig.descriptionNl,
+                              descriptionEn: sig.descriptionEn,
+                              sourceType: 'RuleDeletion',
+                              category: 'Spelregels',
+                              sourceBook: 'Calls & Signals Loresheet V07-Draft',
+                            });
+                            setPropCode(`VA-SIG-${sig.name.replace(/[^A-Za-z0-9]/g, '').toUpperCase().slice(0, 8)}-DEL`);
+                            setPropTitleNl(`Verwijderingsvoorstel: ${sig.name}`);
+                            setPropTitleEn(`Removal proposal: ${sig.name}`);
+                            setPropContentNl(
+                              `Voorstel om veldsignaal "${sig.name}" (${sig.whoCanCall}) te verwijderen.\n\nHuidige tekst:\n${sig.descriptionNl}`
+                            );
+                            setPropContentEn(
+                              `Proposal to remove field signal "${sig.name}" (${sig.whoCanCall}).\n\nCurrent text:\n${sig.descriptionEn}`
+                            );
+                            setPropTags(`${sig.name}, Safety Signals, Removal Proposal, Spelregels`);
+                          }}
+                          className="inline-flex items-center gap-1 rounded-sm border border-[#EBE6DF] bg-white px-2 py-1 text-[10px] font-medium text-[#6B6560] transition-colors hover:border-[#DC2626]/40 hover:text-[#DC2626]"
+                          title="Propose deletion"
+                        >
+                          <Trash2 className="h-3 w-3" />
+                          <span>Delete</span>
+                        </button>
+                      )}
+                      {hasProposal && (
+                        <button
+                          type="button"
+                          onClick={() => setSelectedRuleId(specificRule.id)}
+                          className="inline-flex items-center gap-1 rounded-sm border border-[#D97706]/40 bg-[#D97706]/10 px-2 py-1 text-[10px] font-semibold text-[#B45309] hover:bg-[#D97706]/20"
+                          title="Open proposal modal"
+                        >
+                          <Megaphone className="h-3 w-3" />
+                          <span>Proposal</span>
+                        </button>
+                      )}
+                    </div>
                   </div>
-                  <p className="mt-2 text-xs leading-relaxed text-[#444444]">{sig.descriptionNl}</p>
-                  <p className="mt-1 text-xs italic text-[#6B6560]">{sig.descriptionEn}</p>
-                </div>
-              ))}
+                );
+              })}
             </div>
           </div>
         </div>
@@ -1196,148 +1753,388 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
           </div>
 
           {/* Compact Magical Herbs Table */}
-          <div className="space-y-2.5">
-            <div className="flex flex-wrap items-baseline justify-between gap-2">
-              <h2 className="font-serif text-xl font-semibold text-[#1C1917]">Magical Herbs</h2>
-              <span className="text-xs text-[#6B6560]">
-                Select a herb to view full details and known recipes.
-              </span>
-            </div>
+          {(() => {
+            const isCommittee = currentUser.roles.includes('Committee');
+            const showHerbActions =
+              isCommittee ||
+              HERBS_DATA.some((herb) => {
+                const specificRule = findSpecificRuleItem(herb.name, inspectableItems);
+                return (
+                  specificRule &&
+                  (specificRule.status === 'Under Review' || specificRule.status === 'Draft')
+                );
+              });
+            return (
+              <div className="space-y-2.5">
+                <div className="flex flex-wrap items-baseline justify-between gap-2">
+                  <h2 className="font-serif text-xl font-semibold text-[#1C1917]">Magical Herbs</h2>
+                  <span className="text-xs text-[#6B6560]">
+                    Select a herb to view full details and known recipes.
+                  </span>
+                </div>
 
-            <div className="overflow-x-auto rounded-sm border border-[#EBE6DF] bg-white">
-              <table className="w-full min-w-[640px] border-collapse text-left text-sm">
-                <thead>
-                  <tr className="border-b border-[#EBE6DF] bg-[#FAF9F7] font-mono text-[10px] uppercase tracking-wider text-[#6B6560]">
-                    <th className="py-2 pl-4 pr-3 font-semibold">Herb</th>
-                    <th className="px-3 py-2 font-semibold">Rarity</th>
-                    <th className="px-3 py-2 font-semibold">Primary Book</th>
-                    <th className="px-3 py-2 font-semibold">Swap Rule</th>
-                    <th className="px-3 py-2 font-semibold">Recipes</th>
-                    <th className="w-8 py-2 pr-3" aria-label="Open herb details" />
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[#EBE6DF]">
-                  {HERBS_DATA.map((herb) => {
-                    const count = recipesByHerb[herb.name]?.length ?? 0;
-                    return (
-                      <tr
-                        key={herb.name}
-                        onClick={() => setSelectedHerbName(herb.name)}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter' || e.key === ' ') {
-                            e.preventDefault();
-                            setSelectedHerbName(herb.name);
-                          }
-                        }}
-                        tabIndex={0}
-                        role="button"
-                        aria-label={`View details and recipes for ${herb.name}`}
-                        className="group cursor-pointer transition-colors hover:bg-[#FAF9F7] focus:bg-[#FAF9F7] focus:outline-none"
-                      >
-                        <td className="whitespace-nowrap py-2 pl-4 pr-3 font-medium text-[#1C1917] group-hover:text-[#800020]">
-                          {herb.name}
-                        </td>
-                        <td className="whitespace-nowrap px-3 py-2">
-                          <span
-                            className={`rounded-sm border px-2 py-0.5 text-[10px] font-medium ${HERB_RARITY_STYLES[herb.rarity]}`}
-                          >
-                            {herb.rarity}
-                          </span>
-                        </td>
-                        <td className="whitespace-nowrap px-3 py-2 text-xs">
-                          <p className="text-[#444444]">{herb.primaryBook}</p>
-                          <p className="text-[11px] italic text-[#6B6560]">
-                            {getBookEn(herb.primaryBook)}
-                          </p>
-                        </td>
-                        <td className="whitespace-nowrap px-3 py-2 font-mono text-[11px] text-[#6B6560] tabular-nums">
-                          {herb.replacesInspirationAt
-                            ? `${herb.replacesInspirationAt}:1 Insp`
-                            : '—'}
-                        </td>
-                        <td className="whitespace-nowrap px-3 py-2 font-mono text-xs text-[#444444] tabular-nums">
-                          {count} {count === 1 ? 'recipe' : 'recipes'}
-                        </td>
-                        <td className="py-2 pr-3 text-right text-[#A8A29E] group-hover:text-[#800020]">
-                          <ChevronRight className="ml-auto h-4 w-4" />
-                        </td>
+                <div className="overflow-x-auto rounded-sm border border-[#EBE6DF] bg-white">
+                  <table className="w-full min-w-[640px] border-collapse text-left text-sm">
+                    <thead>
+                      <tr className="border-b border-[#EBE6DF] bg-[#FAF9F7] font-mono text-[10px] uppercase tracking-wider text-[#6B6560]">
+                        <th className="py-2 pl-4 pr-3 font-semibold">Herb</th>
+                        <th className="px-3 py-2 font-semibold">Rarity</th>
+                        <th className="px-3 py-2 font-semibold">Primary Book</th>
+                        <th className="px-3 py-2 font-semibold">Swap Rule</th>
+                        <th className="px-3 py-2 font-semibold">Recipes</th>
+                        {showHerbActions && <th className="px-3 py-2 font-semibold">Actions</th>}
+                        <th className="w-8 py-2 pr-3" aria-label="Open herb details" />
                       </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          </div>
+                    </thead>
+                    <tbody className="divide-y divide-[#EBE6DF]">
+                      {HERBS_DATA.map((herb) => {
+                        const count = recipesByHerb[herb.name]?.length ?? 0;
+                        const specificRule = findSpecificRuleItem(herb.name, inspectableItems);
+                        const hasProposal =
+                          specificRule &&
+                          (specificRule.status === 'Under Review' ||
+                            specificRule.status === 'Draft');
+                        return (
+                          <tr
+                            key={herb.name}
+                            onClick={() => setSelectedHerbName(herb.name)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' || e.key === ' ') {
+                                e.preventDefault();
+                                setSelectedHerbName(herb.name);
+                              }
+                            }}
+                            tabIndex={0}
+                            role="button"
+                            aria-label={`View details and recipes for ${herb.name}`}
+                            className="group cursor-pointer transition-colors hover:bg-[#FAF9F7] focus:bg-[#FAF9F7] focus:outline-none"
+                          >
+                            <td className="whitespace-nowrap py-2 pl-4 pr-3 font-medium text-[#1C1917] group-hover:text-[#800020]">
+                              {herb.name}
+                            </td>
+                            <td className="whitespace-nowrap px-3 py-2">
+                              <span
+                                className={`rounded-sm border px-2 py-0.5 text-[10px] font-medium ${HERB_RARITY_STYLES[herb.rarity]}`}
+                              >
+                                {herb.rarity}
+                              </span>
+                            </td>
+                            <td className="whitespace-nowrap px-3 py-2 text-xs">
+                              <p className="text-[#444444]">{herb.primaryBook}</p>
+                              <p className="text-[11px] italic text-[#6B6560]">
+                                {getBookEn(herb.primaryBook)}
+                              </p>
+                            </td>
+                            <td className="whitespace-nowrap px-3 py-2 font-mono text-[11px] text-[#6B6560] tabular-nums">
+                              {herb.replacesInspirationAt
+                                ? `${herb.replacesInspirationAt}:1 Insp`
+                                : '—'}
+                            </td>
+                            <td className="whitespace-nowrap px-3 py-2 font-mono text-xs text-[#444444] tabular-nums">
+                              {count} {count === 1 ? 'recipe' : 'recipes'}
+                            </td>
+                            {showHerbActions && (
+                              <td
+                                className="whitespace-nowrap px-3 py-2 text-xs"
+                                onClick={(e) => e.stopPropagation()}
+                              >
+                                <div className="flex items-center gap-1.5">
+                                  {isCommittee && (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setProposingTarget({
+                                          name: herb.name,
+                                          descriptionNl: herb.loreNl,
+                                          descriptionEn: herb.loreEn,
+                                          sourceType: 'Herb',
+                                          category: 'Alchemie',
+                                          sourceBook: 'Alchemie & Kruiden V07-Draft',
+                                        });
+                                        setPropCode(
+                                          `VA-HERB-${herb.name.replace(/[^A-Za-z0-9]/g, '').toUpperCase().slice(0, 8)}`
+                                        );
+                                        setPropTitleNl(herb.name);
+                                        setPropTitleEn(herb.name);
+                                        setPropContentNl(
+                                          `Zeldzaamheid: ${herb.rarity}\nPrimair boek: ${herb.primaryBook}\nInspiratie-ruil: ${
+                                            herb.replacesInspirationAt
+                                              ? `${herb.replacesInspirationAt}:1`
+                                              : 'Niet ruilbaar'
+                                          }\n\n${herb.loreNl}`
+                                        );
+                                        setPropContentEn(
+                                          `Rarity: ${herb.rarity}\nPrimary book: ${getBookEn(
+                                            herb.primaryBook
+                                          )}\nInspiration swap: ${
+                                            herb.replacesInspirationAt
+                                              ? `${herb.replacesInspirationAt}:1`
+                                              : 'Not swappable'
+                                          }\n\n${herb.loreEn}`
+                                        );
+                                        setPropTags(`${herb.name}, Magical Herbs, Alchemie`);
+                                      }}
+                                      className="inline-flex items-center gap-1 rounded-sm border border-[#EBE6DF] bg-white px-2 py-1 text-[10px] font-medium text-[#6B6560] hover:border-[#800020]/40 hover:text-[#800020]"
+                                      title="Propose rule change"
+                                    >
+                                      <Pencil className="h-3 w-3" />
+                                      <span>Edit</span>
+                                    </button>
+                                  )}
+                                  {isCommittee && (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setProposingTarget({
+                                          name: `${herb.name} Removal`,
+                                          descriptionNl: herb.loreNl,
+                                          descriptionEn: herb.loreEn,
+                                          sourceType: 'RuleDeletion',
+                                          category: 'Alchemie',
+                                          sourceBook: 'Alchemie & Kruiden V07-Draft',
+                                        });
+                                        setPropCode(
+                                          `VA-HERB-${herb.name.replace(/[^A-Za-z0-9]/g, '').toUpperCase().slice(0, 8)}-DEL`
+                                        );
+                                        setPropTitleNl(`Verwijderingsvoorstel: ${herb.name}`);
+                                        setPropTitleEn(`Removal proposal: ${herb.name}`);
+                                        setPropContentNl(
+                                          `Voorstel om kruid "${herb.name}" (${herb.rarity}, ${herb.primaryBook}) te verwijderen.\n\nHuidige tekst:\n${herb.loreNl}`
+                                        );
+                                        setPropContentEn(
+                                          `Proposal to remove herb "${herb.name}" (${herb.rarity}, ${getBookEn(
+                                            herb.primaryBook
+                                          )}).\n\nCurrent text:\n${herb.loreEn}`
+                                        );
+                                        setPropTags(
+                                          `${herb.name}, Magical Herbs, Removal Proposal, Alchemie`
+                                        );
+                                      }}
+                                      className="inline-flex items-center gap-1 rounded-sm border border-[#EBE6DF] bg-white px-2 py-1 text-[10px] font-medium text-[#6B6560] transition-colors hover:border-[#DC2626]/40 hover:text-[#DC2626]"
+                                      title="Propose deletion"
+                                    >
+                                      <Trash2 className="h-3 w-3" />
+                                      <span>Delete</span>
+                                    </button>
+                                  )}
+                                  {hasProposal && (
+                                    <button
+                                      type="button"
+                                      onClick={() => setSelectedRuleId(specificRule.id)}
+                                      className="inline-flex items-center gap-1 rounded-sm border border-[#D97706]/40 bg-[#D97706]/10 px-2 py-1 text-[10px] font-semibold text-[#B45309] hover:bg-[#D97706]/20"
+                                      title="Open proposal modal"
+                                    >
+                                      <Megaphone className="h-3 w-3" />
+                                      <span>Proposal</span>
+                                    </button>
+                                  )}
+                                </div>
+                              </td>
+                            )}
+                            <td className="py-2 pr-3 text-right text-[#A8A29E] group-hover:text-[#800020]">
+                              <ChevronRight className="ml-auto h-4 w-4" />
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            );
+          })()}
 
           {/* Recipe Index */}
-          <div className="space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <h2 className="font-serif text-2xl font-semibold text-[#1C1917]">Concoction Recipes</h2>
-              <div className="flex gap-2">
-                <select
-                  value={alchemyBook}
-                  onChange={(e) => setAlchemyBook(e.target.value)}
-                  className="rounded-sm border border-[#EBE6DF] bg-white px-3 py-1.5 text-xs text-[#1C1917]"
-                >
-                  <option value="All">All books</option>
-                  <option value="Genezende Dranken">Genezende Dranken</option>
-                  <option value="Kruiden Elixers">Kruiden Elixers</option>
-                  <option value="Magische Elixers">Magische Elixers</option>
-                  <option value="Hallucinerende Elixers">Hallucinerende Elixers</option>
-                  <option value="Giffen">Giffen</option>
-                </select>
-                <select
-                  value={alchemyTier}
-                  onChange={(e) => setAlchemyTier(e.target.value as typeof alchemyTier)}
-                  className="rounded-sm border border-[#EBE6DF] bg-white px-3 py-1.5 text-xs text-[#1C1917]"
-                >
-                  <option value="All">All tiers</option>
-                  <option value="A">Tier A</option>
-                  <option value="B">Tier B</option>
-                  <option value="C">Tier C</option>
-                </select>
-              </div>
-            </div>
+          {(() => {
+            const isCommittee = currentUser.roles.includes('Committee');
+            const showRecipeActions =
+              isCommittee ||
+              filteredRecipes.some((rec) => {
+                const specificRule = findSpecificRuleItem(rec.name, inspectableItems);
+                return (
+                  specificRule &&
+                  (specificRule.status === 'Under Review' || specificRule.status === 'Draft')
+                );
+              });
+            return (
+              <div className="space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <h2 className="font-serif text-2xl font-semibold text-[#1C1917]">
+                    Concoction Recipes
+                  </h2>
+                  <div className="flex gap-2">
+                    <select
+                      value={alchemyBook}
+                      onChange={(e) => setAlchemyBook(e.target.value)}
+                      className="rounded-sm border border-[#EBE6DF] bg-white px-3 py-1.5 text-xs text-[#1C1917]"
+                    >
+                      <option value="All">All books</option>
+                      <option value="Genezende Dranken">Genezende Dranken</option>
+                      <option value="Kruiden Elixers">Kruiden Elixers</option>
+                      <option value="Magische Elixers">Magische Elixers</option>
+                      <option value="Hallucinerende Elixers">Hallucinerende Elixers</option>
+                      <option value="Giffen">Giffen</option>
+                    </select>
+                    <select
+                      value={alchemyTier}
+                      onChange={(e) => setAlchemyTier(e.target.value as typeof alchemyTier)}
+                      className="rounded-sm border border-[#EBE6DF] bg-white px-3 py-1.5 text-xs text-[#1C1917]"
+                    >
+                      <option value="All">All tiers</option>
+                      <option value="A">Tier A</option>
+                      <option value="B">Tier B</option>
+                      <option value="C">Tier C</option>
+                    </select>
+                  </div>
+                </div>
 
-            <div className="overflow-x-auto rounded-sm border border-[#EBE6DF] bg-white">
-              <table className="w-full text-left text-xs">
-                <thead>
-                  <tr className="border-b border-[#EBE6DF] bg-[#FAF9F7] text-[#6B6560]">
-                    <th className="px-4 py-2.5 font-medium">Name</th>
-                    <th className="px-4 py-2.5 font-medium">Book / Tier (NL / EN)</th>
-                    <th className="px-4 py-2.5 font-medium">Insp.</th>
-                    <th className="px-4 py-2.5 font-medium">Herbs</th>
-                    <th className="px-4 py-2.5 font-medium">Effect (NL / EN)</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[#EBE6DF]">
-                  {filteredRecipes.map((rec) => (
-                    <tr key={rec.id}>
-                      <td className="px-4 py-2.5 font-semibold text-[#1C1917]">{rec.name}</td>
-                      <td className="whitespace-nowrap px-4 py-2.5">
-                        <p className="text-[#444444]">
-                          {rec.book} · <span className="font-mono">{rec.tier}</span>
-                        </p>
-                        <p className="mt-0.5 italic text-[#6B6560]">
-                          {getBookEn(rec.book)} · <span className="font-mono">{rec.tier}</span>
-                        </p>
-                      </td>
-                      <td className="px-4 py-2.5 font-mono tabular-nums text-[#800020]">
-                        {rec.inspiration}
-                      </td>
-                      <td className="px-4 py-2.5 text-[#444444]">
-                        {rec.herbs.length > 0 ? rec.herbs.join(', ') : '—'}
-                      </td>
-                      <td className="px-4 py-2.5 leading-relaxed">
-                        <p className="text-[#444444]">{rec.effectNl}</p>
-                        <p className="mt-0.5 italic text-[#6B6560]">{rec.effectEn}</p>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </div>
+                <div className="overflow-x-auto rounded-sm border border-[#EBE6DF] bg-white">
+                  <table className="w-full text-left text-xs">
+                    <thead>
+                      <tr className="border-b border-[#EBE6DF] bg-[#FAF9F7] text-[#6B6560]">
+                        <th className="px-4 py-2.5 font-medium">Name</th>
+                        <th className="px-4 py-2.5 font-medium">Book / Tier (NL / EN)</th>
+                        <th className="px-4 py-2.5 font-medium">Insp.</th>
+                        <th className="px-4 py-2.5 font-medium">Herbs</th>
+                        <th className="px-4 py-2.5 font-medium">Effect (NL / EN)</th>
+                        {showRecipeActions && <th className="px-4 py-2.5 font-medium">Actions</th>}
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#EBE6DF]">
+                      {filteredRecipes.map((rec) => {
+                        const specificRule = findSpecificRuleItem(rec.name, inspectableItems);
+                        const hasProposal =
+                          specificRule &&
+                          (specificRule.status === 'Under Review' ||
+                            specificRule.status === 'Draft');
+                        return (
+                          <tr key={rec.id}>
+                            <td className="px-4 py-2.5 font-semibold text-[#1C1917]">
+                              {rec.name}
+                            </td>
+                            <td className="whitespace-nowrap px-4 py-2.5">
+                              <p className="text-[#444444]">
+                                {rec.book} · <span className="font-mono">{rec.tier}</span>
+                              </p>
+                              <p className="mt-0.5 italic text-[#6B6560]">
+                                {getBookEn(rec.book)} ·{' '}
+                                <span className="font-mono">{rec.tier}</span>
+                              </p>
+                            </td>
+                            <td className="px-4 py-2.5 font-mono tabular-nums text-[#800020]">
+                              {rec.inspiration}
+                            </td>
+                            <td className="px-4 py-2.5 text-[#444444]">
+                              {rec.herbs.length > 0 ? rec.herbs.join(', ') : '—'}
+                            </td>
+                            <td className="px-4 py-2.5 leading-relaxed">
+                              <p className="text-[#444444]">{rec.effectNl}</p>
+                              <p className="mt-0.5 italic text-[#6B6560]">{rec.effectEn}</p>
+                            </td>
+                            {showRecipeActions && (
+                              <td className="whitespace-nowrap px-4 py-2.5 text-xs">
+                                <div className="flex items-center gap-1.5">
+                                  {isCommittee && (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setProposingTarget({
+                                          name: rec.name,
+                                          descriptionNl: rec.effectNl,
+                                          descriptionEn: rec.effectEn,
+                                          sourceType: 'Recipe',
+                                          category: 'Alchemie',
+                                          sourceBook: `${rec.book} (${rec.tier})`,
+                                        });
+                                        setPropCode(
+                                          `VA-ALC-${rec.name.replace(/[^A-Za-z0-9]/g, '').toUpperCase().slice(0, 8)}`
+                                        );
+                                        setPropTitleNl(rec.name);
+                                        setPropTitleEn(rec.name);
+                                        setPropContentNl(
+                                          `Boek: ${rec.book} · Tier ${rec.tier}\nInspiratie: ${
+                                            rec.inspiration
+                                          }\nKruiden: ${
+                                            rec.herbs.length > 0 ? rec.herbs.join(', ') : 'Geen'
+                                          }\n\n${rec.effectNl}`
+                                        );
+                                        setPropContentEn(
+                                          `Book: ${getBookEn(rec.book)} · Tier ${
+                                            rec.tier
+                                          }\nInspiration: ${rec.inspiration}\nHerbs: ${
+                                            rec.herbs.length > 0 ? rec.herbs.join(', ') : 'None'
+                                          }\n\n${rec.effectEn}`
+                                        );
+                                        setPropTags(
+                                          `${rec.name}, Concoction Recipes, ${rec.book}, Alchemie`
+                                        );
+                                      }}
+                                      className="inline-flex items-center gap-1 rounded-sm border border-[#EBE6DF] bg-white px-2 py-1 text-[10px] font-medium text-[#6B6560] hover:border-[#800020]/40 hover:text-[#800020]"
+                                      title="Propose rule change"
+                                    >
+                                      <Pencil className="h-3 w-3" />
+                                      <span>Edit</span>
+                                    </button>
+                                  )}
+                                  {isCommittee && (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setProposingTarget({
+                                          name: `${rec.name} Removal`,
+                                          descriptionNl: rec.effectNl,
+                                          descriptionEn: rec.effectEn,
+                                          sourceType: 'RuleDeletion',
+                                          category: 'Alchemie',
+                                          sourceBook: `${rec.book} (${rec.tier})`,
+                                        });
+                                        setPropCode(
+                                          `VA-ALC-${rec.name.replace(/[^A-Za-z0-9]/g, '').toUpperCase().slice(0, 8)}-DEL`
+                                        );
+                                        setPropTitleNl(`Verwijderingsvoorstel: ${rec.name}`);
+                                        setPropTitleEn(`Removal proposal: ${rec.name}`);
+                                        setPropContentNl(
+                                          `Voorstel om alchemierecept "${rec.name}" (${rec.book} · Tier ${rec.tier}) te verwijderen.\n\nHuidige tekst:\n${rec.effectNl}`
+                                        );
+                                        setPropContentEn(
+                                          `Proposal to remove alchemy recipe "${rec.name}" (${getBookEn(
+                                            rec.book
+                                          )} · Tier ${rec.tier}).\n\nCurrent text:\n${rec.effectEn}`
+                                        );
+                                        setPropTags(
+                                          `${rec.name}, Concoction Recipes, Removal Proposal, Alchemie`
+                                        );
+                                      }}
+                                      className="inline-flex items-center gap-1 rounded-sm border border-[#EBE6DF] bg-white px-2 py-1 text-[10px] font-medium text-[#6B6560] transition-colors hover:border-[#DC2626]/40 hover:text-[#DC2626]"
+                                      title="Propose deletion"
+                                    >
+                                      <Trash2 className="h-3 w-3" />
+                                      <span>Delete</span>
+                                    </button>
+                                  )}
+                                  {hasProposal && (
+                                    <button
+                                      type="button"
+                                      onClick={() => setSelectedRuleId(specificRule.id)}
+                                      className="inline-flex items-center gap-1 rounded-sm border border-[#D97706]/40 bg-[#D97706]/10 px-2 py-1 text-[10px] font-semibold text-[#B45309] hover:bg-[#D97706]/20"
+                                      title="Open proposal modal"
+                                    >
+                                      <Megaphone className="h-3 w-3" />
+                                      <span>Proposal</span>
+                                    </button>
+                                  )}
+                                </div>
+                              </td>
+                            )}
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            );
+          })()}
         </div>
       )}
 
@@ -1546,229 +2343,474 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
           </div>
 
           {/* Compact Crafting Materials Table (mirrors Magical Herbs) */}
-          <div className="space-y-2.5">
-            <div className="flex flex-wrap items-baseline justify-between gap-2">
-              <h2 className="font-serif text-xl font-semibold text-[#1C1917]">
-                Crafting Materials
-              </h2>
-              <span className="text-xs text-[#6B6560]">
-                Select a material to view full details and matching recipes.
-              </span>
-            </div>
+          {(() => {
+            const isCommittee = currentUser.roles.includes('Committee');
+            const showMaterialActions =
+              isCommittee ||
+              filteredCraftMaterials.some((mat) => {
+                const specificRule = findSpecificRuleItem(mat.name, inspectableItems);
+                return (
+                  specificRule &&
+                  (specificRule.status === 'Under Review' || specificRule.status === 'Draft')
+                );
+              });
+            return (
+              <div className="space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h2 className="font-serif text-xl font-semibold text-[#1C1917]">
+                      Crafting Materials
+                    </h2>
+                    <span className="text-xs text-[#6B6560]">
+                      Select a material to view full details and matching recipes.
+                    </span>
+                  </div>
+                  {canPropose && (
+                    <button
+                      type="button"
+                      onClick={openNewMaterialModal}
+                      className="inline-flex items-center gap-1.5 rounded-sm bg-[#800020] px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-[#66001A]"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      <span>Propose new Crafting Material</span>
+                    </button>
+                  )}
+                </div>
 
-            {/* Materials Search & Filter Bar */}
-            <div className="grid grid-cols-1 gap-2.5 rounded-sm border border-[#EBE6DF] bg-[#FAF9F7] p-3 md:grid-cols-12">
-              <div className="relative md:col-span-6">
-                <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#A8A29E]" />
-                <input
-                  type="text"
-                  value={materialSearch}
-                  onChange={(e) => setMaterialSearch(e.target.value)}
-                  placeholder="Search materials or skill..."
-                  aria-label="Search crafting materials"
-                  className="w-full rounded-sm border border-[#EBE6DF] bg-white py-1.5 pl-8 pr-3 text-sm text-[#1C1917] placeholder:text-[#A8A29E] focus:border-[#800020] focus:outline-none"
-                />
-              </div>
+                {/* Materials Search & Filter Bar */}
+                <div className="grid grid-cols-1 gap-2.5 rounded-sm border border-[#EBE6DF] bg-[#FAF9F7] p-3 md:grid-cols-12">
+                  <div className="relative md:col-span-6">
+                    <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#A8A29E]" />
+                    <input
+                      type="text"
+                      value={materialSearch}
+                      onChange={(e) => setMaterialSearch(e.target.value)}
+                      placeholder="Search materials or skill..."
+                      aria-label="Search crafting materials"
+                      className="w-full rounded-sm border border-[#EBE6DF] bg-white py-1.5 pl-8 pr-3 text-sm text-[#1C1917] placeholder:text-[#A8A29E] focus:border-[#800020] focus:outline-none"
+                    />
+                  </div>
 
-              <div className="md:col-span-4">
-                <select
-                  value={materialBook}
-                  onChange={(e) => setMaterialBook(e.target.value)}
-                  aria-label="Filter materials by book"
-                  className="w-full rounded-sm border border-[#EBE6DF] bg-white px-2.5 py-1.5 text-sm text-[#1C1917] focus:border-[#800020] focus:outline-none"
-                >
-                  <option value="All">All books</option>
-                  {materialBooks.map((b) => (
-                    <option key={b} value={b}>
-                      {b}
-                    </option>
-                  ))}
-                </select>
-              </div>
+                  <div className="md:col-span-4">
+                    <select
+                      value={materialBook}
+                      onChange={(e) => setMaterialBook(e.target.value)}
+                      aria-label="Filter materials by book"
+                      className="w-full rounded-sm border border-[#EBE6DF] bg-white px-2.5 py-1.5 text-sm text-[#1C1917] focus:border-[#800020] focus:outline-none"
+                    >
+                      <option value="All">All books</option>
+                      {materialBooks.map((b) => (
+                        <option key={b} value={b}>
+                          {b}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
 
-              <div className="md:col-span-2">
-                <select
-                  value={materialTier}
-                  onChange={(e) => setMaterialTier(e.target.value as typeof materialTier)}
-                  aria-label="Filter materials by tier"
-                  className="w-full rounded-sm border border-[#EBE6DF] bg-white px-2.5 py-1.5 text-sm text-[#1C1917] focus:border-[#800020] focus:outline-none"
-                >
-                  <option value="All">All tiers</option>
-                  <option value="A">Tier A</option>
-                  <option value="B">Tier B</option>
-                  <option value="C">Tier C</option>
-                </select>
-              </div>
-            </div>
+                  <div className="md:col-span-2">
+                    <select
+                      value={materialTier}
+                      onChange={(e) => setMaterialTier(e.target.value as typeof materialTier)}
+                      aria-label="Filter materials by tier"
+                      className="w-full rounded-sm border border-[#EBE6DF] bg-white px-2.5 py-1.5 text-sm text-[#1C1917] focus:border-[#800020] focus:outline-none"
+                    >
+                      <option value="All">All tiers</option>
+                      <option value="A">Tier A</option>
+                      <option value="B">Tier B</option>
+                      <option value="C">Tier C</option>
+                    </select>
+                  </div>
+                </div>
 
-            {filteredCraftMaterials.length === 0 ? (
-              <div className="rounded-sm border border-[#EBE6DF] bg-[#FAF9F7] px-6 py-8 text-center text-xs text-[#6B6560]">
-                No materials match your search or filters.
-              </div>
-            ) : (
-              <div className="overflow-x-auto rounded-sm border border-[#EBE6DF] bg-white">
-                <table className="w-full min-w-[600px] border-collapse text-left text-sm">
-                  <thead>
-                    <tr className="border-b border-[#EBE6DF] bg-[#FAF9F7] font-mono text-[10px] uppercase tracking-wider text-[#6B6560]">
-                      <th className="py-2 pl-4 pr-3 font-semibold">Material</th>
-                      <th className="px-3 py-2 font-semibold">Book / Tier (NL / EN)</th>
-                      <th className="px-3 py-2 font-semibold">Insp / unit</th>
-                      <th className="px-3 py-2 font-semibold">Cap / unit</th>
-                      <th className="px-3 py-2 font-semibold">Recipes</th>
-                      <th className="w-8 py-2 pr-3" aria-label="Open material details" />
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[#EBE6DF]">
-                    {filteredCraftMaterials.map((mat) => {
-                      const book = parseCraftBook(mat.requiredSkill);
-                      const tier = parseCraftTier(mat.requiredSkill);
-                      const recipeCount = recipesByMaterial[mat.name]?.length ?? 0;
-                      return (
-                        <tr
-                          key={mat.name}
-                          onClick={() => setSelectedMaterialName(mat.name)}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter' || e.key === ' ') {
-                              e.preventDefault();
-                              setSelectedMaterialName(mat.name);
-                            }
-                          }}
-                          tabIndex={0}
-                          role="button"
-                          aria-label={`View details and recipes for ${mat.name}`}
-                          className="group cursor-pointer transition-colors hover:bg-[#FAF9F7] focus:bg-[#FAF9F7] focus:outline-none"
-                        >
-                          <td className="whitespace-nowrap py-2 pl-4 pr-3">
-                            <p className="font-medium text-[#1C1917] group-hover:text-[#800020]">
-                              {mat.name}
-                            </p>
-                            {getMaterialNameEn(mat.name) && (
-                              <p className="text-[11px] italic text-[#6B6560]">
-                                {getMaterialNameEn(mat.name)}
-                              </p>
-                            )}
-                          </td>
-                          <td className="whitespace-nowrap px-3 py-2 text-xs">
-                            <p className="text-[#444444]">
-                              {book} · <span className="font-mono">{tier}</span>
-                            </p>
-                            <p className="text-[11px] italic text-[#6B6560]">
-                              {getBookEn(book)} · <span className="font-mono">{tier}</span>
-                            </p>
-                          </td>
-                          <td className="whitespace-nowrap px-3 py-2 font-mono text-xs text-[#444444] tabular-nums">
-                            {mat.inspirationCost}
-                          </td>
-                          <td className="whitespace-nowrap px-3 py-2 font-mono text-xs text-[#444444] tabular-nums">
-                            {mat.imbueCap}
-                          </td>
-                          <td className="whitespace-nowrap px-3 py-2 font-mono text-xs text-[#444444] tabular-nums">
-                            {recipeCount} {recipeCount === 1 ? 'recipe' : 'recipes'}
-                          </td>
-                          <td className="py-2 pr-3 text-right text-[#A8A29E] group-hover:text-[#800020]">
-                            <ChevronRight className="ml-auto h-4 w-4" />
-                          </td>
+                {filteredCraftMaterials.length === 0 ? (
+                  <div className="rounded-sm border border-[#EBE6DF] bg-[#FAF9F7] px-6 py-8 text-center text-xs text-[#6B6560]">
+                    No materials match your search or filters.
+                  </div>
+                ) : (
+                  <div className="overflow-x-auto rounded-sm border border-[#EBE6DF] bg-white">
+                    <table className="w-full min-w-[600px] border-collapse text-left text-sm">
+                      <thead>
+                        <tr className="border-b border-[#EBE6DF] bg-[#FAF9F7] font-mono text-[10px] uppercase tracking-wider text-[#6B6560]">
+                          <th className="py-2 pl-4 pr-3 font-semibold">Material</th>
+                          <th className="px-3 py-2 font-semibold">Book / Tier (NL / EN)</th>
+                          <th className="px-3 py-2 font-semibold">Insp / unit</th>
+                          <th className="px-3 py-2 font-semibold">Cap / unit</th>
+                          <th className="px-3 py-2 font-semibold">Recipes</th>
+                          {showMaterialActions && (
+                            <th className="px-3 py-2 font-semibold">Actions</th>
+                          )}
+                          <th className="w-8 py-2 pr-3" aria-label="Open material details" />
                         </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
+                      </thead>
+                      <tbody className="divide-y divide-[#EBE6DF]">
+                        {filteredCraftMaterials.map((mat) => {
+                          const book = parseCraftBook(mat.requiredSkill);
+                          const tier = parseCraftTier(mat.requiredSkill);
+                          const recipeCount = recipesByMaterial[mat.name]?.length ?? 0;
+                          const specificRule = findSpecificRuleItem(mat.name, inspectableItems);
+                          const hasProposal =
+                            specificRule &&
+                            (specificRule.status === 'Under Review' ||
+                              specificRule.status === 'Draft');
+                          return (
+                            <tr
+                              key={mat.name}
+                              onClick={() => setSelectedMaterialName(mat.name)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter' || e.key === ' ') {
+                                  e.preventDefault();
+                                  setSelectedMaterialName(mat.name);
+                                }
+                              }}
+                              tabIndex={0}
+                              role="button"
+                              aria-label={`View details and recipes for ${mat.name}`}
+                              className="group cursor-pointer transition-colors hover:bg-[#FAF9F7] focus:bg-[#FAF9F7] focus:outline-none"
+                            >
+                              <td className="whitespace-nowrap py-2 pl-4 pr-3">
+                                <p className="font-medium text-[#1C1917] group-hover:text-[#800020]">
+                                  {mat.name}
+                                </p>
+                                {getMaterialNameEn(mat.name) && (
+                                  <p className="text-[11px] italic text-[#6B6560]">
+                                    {getMaterialNameEn(mat.name)}
+                                  </p>
+                                )}
+                              </td>
+                              <td className="whitespace-nowrap px-3 py-2 text-xs">
+                                <p className="text-[#444444]">
+                                  {book} · <span className="font-mono">{tier}</span>
+                                </p>
+                                <p className="text-[11px] italic text-[#6B6560]">
+                                  {getBookEn(book)} · <span className="font-mono">{tier}</span>
+                                </p>
+                              </td>
+                              <td className="whitespace-nowrap px-3 py-2 font-mono text-xs text-[#444444] tabular-nums">
+                                {mat.inspirationCost}
+                              </td>
+                              <td className="whitespace-nowrap px-3 py-2 font-mono text-xs text-[#444444] tabular-nums">
+                                {mat.imbueCap}
+                              </td>
+                              <td className="whitespace-nowrap px-3 py-2 font-mono text-xs text-[#444444] tabular-nums">
+                                {recipeCount} {recipeCount === 1 ? 'recipe' : 'recipes'}
+                              </td>
+                              {showMaterialActions && (
+                                <td
+                                  className="whitespace-nowrap px-3 py-2 text-xs"
+                                  onClick={(e) => e.stopPropagation()}
+                                >
+                                  <div className="flex items-center gap-1.5">
+                                    {isCommittee && (
+                                      <button
+                                        type="button"
+                                        onClick={() => openEditMaterialModal(mat)}
+                                        className="inline-flex items-center gap-1 rounded-sm border border-[#EBE6DF] bg-white px-2 py-1 text-[10px] font-medium text-[#6B6560] hover:border-[#800020]/40 hover:text-[#800020]"
+                                        title="Propose rule change"
+                                      >
+                                        <Pencil className="h-3 w-3" />
+                                        <span>Edit</span>
+                                      </button>
+                                    )}
+                                    {isCommittee && (
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          const formatted = formatMaterialProposalContent({
+                                            name: mat.name,
+                                            nameEn: getMaterialNameEn(mat.name) ?? undefined,
+                                            requiredSkill: mat.requiredSkill,
+                                            inspirationCost: mat.inspirationCost,
+                                            imbueCap: mat.imbueCap,
+                                          });
+                                          setProposingTarget({
+                                            name: `${mat.name} Removal`,
+                                            descriptionNl: formatted.contentNl,
+                                            descriptionEn: formatted.contentEn,
+                                            sourceType: 'RuleDeletion',
+                                            category: 'Ambacht & Imbues',
+                                            sourceBook: `Crafting Materials (${mat.requiredSkill})`,
+                                          });
+                                          setPropCode(`${buildMaterialCode(mat.name, false)}-DEL`);
+                                          setPropTitleNl(`Verwijderingsvoorstel: ${mat.name}`);
+                                          setPropTitleEn(`Removal proposal: ${mat.name}`);
+                                          setPropContentNl(
+                                            `Voorstel om grondstof "${mat.name}" (${mat.requiredSkill}) te verwijderen.\n\nHuidige specificaties:\n${formatted.contentNl}`
+                                          );
+                                          setPropContentEn(
+                                            `Proposal to remove crafting material "${mat.name}" (${getSkillEn(
+                                              mat.requiredSkill
+                                            )}).\n\nCurrent specs:\n${formatted.contentEn}`
+                                          );
+                                          setPropTags(
+                                            `${mat.name}, Crafting Materials, Removal Proposal, Ambacht & Imbues`
+                                          );
+                                        }}
+                                        className="inline-flex items-center gap-1 rounded-sm border border-[#EBE6DF] bg-white px-2 py-1 text-[10px] font-medium text-[#6B6560] transition-colors hover:border-[#DC2626]/40 hover:text-[#DC2626]"
+                                        title="Propose deletion"
+                                      >
+                                        <Trash2 className="h-3 w-3" />
+                                        <span>Delete</span>
+                                      </button>
+                                    )}
+                                    {hasProposal && (
+                                      <button
+                                        type="button"
+                                        onClick={() => setSelectedRuleId(specificRule.id)}
+                                        className="inline-flex items-center gap-1 rounded-sm border border-[#D97706]/40 bg-[#D97706]/10 px-2 py-1 text-[10px] font-semibold text-[#B45309] hover:bg-[#D97706]/20"
+                                        title="Open proposal modal"
+                                      >
+                                        <Megaphone className="h-3 w-3" />
+                                        <span>Proposal</span>
+                                      </button>
+                                    )}
+                                  </div>
+                                </td>
+                              )}
+                              <td className="py-2 pr-3 text-right text-[#A8A29E] group-hover:text-[#800020]">
+                                <ChevronRight className="ml-auto h-4 w-4" />
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
               </div>
-            )}
-          </div>
+            );
+          })()}
 
           {/* Mundane Item Crafting Table (mirrors Concoction Recipes) */}
-          <div className="space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <h2 className="font-serif text-2xl font-semibold text-[#1C1917]">
-                Mundane Item Crafting
-              </h2>
-              <div className="flex gap-2">
-                <select
-                  value={craftRecipeBook}
-                  onChange={(e) => setCraftRecipeBook(e.target.value)}
-                  aria-label="Filter mundane item crafting recipes by book"
-                  className="rounded-sm border border-[#EBE6DF] bg-white px-3 py-1.5 text-xs text-[#1C1917]"
-                >
-                  <option value="All">All books</option>
-                  {craftBooks.map((b) => (
-                    <option key={b} value={b}>
-                      {b}
-                    </option>
-                  ))}
-                </select>
-                <select
-                  value={craftRecipeTier}
-                  onChange={(e) => setCraftRecipeTier(e.target.value as typeof craftRecipeTier)}
-                  aria-label="Filter crafting recipes by tier"
-                  className="rounded-sm border border-[#EBE6DF] bg-white px-3 py-1.5 text-xs text-[#1C1917]"
-                >
-                  <option value="All">All tiers</option>
-                  <option value="A">Tier A</option>
-                  <option value="B">Tier B</option>
-                  <option value="C">Tier C</option>
-                </select>
-              </div>
-            </div>
-
-            <div className="overflow-x-auto rounded-sm border border-[#EBE6DF] bg-white">
-              <table className="w-full text-left text-xs">
-                <thead>
-                  <tr className="border-b border-[#EBE6DF] bg-[#FAF9F7] text-[#6B6560]">
-                    <th className="px-4 py-2.5 font-medium">Name</th>
-                    <th className="px-4 py-2.5 font-medium">Book / Tier (NL / EN)</th>
-                    <th className="px-4 py-2.5 font-medium">Insp.</th>
-                    <th className="px-4 py-2.5 font-medium">Materials</th>
-                    <th className="px-4 py-2.5 font-medium">Effect (NL / EN)</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[#EBE6DF]">
-                  {filteredCraftRecipes.length === 0 ? (
-                    <tr>
-                      <td
-                        colSpan={5}
-                        className="px-4 py-8 text-center text-xs text-[#6B6560]"
+          {(() => {
+            const isCommittee = currentUser.roles.includes('Committee');
+            const showCraftRecipeActions =
+              isCommittee ||
+              filteredCraftRecipes.some((rec) => {
+                const specificRule = findSpecificRuleItem(rec.name, inspectableItems, rec.cost);
+                return (
+                  specificRule &&
+                  (specificRule.status === 'Under Review' || specificRule.status === 'Draft')
+                );
+              });
+            return (
+              <div className="space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h2 className="font-serif text-2xl font-semibold text-[#1C1917]">
+                      Mundane Item Crafting
+                    </h2>
+                    <p className="mt-0.5 text-xs text-[#6B6560]">
+                      Normale voorwerpen gemaakt met ambachtsvaardigheden (geen meesterwerk systeem).
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <select
+                      value={craftRecipeBook}
+                      onChange={(e) => setCraftRecipeBook(e.target.value)}
+                      aria-label="Filter mundane item crafting recipes by book"
+                      className="rounded-sm border border-[#EBE6DF] bg-white px-3 py-1.5 text-xs text-[#1C1917]"
+                    >
+                      <option value="All">All books</option>
+                      {craftBooks.map((b) => (
+                        <option key={b} value={b}>
+                          {b}
+                        </option>
+                      ))}
+                    </select>
+                    <select
+                      value={craftRecipeTier}
+                      onChange={(e) => setCraftRecipeTier(e.target.value as typeof craftRecipeTier)}
+                      aria-label="Filter crafting recipes by tier"
+                      className="rounded-sm border border-[#EBE6DF] bg-white px-3 py-1.5 text-xs text-[#1C1917]"
+                    >
+                      <option value="All">All tiers</option>
+                      <option value="A">Tier A</option>
+                      <option value="B">Tier B</option>
+                      <option value="C">Tier C</option>
+                    </select>
+                    {canPropose && (
+                      <button
+                        type="button"
+                        onClick={openNewMundaneModal}
+                        className="inline-flex items-center gap-1.5 rounded-sm bg-[#800020] px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-[#66001A]"
                       >
-                        No crafting recipes match your selected filters.
-                      </td>
-                    </tr>
-                  ) : (
-                    filteredCraftRecipes.map((rec) => {
-                      const book = parseCraftBook(rec.requiredSkill);
-                      const tier = parseCraftTier(rec.requiredSkill);
-                      return (
-                        <tr key={`${rec.name}-${rec.requiredSkill}-${rec.cost}`}>
-                          <td className="px-4 py-2.5 font-semibold text-[#1C1917]">
-                            {rec.name}
-                          </td>
-                          <td className="whitespace-nowrap px-4 py-2.5">
-                            <p className="text-[#444444]">
-                              {book} · <span className="font-mono">{tier}</span>
-                            </p>
-                            <p className="mt-0.5 italic text-[#6B6560]">
-                              {getBookEn(book)} · <span className="font-mono">{tier}</span>
-                            </p>
-                          </td>
-                          <td className="whitespace-nowrap px-4 py-2.5 font-mono tabular-nums text-[#800020]">
-                            {parseCraftInsp(rec.cost)}
-                          </td>
-                          <td className="px-4 py-2.5 text-[#444444]">
-                            {parseCraftMaterials(rec.cost)}
-                          </td>
-                          <td className="px-4 py-2.5 leading-relaxed">
-                            <p className="whitespace-pre-line text-[#444444]">{rec.effectNl}</p>
-                            <p className="mt-0.5 whitespace-pre-line italic text-[#6B6560]">
-                              {rec.effectEn}
-                            </p>
+                        <Plus className="h-3.5 w-3.5" />
+                        <span>Propose new Mundane Item</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {/* Loresheet Notes Box */}
+                <div className="space-y-2 rounded-sm border border-[#EBE6DF] bg-[#FAF9F7] p-4 text-xs text-[#444444]">
+                  <p className="font-mono text-[10px] font-semibold uppercase tracking-wider text-[#6B6560]">
+                    Mundane Crafting Rules &amp; Duration Notice
+                  </p>
+                  <p className="leading-relaxed">
+                    Er zijn geen kaartjes voor deze voorwerpen, dus moeten ze gebruikt worden op dezelfde dag dat deze gemaakt zijn (slechts 1 dag houdbaar, zelfs als het effect van het voorwerp langer duurt dan een dag). Als een voorwerp een effect heeft dat langer dan een dag duurt (bijv. huwelijks juweel of boekbinder items), moet er een spelleider bij zijn om het effect te documenteren.
+                  </p>
+                  <p className="italic leading-relaxed text-[#6B6560]">
+                    Note: These items have no physical cards and must be used on the same day they are crafted (valid for 1 day only, even if the effect lasts longer). If an item has an effect lasting longer than a day (e.g., Wedding Jewel or Bookbinder items), a Game Referee must be present to document the effect.
+                  </p>
+                </div>
+
+                <div className="overflow-x-auto rounded-sm border border-[#EBE6DF] bg-white">
+                  <table className="w-full text-left text-xs">
+                    <thead>
+                      <tr className="border-b border-[#EBE6DF] bg-[#FAF9F7] text-[#6B6560]">
+                        <th className="px-4 py-2.5 font-medium">Name</th>
+                        <th className="px-4 py-2.5 font-medium">Book / Tier (NL / EN)</th>
+                        <th className="px-4 py-2.5 font-medium">Insp.</th>
+                        <th className="px-4 py-2.5 font-medium">Materials</th>
+                        <th className="px-4 py-2.5 font-medium">Effect (NL / EN)</th>
+                        {showCraftRecipeActions && (
+                          <th className="px-4 py-2.5 font-medium">Actions</th>
+                        )}
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#EBE6DF]">
+                      {filteredCraftRecipes.length === 0 ? (
+                        <tr>
+                          <td
+                            colSpan={showCraftRecipeActions ? 6 : 5}
+                            className="px-4 py-8 text-center text-xs text-[#6B6560]"
+                          >
+                            No crafting recipes match your selected filters.
                           </td>
                         </tr>
-                      );
-                    })
-                  )}
-                </tbody>
-              </table>
-            </div>
-          </div>
+                      ) : (
+                        filteredCraftRecipes.map((rec) => {
+                          const book = parseCraftBook(rec.requiredSkill);
+                          const tier = parseCraftTier(rec.requiredSkill);
+                          const specificRule = findSpecificRuleItem(
+                            rec.name,
+                            inspectableItems,
+                            rec.cost
+                          );
+                          const hasProposal =
+                            specificRule &&
+                            (specificRule.status === 'Under Review' ||
+                              specificRule.status === 'Draft');
+                          return (
+                            <tr key={`${rec.name}-${rec.requiredSkill}-${rec.cost}`}>
+                              <td className="px-4 py-2.5 font-semibold text-[#1C1917]">
+                                {rec.name}
+                              </td>
+                              <td className="whitespace-nowrap px-4 py-2.5">
+                                <p className="text-[#444444]">
+                                  {book} · <span className="font-mono">{tier}</span>
+                                </p>
+                                <p className="mt-0.5 italic text-[#6B6560]">
+                                  {getBookEn(book)} · <span className="font-mono">{tier}</span>
+                                </p>
+                              </td>
+                              <td className="whitespace-nowrap px-4 py-2.5 font-mono text-[#800020] tabular-nums">
+                                {parseCraftInsp(rec.cost)}
+                              </td>
+                              <td className="px-4 py-2.5 text-[#444444]">
+                                {parseCraftMaterials(rec.cost)}
+                              </td>
+                              <td className="px-4 py-2.5 leading-relaxed">
+                                <p className="whitespace-pre-line text-[#444444]">{rec.effectNl}</p>
+                                <p className="mt-0.5 whitespace-pre-line italic text-[#6B6560]">
+                                  {rec.effectEn}
+                                </p>
+                              </td>
+                              {showCraftRecipeActions && (
+                                <td className="whitespace-nowrap px-4 py-2.5 text-xs">
+                                  <div className="flex items-center gap-1.5">
+                                    {isCommittee && (
+                                      <button
+                                        type="button"
+                                        onClick={() => openEditMundaneModal(rec)}
+                                        className="inline-flex items-center gap-1 rounded-sm border border-[#EBE6DF] bg-white px-2 py-1 text-[10px] font-medium text-[#6B6560] hover:border-[#800020]/40 hover:text-[#800020]"
+                                        title="Propose rule change"
+                                      >
+                                        <Pencil className="h-3 w-3" />
+                                        <span>Edit</span>
+                                      </button>
+                                    )}
+                                    {isCommittee && (
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          const linked = findLinkedMaterialsForRecipe(
+                                            rec.cost,
+                                            rec.requiredSkill
+                                          );
+                                          const formatted = formatMundaneProposalContent({
+                                            name: rec.name,
+                                            requiredSkill: rec.requiredSkill,
+                                            cost: rec.cost,
+                                            effectNl: rec.effectNl,
+                                            effectEn: rec.effectEn,
+                                            linkedMaterials: linked,
+                                          });
+                                          setProposingTarget({
+                                            name: `${rec.name} Removal`,
+                                            descriptionNl: rec.effectNl,
+                                            descriptionEn: rec.effectEn,
+                                            sourceType: 'RuleDeletion',
+                                            category: 'Ambacht & Imbues',
+                                            sourceBook: `Mundane Item Crafting (${rec.requiredSkill})`,
+                                          });
+                                          setPropCode(
+                                            `${buildMundaneCode(rec.name, rec.cost, false)}-DEL`
+                                          );
+                                          setPropTitleNl(`Verwijderingsvoorstel: ${rec.name}`);
+                                          setPropTitleEn(`Removal proposal: ${rec.name}`);
+                                          setPropContentNl(
+                                            `Voorstel om voorwerp "${rec.name}" (${rec.requiredSkill}, ${rec.cost}) te verwijderen.\n\nHuidige details:\n${formatted.contentNl}`
+                                          );
+                                          setPropContentEn(
+                                            `Proposal to remove mundane item "${rec.name}" (${getSkillEn(
+                                              rec.requiredSkill
+                                            )}, ${rec.cost}).\n\nCurrent details:\n${formatted.contentEn}`
+                                          );
+                                          setPropTags(
+                                            Array.from(
+                                              new Set([
+                                                rec.name,
+                                                `${rec.name} (${rec.cost})`,
+                                                'Mundane Item Crafting',
+                                                'Removal Proposal',
+                                                'Ambacht & Imbues',
+                                                ...linked.map((l) => l.material.name),
+                                              ])
+                                            ).join(', ')
+                                          );
+                                        }}
+                                        className="inline-flex items-center gap-1 rounded-sm border border-[#EBE6DF] bg-white px-2 py-1 text-[10px] font-medium text-[#6B6560] transition-colors hover:border-[#DC2626]/40 hover:text-[#DC2626]"
+                                        title="Propose deletion"
+                                      >
+                                        <Trash2 className="h-3 w-3" />
+                                        <span>Delete</span>
+                                      </button>
+                                    )}
+                                    {hasProposal && (
+                                      <button
+                                        type="button"
+                                        onClick={() => setSelectedRuleId(specificRule.id)}
+                                        className="inline-flex items-center gap-1 rounded-sm border border-[#D97706]/40 bg-[#D97706]/10 px-2 py-1 text-[10px] font-semibold text-[#B45309] hover:bg-[#D97706]/20"
+                                        title="Open proposal modal"
+                                      >
+                                        <Megaphone className="h-3 w-3" />
+                                        <span>Proposal</span>
+                                      </button>
+                                    )}
+                                  </div>
+                                </td>
+                              )}
+                            </tr>
+                          );
+                        })
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            );
+          })()}
         </div>
       )}
 
@@ -1949,24 +2991,6 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
               </table>
             </div>
           </div>
-
-          {/* Compact Effect Groups Reference */}
-          <div className="space-y-2">
-            <p className="font-mono text-[10px] font-semibold uppercase tracking-wider text-[#6B6560]">
-              Effect Groups Reference
-            </p>
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
-              {IMBUE_EFFECT_GROUPS.map((g) => (
-                <div
-                  key={g.group}
-                  className="rounded-sm border border-[#EBE6DF] bg-[#FAF9F7] px-3.5 py-2.5 text-xs"
-                >
-                  <p className="font-mono font-semibold text-[#1C1917]">{g.group}</p>
-                  <p className="mt-1 leading-relaxed text-[#444444]">{g.effects.join(', ')}</p>
-                </div>
-              ))}
-            </div>
-          </div>
         </div>
       )}
 
@@ -2102,12 +3126,98 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
             {/* Modal Body */}
             <div className="flex-1 space-y-5 overflow-y-auto px-6 py-5">
               <div className="space-y-1.5">
-                <p className="font-mono text-[10px] font-semibold uppercase tracking-wider text-[#6B6560]">
-                  Ruling Text (NL)
-                </p>
-                <p className="whitespace-pre-wrap text-sm leading-relaxed text-[#1C1917]">
-                  {selectedRule.contentNl}
-                </p>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="font-mono text-[10px] font-semibold uppercase tracking-wider text-[#6B6560]">
+                    Ruling Text (NL)
+                  </p>
+                  {selectedRule.status === 'Under Review' && selectedRuleDiff && (
+                    <div className="flex items-center gap-2.5">
+                      <div className="flex items-center gap-2 font-mono text-[11px] tabular-nums">
+                        <span className="font-semibold text-[#15803D]">
+                          +{selectedRuleDiff.nl.addedWords}
+                        </span>
+                        <span className="font-semibold text-[#B91C1C]">
+                          −{selectedRuleDiff.nl.removedWords}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setShowRuleDiff((prev) => !prev)}
+                        aria-pressed={showRuleDiff}
+                        className={`inline-flex items-center gap-1.5 rounded-sm border px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                          showRuleDiff
+                            ? 'border-[#800020] bg-[#800020] text-white hover:bg-[#650016]'
+                            : 'border-[#EBE6DF] bg-white text-[#444444] hover:border-[#800020] hover:text-[#800020]'
+                        }`}
+                      >
+                        <Columns2 className="h-3 w-3" />
+                        <span>{showRuleDiff ? 'Hide Diff' : 'Show Diff'}</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                {selectedRule.status === 'Under Review' &&
+                showRuleDiff &&
+                selectedRuleDiff ? (
+                  <div className="grid grid-cols-1 gap-3 text-sm md:grid-cols-2">
+                    <div className="rounded-sm border border-[#DC2626]/25 bg-[#DC2626]/[0.03] p-3.5">
+                      <p className="mb-2 font-mono text-[10px] font-semibold uppercase tracking-wider text-[#B91C1C]">
+                        Before
+                      </p>
+                      {selectedRuleDiff.beforeNl ? (
+                        <p className="whitespace-pre-wrap leading-relaxed text-[#444444]">
+                          {selectedRuleDiff.nl.tokens
+                            .filter((t) => t.type !== 'added')
+                            .map((t, idx) =>
+                              t.type === 'removed' ? (
+                                <mark
+                                  key={idx}
+                                  className="rounded-sm bg-[#DC2626]/15 px-0.5 text-[#991B1B] line-through decoration-[#DC2626]/60"
+                                >
+                                  {t.value}
+                                </mark>
+                              ) : (
+                                <React.Fragment key={idx}>{t.value}</React.Fragment>
+                              )
+                            )}
+                        </p>
+                      ) : (
+                        <p className="italic text-[#A8A29E]">No previous content (new entry)</p>
+                      )}
+                    </div>
+
+                    <div className="rounded-sm border border-[#16A34A]/25 bg-[#16A34A]/[0.03] p-3.5">
+                      <p className="mb-2 font-mono text-[10px] font-semibold uppercase tracking-wider text-[#15803D]">
+                        Proposed
+                      </p>
+                      {selectedRule.contentNl ? (
+                        <p className="whitespace-pre-wrap leading-relaxed text-[#444444]">
+                          {selectedRuleDiff.nl.tokens
+                            .filter((t) => t.type !== 'removed')
+                            .map((t, idx) =>
+                              t.type === 'added' ? (
+                                <mark
+                                  key={idx}
+                                  className="rounded-sm bg-[#16A34A]/15 px-0.5 text-[#14532D]"
+                                >
+                                  {t.value}
+                                </mark>
+                              ) : (
+                                <React.Fragment key={idx}>{t.value}</React.Fragment>
+                              )
+                            )}
+                        </p>
+                      ) : (
+                        <p className="italic text-[#A8A29E]">Removed content</p>
+                      )}
+                    </div>
+                  </div>
+                ) : (
+                  <p className="whitespace-pre-wrap text-sm leading-relaxed text-[#1C1917]">
+                    {selectedRule.contentNl}
+                  </p>
+                )}
               </div>
 
               {selectedRule.contentEn && (
@@ -2115,9 +3225,91 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
                   <p className="font-mono text-[10px] font-semibold uppercase tracking-wider text-[#6B6560]">
                     English Subtext
                   </p>
-                  <p className="whitespace-pre-wrap text-sm italic leading-relaxed text-[#444444]">
-                    {selectedRule.contentEn}
+                  {selectedRule.status === 'Under Review' &&
+                  showRuleDiff &&
+                  selectedRuleDiff?.en ? (
+                    <div className="grid grid-cols-1 gap-3 text-sm italic md:grid-cols-2">
+                      <div className="rounded-sm border border-[#DC2626]/25 bg-[#DC2626]/[0.03] p-3.5">
+                        <p className="mb-2 font-mono text-[10px] font-semibold not-italic uppercase tracking-wider text-[#B91C1C]">
+                          Before
+                        </p>
+                        {selectedRuleDiff.beforeEn ? (
+                          <p className="whitespace-pre-wrap leading-relaxed text-[#444444]">
+                            {selectedRuleDiff.en.tokens
+                              .filter((t) => t.type !== 'added')
+                              .map((t, idx) =>
+                                t.type === 'removed' ? (
+                                  <mark
+                                    key={idx}
+                                    className="rounded-sm bg-[#DC2626]/15 px-0.5 text-[#991B1B] line-through decoration-[#DC2626]/60"
+                                  >
+                                    {t.value}
+                                  </mark>
+                                ) : (
+                                  <React.Fragment key={idx}>{t.value}</React.Fragment>
+                                )
+                              )}
+                          </p>
+                        ) : (
+                          <p className="text-[#A8A29E]">No previous content (new entry)</p>
+                        )}
+                      </div>
+
+                      <div className="rounded-sm border border-[#16A34A]/25 bg-[#16A34A]/[0.03] p-3.5">
+                        <p className="mb-2 font-mono text-[10px] font-semibold not-italic uppercase tracking-wider text-[#15803D]">
+                          Proposed
+                        </p>
+                        {selectedRule.contentEn ? (
+                          <p className="whitespace-pre-wrap leading-relaxed text-[#444444]">
+                            {selectedRuleDiff.en.tokens
+                              .filter((t) => t.type !== 'removed')
+                              .map((t, idx) =>
+                                t.type === 'added' ? (
+                                  <mark
+                                    key={idx}
+                                    className="rounded-sm bg-[#16A34A]/15 px-0.5 text-[#14532D]"
+                                  >
+                                    {t.value}
+                                  </mark>
+                                ) : (
+                                  <React.Fragment key={idx}>{t.value}</React.Fragment>
+                                )
+                              )}
+                          </p>
+                        ) : (
+                          <p className="text-[#A8A29E]">Removed content</p>
+                        )}
+                      </div>
+                    </div>
+                  ) : (
+                    <p className="whitespace-pre-wrap text-sm italic leading-relaxed text-[#444444]">
+                      {selectedRule.contentEn}
+                    </p>
+                  )}
+                </div>
+              )}
+
+              {selectedRuleLinkedMaterials.length > 0 && (
+                <div className="space-y-2 rounded-sm border border-[#EBE6DF] bg-[#FAF9F7] p-3.5">
+                  <p className="font-mono text-[10px] font-semibold uppercase tracking-wider text-[#6B6560]">
+                    Linked Crafting Materials ({selectedRuleLinkedMaterials.length})
                   </p>
+                  <div className="flex flex-wrap gap-2">
+                    {selectedRuleLinkedMaterials.map((mat) => (
+                      <div
+                        key={mat.name}
+                        className="rounded-sm border border-[#EBE6DF] bg-white px-2.5 py-1.5 text-xs"
+                      >
+                        <span className="font-semibold text-[#1C1917]">{mat.name}</span>
+                        <span className="mx-1.5 text-[#EBE6DF]">·</span>
+                        <span className="text-[#6B6560]">{mat.requiredSkill}</span>
+                        <span className="mx-1.5 text-[#EBE6DF]">·</span>
+                        <span className="font-mono text-[11px] text-[#800020] tabular-nums">
+                          {mat.inspirationCost} Insp, +{mat.imbueCap} Cap
+                        </span>
+                      </div>
+                    ))}
+                  </div>
                 </div>
               )}
 
@@ -2180,39 +3372,42 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
                   </button>
                 )}
 
-                {canDelete &&
-                  (confirmDeleteId === selectedRule.id ? (
-                    <div className="flex items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          onDeleteItem(selectedRule.id);
-                          setConfirmDeleteId(null);
-                          setSelectedRuleId(null);
-                        }}
-                        className="inline-flex items-center gap-1 rounded-sm bg-[#DC2626] px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-[#B91C1C]"
-                      >
-                        <Check className="h-3.5 w-3.5" />
-                        <span>Confirm delete</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setConfirmDeleteId(null)}
-                        className="rounded-sm border border-[#EBE6DF] bg-white px-2.5 py-1.5 text-xs text-[#444444] hover:text-[#1C1917]"
-                      >
-                        Cancel
-                      </button>
-                    </div>
-                  ) : (
+                {canPropose &&
+                  (selectedRule.status === 'Published' || selectedRule.status === 'Approved') && (
                     <button
                       type="button"
-                      onClick={() => setConfirmDeleteId(selectedRule.id)}
+                      onClick={() => {
+                        const ruleToProposeDelete = selectedRule;
+                        setSelectedRuleId(null);
+                        setProposingTarget({
+                          name: `${ruleToProposeDelete.code} Removal`,
+                          descriptionNl: ruleToProposeDelete.contentNl,
+                          descriptionEn: ruleToProposeDelete.contentEn,
+                          sourceType: 'RuleDeletion',
+                          category: ruleToProposeDelete.category,
+                          sourceBook: ruleToProposeDelete.sourceBook,
+                        });
+                        setPropCode(`${ruleToProposeDelete.code}-DEL`);
+                        setPropTitleNl(`Verwijderingsvoorstel: ${ruleToProposeDelete.titleNl}`);
+                        setPropTitleEn(
+                          `Removal proposal: ${ruleToProposeDelete.titleEn || ruleToProposeDelete.titleNl}`
+                        );
+                        setPropContentNl(
+                          `Voorstel om regel ${ruleToProposeDelete.code} (${ruleToProposeDelete.titleNl}) te verwijderen of archiveren.\n\nHuidige tekst:\n${ruleToProposeDelete.contentNl}`
+                        );
+                        setPropContentEn(
+                          `Proposal to remove or archive rule ${ruleToProposeDelete.code} (${ruleToProposeDelete.titleEn || ruleToProposeDelete.titleNl}).\n\nCurrent text:\n${ruleToProposeDelete.contentEn}`
+                        );
+                        setPropTags(
+                          [...ruleToProposeDelete.tags, 'Removal Proposal'].join(', ')
+                        );
+                      }}
                       className="inline-flex items-center gap-1.5 rounded-sm border border-[#EBE6DF] bg-white px-3 py-1.5 text-xs font-medium text-[#6B6560] transition-colors hover:border-[#DC2626]/40 hover:text-[#DC2626]"
                     >
-                      <Trash2 className="h-3.5 w-3.5" />
-                      <span>Delete Rule</span>
+                      <Megaphone className="h-3.5 w-3.5" />
+                      <span>Propose Deletion</span>
                     </button>
-                  ))}
+                  )}
               </div>
 
               <button
@@ -2534,6 +3729,47 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
                   </div>
                 )}
               </div>
+
+              {selectedMaterialProposedRecipes.length > 0 && (
+                <div className="space-y-2 border-t border-[#EBE6DF] pt-4">
+                  <p className="font-mono text-[10px] font-semibold uppercase tracking-wider text-[#800020]">
+                    Proposed Mundane Recipes Linking {selectedMaterial.name} (
+                    {selectedMaterialProposedRecipes.length})
+                  </p>
+                  <div className="divide-y divide-[#EBE6DF] rounded-sm border border-[#EBE6DF] bg-[#FAF9F7]">
+                    {selectedMaterialProposedRecipes.map((prop) => (
+                      <div
+                        key={prop.id}
+                        className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 text-xs"
+                      >
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-mono font-semibold text-[#800020]">
+                              {prop.code}
+                            </span>
+                            <span className="font-medium text-[#1C1917]">{prop.titleNl}</span>
+                            <span className="rounded-sm border border-[#EBE6DF] bg-white px-1.5 py-0.5 text-[10px] font-medium text-[#6B6560]">
+                              {prop.status}
+                            </span>
+                          </div>
+                          <p className="mt-0.5 truncate text-[#6B6560]">{prop.sourceBook}</p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectedMaterialName(null);
+                            setSelectedRuleId(prop.id);
+                          }}
+                          className="inline-flex items-center gap-1 rounded-sm border border-[#D97706]/40 bg-[#D97706]/10 px-2.5 py-1 text-[10px] font-semibold text-[#B45309] hover:bg-[#D97706]/20"
+                        >
+                          <Megaphone className="h-3 w-3" />
+                          <span>Proposal</span>
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
 
             {/* Modal Footer */}
@@ -2656,6 +3892,547 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
               </button>
             </div>
           </div>
+        </div>
+      )}
+
+      {/* Propose Rule Change Pre-filled Modal */}
+      {proposingTarget && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#1C1917]/50 p-4 backdrop-blur-[1px]"
+          onClick={() => setProposingTarget(null)}
+        >
+          <form
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="propose-target-modal-title"
+            onSubmit={handleQuickProposalSubmit}
+            onClick={(e) => e.stopPropagation()}
+            className="flex max-h-[88vh] w-full max-w-2xl flex-col overflow-hidden rounded-sm border border-[#EBE6DF] bg-white shadow-xl"
+          >
+            <div className="flex items-start justify-between gap-4 border-b border-[#EBE6DF] bg-[#FAF9F7] px-6 py-4">
+              <div className="space-y-0.5">
+                <p className="font-mono text-[10px] font-semibold uppercase tracking-[0.16em] text-[#800020]">
+                  {proposingTarget.sourceType === 'RuleDeletion'
+                    ? 'New Draft Deletion Proposal'
+                    : 'New Draft Proposal'}
+                </p>
+                <h2
+                  id="propose-target-modal-title"
+                  className="font-serif text-2xl font-bold text-[#1C1917]"
+                >
+                  {proposingTarget.sourceType === 'RuleDeletion'
+                    ? `Propose Deletion: ${proposingTarget.name.replace(/ Removal$/, '')}`
+                    : `Propose Rule Change: ${proposingTarget.name}`}
+                </h2>
+                <p className="text-xs text-[#6B6560]">
+                  Submitted as <span className="font-mono">Draft</span> proposal. Once submitted, the Proposal button will appear.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setProposingTarget(null)}
+                aria-label="Close modal"
+                className="rounded-sm border border-transparent p-1.5 text-[#6B6560] transition-colors hover:border-[#EBE6DF] hover:bg-white hover:text-[#1C1917]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="flex-1 space-y-4 overflow-y-auto px-6 py-5">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-[#444444]">Rule Code</label>
+                  <input
+                    type="text"
+                    value={propCode}
+                    onChange={(e) => setPropCode(e.target.value)}
+                    className="w-full rounded-sm border border-[#EBE6DF] px-3 py-1.5 font-mono text-sm focus:border-[#800020] focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-[#444444]">Tags (comma separated)</label>
+                  <input
+                    type="text"
+                    value={propTags}
+                    onChange={(e) => setPropTags(e.target.value)}
+                    className="w-full rounded-sm border border-[#EBE6DF] px-3 py-1.5 text-sm focus:border-[#800020] focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-[#444444]">Dutch Title</label>
+                  <input
+                    type="text"
+                    required
+                    value={propTitleNl}
+                    onChange={(e) => setPropTitleNl(e.target.value)}
+                    className="w-full rounded-sm border border-[#EBE6DF] px-3 py-1.5 text-sm focus:border-[#800020] focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-[#444444]">English Title</label>
+                  <input
+                    type="text"
+                    value={propTitleEn}
+                    onChange={(e) => setPropTitleEn(e.target.value)}
+                    className="w-full rounded-sm border border-[#EBE6DF] px-3 py-1.5 text-sm focus:border-[#800020] focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-medium text-[#444444]">Dutch Rule Text</label>
+                <textarea
+                  required
+                  rows={4}
+                  value={propContentNl}
+                  onChange={(e) => setPropContentNl(e.target.value)}
+                  className="w-full rounded-sm border border-[#EBE6DF] px-3 py-2 text-sm leading-relaxed focus:border-[#800020] focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-medium text-[#444444]">English Rule Text</label>
+                <textarea
+                  rows={3}
+                  value={propContentEn}
+                  onChange={(e) => setPropContentEn(e.target.value)}
+                  className="w-full rounded-sm border border-[#EBE6DF] px-3 py-2 text-sm leading-relaxed focus:border-[#800020] focus:outline-none"
+                />
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2 border-t border-[#EBE6DF] bg-[#FAF9F7] px-6 py-3.5">
+              <button
+                type="button"
+                onClick={() => setProposingTarget(null)}
+                className="rounded-sm border border-[#EBE6DF] bg-white px-4 py-1.5 text-xs font-medium text-[#444444]"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="rounded-sm bg-[#800020] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#650016]"
+              >
+                Submit as Draft Proposal
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Structured Crafting Material & Mundane Item Proposal Modal */}
+      {craftingModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#1C1917]/50 p-4 backdrop-blur-[1px]"
+          onClick={() => setCraftingModal(null)}
+        >
+          <form
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="crafting-proposal-modal-title"
+            onSubmit={handleCraftingProposalSubmit}
+            onClick={(e) => e.stopPropagation()}
+            className="flex max-h-[88vh] w-full max-w-2xl flex-col overflow-hidden rounded-sm border border-[#EBE6DF] bg-white shadow-xl"
+          >
+            <div className="flex items-start justify-between gap-4 border-b border-[#EBE6DF] bg-[#FAF9F7] px-6 py-4">
+              <div className="space-y-0.5">
+                <p className="font-mono text-[10px] font-semibold uppercase tracking-[0.16em] text-[#800020]">
+                  {craftingModal.isNew
+                    ? 'New Draft Proposal'
+                    : 'Propose Change (Draft)'}
+                </p>
+                <h2
+                  id="crafting-proposal-modal-title"
+                  className="font-serif text-2xl font-bold text-[#1C1917]"
+                >
+                  {craftingModal.mode === 'material'
+                    ? craftingModal.isNew
+                      ? 'Propose New Crafting Material'
+                      : `Edit Crafting Material: ${craftingModal.targetName}`
+                    : craftingModal.isNew
+                    ? 'Propose New Mundane Item'
+                    : `Edit Mundane Item: ${craftingModal.targetName}`}
+                </h2>
+                <p className="text-xs text-[#6B6560]">
+                  Submitted as a <span className="font-mono">Draft</span> proposal in{' '}
+                  <span className="font-medium text-[#1C1917]">Ambacht &amp; Imbues</span>.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCraftingModal(null)}
+                aria-label="Close modal"
+                className="rounded-sm border border-transparent p-1.5 text-[#6B6560] transition-colors hover:border-[#EBE6DF] hover:bg-white hover:text-[#1C1917]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            {craftingModal.mode === 'material' ? (
+              <div className="flex-1 space-y-4 overflow-y-auto px-6 py-5">
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div>
+                    <label className="mb-1 block text-xs font-medium text-[#444444]">
+                      Material Name *
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={craftMatName}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setCraftMatName(val);
+                        if (!craftMatCodeTouched) {
+                          setCraftMatCode(buildMaterialCode(val, craftingModal.isNew));
+                        }
+                      }}
+                      placeholder="e.g. Adamantite"
+                      className="w-full rounded-sm border border-[#EBE6DF] px-3 py-1.5 text-sm focus:border-[#800020] focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-medium text-[#444444]">
+                      English Name (optional)
+                    </label>
+                    <input
+                      type="text"
+                      value={craftMatNameEn}
+                      onChange={(e) => setCraftMatNameEn(e.target.value)}
+                      placeholder="If different from NL name"
+                      className="w-full rounded-sm border border-[#EBE6DF] px-3 py-1.5 text-sm focus:border-[#800020] focus:outline-none"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                  <div className="sm:col-span-2">
+                    <label className="mb-1 block text-xs font-medium text-[#444444]">
+                      Required Crafting Skill *
+                    </label>
+                    <select
+                      value={craftMatSkill}
+                      onChange={(e) => setCraftMatSkill(e.target.value)}
+                      className="w-full rounded-sm border border-[#EBE6DF] bg-white px-3 py-1.5 text-sm focus:border-[#800020] focus:outline-none"
+                    >
+                      {CRAFT_SKILL_OPTIONS.map((skill) => (
+                        <option key={skill} value={skill}>
+                          {skill} ({getBookEn(skill)})
+                        </option>
+                      ))}
+                      <option value={UNIVERSAL_CRAFT_SKILL}>
+                        {UNIVERSAL_CRAFT_SKILL} (Any crafting skill)
+                      </option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-medium text-[#444444]">
+                      Tier *
+                    </label>
+                    <select
+                      value={craftMatSkill === UNIVERSAL_CRAFT_SKILL ? '—' : craftMatTier}
+                      disabled={craftMatSkill === UNIVERSAL_CRAFT_SKILL}
+                      onChange={(e) =>
+                        setCraftMatTier(e.target.value as 'A' | 'B' | 'C')
+                      }
+                      className="w-full rounded-sm border border-[#EBE6DF] bg-white px-3 py-1.5 text-sm disabled:bg-[#FAF9F7] disabled:text-[#A8A29E] focus:border-[#800020] focus:outline-none"
+                    >
+                      {craftMatSkill === UNIVERSAL_CRAFT_SKILL ? (
+                        <option value="—">Any / Universal</option>
+                      ) : (
+                        <>
+                          <option value="A">Tier A</option>
+                          <option value="B">Tier B</option>
+                          <option value="C">Tier C</option>
+                        </>
+                      )}
+                    </select>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                  <div>
+                    <label className="mb-1 block text-xs font-medium text-[#444444]">
+                      Inspiration / Unit *
+                    </label>
+                    <input
+                      type="number"
+                      required
+                      min={0}
+                      step="0.5"
+                      value={craftMatInsp}
+                      onChange={(e) => setCraftMatInsp(e.target.value)}
+                      className="w-full rounded-sm border border-[#EBE6DF] px-3 py-1.5 font-mono text-sm tabular-nums focus:border-[#800020] focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-medium text-[#444444]">
+                      Imbue Cap / Unit *
+                    </label>
+                    <input
+                      type="number"
+                      required
+                      min={0}
+                      step="1"
+                      value={craftMatCap}
+                      onChange={(e) => setCraftMatCap(e.target.value)}
+                      className="w-full rounded-sm border border-[#EBE6DF] px-3 py-1.5 font-mono text-sm tabular-nums focus:border-[#800020] focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-medium text-[#444444]">
+                      Rule Code
+                    </label>
+                    <input
+                      type="text"
+                      value={craftMatCode}
+                      onChange={(e) => {
+                        setCraftMatCodeTouched(true);
+                        setCraftMatCode(e.target.value);
+                      }}
+                      className="w-full rounded-sm border border-[#EBE6DF] px-3 py-1.5 font-mono text-sm focus:border-[#800020] focus:outline-none"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-[#444444]">
+                    Rationale / Notes NL (optional)
+                  </label>
+                  <textarea
+                    rows={2}
+                    value={craftMatNotesNl}
+                    onChange={(e) => setCraftMatNotesNl(e.target.value)}
+                    placeholder="Optional lore, balance motivation, or edge cases..."
+                    className="w-full rounded-sm border border-[#EBE6DF] px-3 py-2 text-sm focus:border-[#800020] focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-[#444444]">
+                    Rationale / Notes EN (optional)
+                  </label>
+                  <textarea
+                    rows={2}
+                    value={craftMatNotesEn}
+                    onChange={(e) => setCraftMatNotesEn(e.target.value)}
+                    placeholder="Optional English summary..."
+                    className="w-full rounded-sm border border-[#EBE6DF] px-3 py-2 text-sm focus:border-[#800020] focus:outline-none"
+                  />
+                </div>
+              </div>
+            ) : (
+              <div className="flex-1 space-y-4 overflow-y-auto px-6 py-5">
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div>
+                    <label className="mb-1 block text-xs font-medium text-[#444444]">
+                      Mundane Item Name *
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={craftItemName}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setCraftItemName(val);
+                        if (!craftItemCodeTouched) {
+                          setCraftItemCode(
+                            buildMundaneCode(val, craftItemCost, craftingModal.isNew)
+                          );
+                        }
+                      }}
+                      placeholder="e.g. Lvl 1 Wetsteen"
+                      className="w-full rounded-sm border border-[#EBE6DF] px-3 py-1.5 text-sm focus:border-[#800020] focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-medium text-[#444444]">
+                      Rule Code
+                    </label>
+                    <input
+                      type="text"
+                      value={craftItemCode}
+                      onChange={(e) => {
+                        setCraftItemCodeTouched(true);
+                        setCraftItemCode(e.target.value);
+                      }}
+                      className="w-full rounded-sm border border-[#EBE6DF] px-3 py-1.5 font-mono text-sm focus:border-[#800020] focus:outline-none"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                  <div className="sm:col-span-2">
+                    <label className="mb-1 block text-xs font-medium text-[#444444]">
+                      Required Crafting Skill *
+                    </label>
+                    <select
+                      value={craftItemSkill}
+                      onChange={(e) => setCraftItemSkill(e.target.value)}
+                      className="w-full rounded-sm border border-[#EBE6DF] bg-white px-3 py-1.5 text-sm focus:border-[#800020] focus:outline-none"
+                    >
+                      {CRAFT_SKILL_OPTIONS.map((skill) => (
+                        <option key={skill} value={skill}>
+                          {skill} ({getBookEn(skill)})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-medium text-[#444444]">
+                      Tier *
+                    </label>
+                    <select
+                      value={craftItemTier}
+                      onChange={(e) =>
+                        setCraftItemTier(e.target.value as 'A' | 'B' | 'C')
+                      }
+                      className="w-full rounded-sm border border-[#EBE6DF] bg-white px-3 py-1.5 text-sm focus:border-[#800020] focus:outline-none"
+                    >
+                      <option value="A">Tier A</option>
+                      <option value="B">Tier B</option>
+                      <option value="C">Tier C</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div className="space-y-2">
+                  <div>
+                    <label className="mb-1 block text-xs font-medium text-[#444444]">
+                      Recipe Cost (Materials &amp;/or Inspiration) *
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={craftItemCost}
+                      onChange={(e) => setCraftItemCost(e.target.value)}
+                      placeholder="e.g. 1 Metal + 5 koper or 2 insp"
+                      className="w-full rounded-sm border border-[#EBE6DF] px-3 py-1.5 text-sm focus:border-[#800020] focus:outline-none"
+                    />
+                  </div>
+
+                  {/* Quick Existing Material Linker */}
+                  <div className="flex flex-wrap items-end gap-2 rounded-sm border border-[#EBE6DF] bg-[#FAF9F7] p-2.5 text-xs">
+                    <div className="min-w-[180px] flex-1">
+                      <label className="mb-1 block font-mono text-[10px] uppercase text-[#6B6560]">
+                        Insert Existing Material into Cost
+                      </label>
+                      <select
+                        value={craftInsertMatName}
+                        onChange={(e) => setCraftInsertMatName(e.target.value)}
+                        className="w-full rounded-sm border border-[#EBE6DF] bg-white px-2.5 py-1 text-xs text-[#1C1917] focus:border-[#800020] focus:outline-none"
+                      >
+                        {sortedInsertMaterials.map((mat) => (
+                          <option key={mat.name} value={mat.name}>
+                            {mat.name} ({mat.requiredSkill})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div className="w-16">
+                      <label className="mb-1 block font-mono text-[10px] uppercase text-[#6B6560]">
+                        Qty
+                      </label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={99}
+                        value={craftInsertMatQty}
+                        onChange={(e) =>
+                          setCraftInsertMatQty(
+                            Math.max(1, Math.floor(Number(e.target.value) || 1))
+                          )
+                        }
+                        className="w-full rounded-sm border border-[#EBE6DF] bg-white px-2 py-1 font-mono text-xs tabular-nums focus:border-[#800020] focus:outline-none"
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        insertMaterialIntoCost(craftInsertMatName, craftInsertMatQty)
+                      }
+                      className="inline-flex items-center gap-1 rounded-sm border border-[#800020] bg-white px-2.5 py-1 text-xs font-medium text-[#800020] hover:bg-[#800020]/5"
+                    >
+                      <Plus className="h-3 w-3" />
+                      <span>Add Material</span>
+                    </button>
+                  </div>
+
+                  {/* Automatically Linked Existing Materials Preview */}
+                  <div className="rounded-sm border border-[#EBE6DF] bg-[#FAF9F7] p-3">
+                    <p className="mb-1.5 font-mono text-[10px] font-semibold uppercase tracking-wider text-[#6B6560]">
+                      Automatically Linked Existing Materials ({craftModalLinkedMaterials.length})
+                    </p>
+                    {craftModalLinkedMaterials.length === 0 ? (
+                      <p className="text-xs italic text-[#6B6560]">
+                        No matching materials detected yet — mention a material name in Cost or pick a matching Skill &amp; Tier.
+                      </p>
+                    ) : (
+                      <div className="flex flex-wrap gap-1.5">
+                        {craftModalLinkedMaterials.map(({ material, matchType }) => (
+                          <span
+                            key={material.name}
+                            className="inline-flex items-center gap-1.5 rounded-sm border border-[#EBE6DF] bg-white px-2 py-1 text-xs"
+                          >
+                            <span className="font-semibold text-[#1C1917]">{material.name}</span>
+                            <span className="text-[#6B6560]">{material.requiredSkill}</span>
+                            <span className="rounded-sm border border-[#16A34A]/30 bg-[#16A34A]/5 px-1.5 py-0.5 font-mono text-[10px] text-[#15803D]">
+                              {matchType === 'cost' ? 'In cost' : 'Skill & Tier'}
+                            </span>
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-[#444444]">
+                    Effect (NL) *
+                  </label>
+                  <textarea
+                    required
+                    rows={3}
+                    value={craftItemEffectNl}
+                    onChange={(e) => setCraftItemEffectNl(e.target.value)}
+                    placeholder="Dutch mechanical effect & usage notes..."
+                    className="w-full rounded-sm border border-[#EBE6DF] px-3 py-2 text-sm leading-relaxed focus:border-[#800020] focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-[#444444]">
+                    Effect (EN)
+                  </label>
+                  <textarea
+                    rows={2}
+                    value={craftItemEffectEn}
+                    onChange={(e) => setCraftItemEffectEn(e.target.value)}
+                    placeholder="English translation (defaults to NL if omitted)..."
+                    className="w-full rounded-sm border border-[#EBE6DF] px-3 py-2 text-sm leading-relaxed focus:border-[#800020] focus:outline-none"
+                  />
+                </div>
+              </div>
+            )}
+
+            <div className="flex justify-end gap-2 border-t border-[#EBE6DF] bg-[#FAF9F7] px-6 py-3.5">
+              <button
+                type="button"
+                onClick={() => setCraftingModal(null)}
+                className="rounded-sm border border-[#EBE6DF] bg-white px-4 py-1.5 text-xs font-medium text-[#444444]"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="rounded-sm bg-[#800020] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#650016]"
+              >
+                Submit as Draft Proposal
+              </button>
+            </div>
+          </form>
         </div>
       )}
     </div>

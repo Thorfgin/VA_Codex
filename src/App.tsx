@@ -10,7 +10,13 @@ import {
   RuleStatus,
   RulesetItem,
   User,
+  canAccessCommitteePage,
+  canAccessHistoryPage,
+  canInspectItem,
+  canRevertRevision,
   hasPermission,
+  hasRole,
+  isItemOwner,
 } from './types';
 import {
   INITIAL_COMMENTS,
@@ -39,6 +45,7 @@ interface PersistedState {
   comments: CommitteeComment[];
   revisions: ItemRevision[];
   roleDefinitions: RoleDefinition[];
+  pdfAdminMigrated?: boolean;
 }
 
 function nowStamp(): string {
@@ -52,6 +59,23 @@ function loadState(): PersistedState {
     const raw = window.localStorage.getItem(STORAGE_KEY);
     if (!raw) throw new Error('empty');
     const parsed = JSON.parse(raw) as Partial<PersistedState>;
+    const rawRoles =
+      Array.isArray(parsed.roleDefinitions) && parsed.roleDefinitions.length > 0
+        ? parsed.roleDefinitions
+        : DEFAULT_ROLE_DEFINITIONS;
+    const roleDefinitions = parsed.pdfAdminMigrated
+      ? rawRoles
+      : rawRoles.map((roleDef) => {
+          if (roleDef.name === 'Admin') return roleDef;
+          const nextPerms = roleDef.permissions.filter((p) => p !== 'export_pdf');
+          const nextDesc =
+            roleDef.name === 'Player' &&
+            roleDef.description ===
+              'Standard member access to published rules, calculators, comments, and PDF export.'
+              ? 'Standard member access to published rules, calculators, and comments.'
+              : roleDef.description;
+          return { ...roleDef, permissions: nextPerms, description: nextDesc };
+        });
     return {
       users: Array.isArray(parsed.users) && parsed.users.length > 0 ? parsed.users : INITIAL_USERS,
       currentUserId:
@@ -59,10 +83,8 @@ function loadState(): PersistedState {
       items: Array.isArray(parsed.items) && parsed.items.length > 0 ? parsed.items : INITIAL_RULES_ITEMS,
       comments: Array.isArray(parsed.comments) ? parsed.comments : INITIAL_COMMENTS,
       revisions: Array.isArray(parsed.revisions) ? parsed.revisions : INITIAL_ITEM_REVISIONS,
-      roleDefinitions:
-        Array.isArray(parsed.roleDefinitions) && parsed.roleDefinitions.length > 0
-          ? parsed.roleDefinitions
-          : DEFAULT_ROLE_DEFINITIONS,
+      roleDefinitions,
+      pdfAdminMigrated: true,
     };
   } catch {
     return {
@@ -72,6 +94,7 @@ function loadState(): PersistedState {
       comments: INITIAL_COMMENTS,
       revisions: INITIAL_ITEM_REVISIONS,
       roleDefinitions: DEFAULT_ROLE_DEFINITIONS,
+      pdfAdminMigrated: true,
     };
   }
 }
@@ -105,16 +128,34 @@ export default function App() {
   const currentUser =
     state.users.find((u) => u.id === state.currentUserId && u.status === 'Active') ?? null;
 
-  // Redirect off Admin tab if switched persona lacks manage_users
+  // Redirect off restricted tabs if switched persona lacks access
   useEffect(() => {
+    if (!currentUser) return;
     if (
       activeTab === 'admin' &&
-      currentUser &&
       !hasPermission(currentUser, 'manage_users', state.roleDefinitions)
+    ) {
+      setActiveTab('dashboard');
+    } else if (
+      activeTab === 'committee' &&
+      !canAccessCommitteePage(currentUser, state.roleDefinitions)
+    ) {
+      setActiveTab('dashboard');
+    } else if (
+      activeTab === 'history' &&
+      !canAccessHistoryPage(currentUser, state.roleDefinitions)
     ) {
       setActiveTab('dashboard');
     }
   }, [activeTab, currentUser, state.roleDefinitions]);
+
+  // Clear one-shot Committee modal triggers when leaving the Committee tab
+  useEffect(() => {
+    if (activeTab !== 'committee') {
+      setFocusedItemId(null);
+      setOpenCreateSignal(0);
+    }
+  }, [activeTab]);
 
   const nextRevNumber = (itemId: string): number => {
     const existing = state.revisions.filter((r) => r.itemId === itemId);
@@ -126,6 +167,7 @@ export default function App() {
   const handleSignIn = (user: User) => {
     setState((prev) => ({ ...prev, currentUserId: user.id }));
     setIsAuthOpen(false);
+    setIsPdfOpen(false);
     notify(`Signed in as ${user.name}.`);
   };
 
@@ -156,6 +198,7 @@ export default function App() {
 
   const handleSignOut = () => {
     setState((prev) => ({ ...prev, currentUserId: null }));
+    setIsPdfOpen(false);
     setActiveTab('dashboard');
   };
 
@@ -317,6 +360,7 @@ export default function App() {
       tags: draft.tags,
       updatedAt: stamp,
       updatedBy: currentUser.name,
+      createdById: currentUser.id,
       votesFor: 0,
       votesAgainst: 0,
       votesAbstain: 0,
@@ -351,9 +395,17 @@ export default function App() {
     updates: Partial<RulesetItem>,
     changeSummary: string
   ) => {
-    if (!currentUser || !hasPermission(currentUser, 'edit_rules', state.roleDefinitions)) return;
+    if (!currentUser) return;
     const target = state.items.find((i) => i.id === itemId);
-    if (!target) return;
+    if (!target || target.status !== 'Draft') return;
+    const isOwner = isItemOwner(target, currentUser, state.revisions);
+    if (!hasPermission(currentUser, 'edit_rules', state.roleDefinitions) && !isOwner) return;
+
+    const hadVotes =
+      target.votesFor > 0 ||
+      target.votesAgainst > 0 ||
+      target.votesAbstain > 0 ||
+      Object.keys(target.votedBy ?? {}).length > 0;
 
     const rev: ItemRevision = {
       id: `rev-${Date.now()}`,
@@ -363,7 +415,7 @@ export default function App() {
       rulesetVersion: target.version,
       revisionNumber: nextRevNumber(target.id),
       changeType: 'Content Edit',
-      summary: changeSummary,
+      summary: hadVotes ? `${changeSummary} (Vote tally reset)` : changeSummary,
       beforeValue: target.contentNl,
       afterValue: updates.contentNl ?? target.contentNl,
       previousSnapshot: {
@@ -372,6 +424,14 @@ export default function App() {
         contentNl: target.contentNl,
         contentEn: target.contentEn,
         tags: target.tags,
+        ...(hadVotes
+          ? {
+              votesFor: target.votesFor,
+              votesAgainst: target.votesAgainst,
+              votesAbstain: target.votesAbstain,
+              votedBy: target.votedBy,
+            }
+          : {}),
       },
       authorId: currentUser.id,
       authorName: currentUser.name,
@@ -384,12 +444,25 @@ export default function App() {
       ...prev,
       items: prev.items.map((item) =>
         item.id === itemId
-          ? { ...item, ...updates, updatedAt: stamp, updatedBy: currentUser.name }
+          ? {
+              ...item,
+              ...updates,
+              votesFor: 0,
+              votesAgainst: 0,
+              votesAbstain: 0,
+              votedBy: {},
+              updatedAt: stamp,
+              updatedBy: currentUser.name,
+            }
           : item
       ),
       revisions: [rev, ...prev.revisions],
     }));
-    notify(`Saved revision for ${target.code}.`);
+    notify(
+      hadVotes
+        ? `Saved revision for ${target.code} and reset vote tally.`
+        : `Saved revision for ${target.code}.`
+    );
   };
 
   const handleChangeStatus = (itemId: string, newStatus: RuleStatus) => {
@@ -400,14 +473,22 @@ export default function App() {
     ) {
       return;
     }
+    const target = state.items.find((i) => i.id === itemId);
+    if (!target || target.status === newStatus) return;
+
+    const canRefereeTransitionDraftReview =
+      currentUser.roles.includes('Referee') &&
+      isItemOwner(target, currentUser, state.revisions) &&
+      (target.status === 'Draft' || target.status === 'Under Review') &&
+      (newStatus === 'Draft' || newStatus === 'Under Review');
+
     if (
+      !canRefereeTransitionDraftReview &&
       !hasPermission(currentUser, 'approve_rules', state.roleDefinitions) &&
       !hasPermission(currentUser, 'publish_ruleset', state.roleDefinitions)
     ) {
       return;
     }
-    const target = state.items.find((i) => i.id === itemId);
-    if (!target || target.status === newStatus) return;
 
     const changeType =
       newStatus === 'Approved'
@@ -452,7 +533,7 @@ export default function App() {
     setState((prev) => ({
       ...prev,
       items: prev.items.map((item) => {
-        if (item.id !== itemId) return item;
+        if (item.id !== itemId || item.status !== 'Under Review') return item;
         const votedBy = { ...(item.votedBy ?? {}) };
         const previous = votedBy[currentUser.id];
         let votesFor = item.votesFor;
@@ -477,9 +558,30 @@ export default function App() {
   };
 
   const handleDeleteItem = (itemId: string) => {
-    if (!currentUser || !hasPermission(currentUser, 'delete_items', state.roleDefinitions)) return;
+    if (!currentUser) return;
     const target = state.items.find((i) => i.id === itemId);
     if (!target) return;
+
+    const isModOrAdmin =
+      hasPermission(currentUser, 'delete_items', state.roleDefinitions) ||
+      currentUser.roles.includes('Moderator') ||
+      currentUser.roles.includes('Admin');
+    const createdRev = state.revisions.find(
+      (r) => r.itemId === target.id && r.changeType === 'Created'
+    );
+    const isCreator =
+      target.createdById === currentUser.id ||
+      createdRev?.authorId === currentUser.id ||
+      (!target.createdById && !createdRev && target.updatedBy === currentUser.name);
+
+    const canDeleteProposal =
+      (isModOrAdmin &&
+        (target.status === 'Draft' ||
+          target.status === 'Under Review' ||
+          target.status === 'Archived')) ||
+      (isCreator && target.status === 'Draft');
+
+    if (!canDeleteProposal) return;
 
     const rev: ItemRevision = {
       id: `rev-${Date.now()}`,
@@ -508,6 +610,15 @@ export default function App() {
   // Comments & Moderation
   const handleAddComment = (itemId: string, content: string) => {
     if (!currentUser || !hasPermission(currentUser, 'comment_review', state.roleDefinitions)) return;
+    const target = state.items.find((i) => i.id === itemId);
+    if (
+      !target ||
+      target.status === 'Published' ||
+      target.status === 'Archived' ||
+      !canInspectItem(target, currentUser, state.roleDefinitions, state.revisions)
+    ) {
+      return;
+    }
     const cmt: CommitteeComment = {
       id: `cmt-${Date.now()}`,
       itemId,
@@ -520,7 +631,11 @@ export default function App() {
     setState((prev) => ({ ...prev, comments: [...prev.comments, cmt] }));
   };
 
-  const handleRedactComment = (commentId: string, reason: string) => {
+  const handleRedactComment = (
+    commentId: string,
+    updatedContent: string,
+    reason: string
+  ) => {
     if (!currentUser || !hasPermission(currentUser, 'moderate_comments', state.roleDefinitions)) return;
     setState((prev) => ({
       ...prev,
@@ -528,15 +643,17 @@ export default function App() {
         c.id === commentId
           ? {
               ...c,
-              content: '[Comment redacted by Moderator]',
+              originalContent: c.originalContent ?? c.content,
+              content: updatedContent.trim() || '[Comment redacted by Moderator]',
               moderated: true,
               moderatedBy: currentUser.name,
               moderatedReason: reason,
+              moderatedAt: nowStamp(),
             }
           : c
       ),
     }));
-    notify('Comment redacted.');
+    notify('Comment moderated.');
   };
 
   const handleDeleteComment = (commentId: string) => {
@@ -549,10 +666,17 @@ export default function App() {
   };
 
   // History Revert & Delete
-  const handleRevertRevision = (revisionId: string) => {
+  const handleRevertRevision = (revisionId: string, reason: string) => {
     if (!currentUser || !hasPermission(currentUser, 'undo_revisions', state.roleDefinitions)) return;
+    const trimmedReason = reason.trim();
+    if (!trimmedReason) return;
     const targetRev = state.revisions.find((r) => r.id === revisionId);
-    if (!targetRev || !targetRev.previousSnapshot || targetRev.reverted) return;
+    if (
+      !targetRev ||
+      !canRevertRevision(targetRev, state.revisions, state.items, INITIAL_VERSIONS)
+    ) {
+      return;
+    }
 
     const revertEntry: ItemRevision = {
       id: `rev-${Date.now()}`,
@@ -562,13 +686,14 @@ export default function App() {
       rulesetVersion: targetRev.rulesetVersion,
       revisionNumber: nextRevNumber(targetRev.itemId),
       changeType: 'Reverted',
-      summary: `Reverted changes from revision v${targetRev.revisionNumber}.`,
+      summary: `Reverted changes from revision v${targetRev.revisionNumber}. Reason: ${trimmedReason}`,
       beforeValue: targetRev.afterValue,
       afterValue: targetRev.beforeValue,
       authorId: currentUser.id,
       authorName: currentUser.name,
       authorRoles: currentUser.roles,
       createdAt: nowStamp(),
+      revertReason: trimmedReason,
     };
 
     const stamp = new Date().toISOString().slice(0, 10);
@@ -587,7 +712,14 @@ export default function App() {
       revisions: [
         revertEntry,
         ...prev.revisions.map((r) =>
-          r.id === revisionId ? { ...r, reverted: true, revertedBy: currentUser.name } : r
+          r.id === revisionId
+            ? {
+                ...r,
+                reverted: true,
+                revertedBy: currentUser.name,
+                revertReason: trimmedReason,
+              }
+            : r
         ),
       ],
     }));
@@ -604,17 +736,27 @@ export default function App() {
   };
 
   // Cross-tab helpers
+  const handleSelectTab = (tab: NavTab) => {
+    setFocusedItemId(null);
+    setOpenCreateSignal(0);
+    setActiveTab(tab);
+  };
+
   const openRulesSubTab = (subTab: string) => {
+    setFocusedItemId(null);
+    setOpenCreateSignal(0);
     setRulesSubTab(subTab as RulesSubTab);
     setActiveTab('rules');
   };
 
   const openSuggestModal = () => {
+    setFocusedItemId(null);
     setActiveTab('committee');
     setOpenCreateSignal((n) => n + 1);
   };
 
   const openEditInWorkbench = (item: RulesetItem) => {
+    setOpenCreateSignal(0);
     setFocusedItemId(item.id);
     setActiveTab('committee');
   };
@@ -639,8 +781,15 @@ export default function App() {
         allUsers={state.users}
         roleDefinitions={state.roleDefinitions}
         activeTab={activeTab}
-        setActiveTab={setActiveTab}
-        onOpenPdfModal={() => setIsPdfOpen(true)}
+        setActiveTab={handleSelectTab}
+        onOpenPdfModal={() => {
+          if (
+            hasRole(currentUser, 'Admin') &&
+            hasPermission(currentUser, 'export_pdf', state.roleDefinitions)
+          ) {
+            setIsPdfOpen(true);
+          }
+        }}
         onOpenAuth={() => setIsAuthOpen(true)}
         onSwitchUser={handleSignIn}
         onSignOut={handleSignOut}
@@ -651,9 +800,10 @@ export default function App() {
           <DashboardView
             versions={INITIAL_VERSIONS}
             items={state.items}
+            revisions={state.revisions}
             currentUser={currentUser}
             roleDefinitions={state.roleDefinitions}
-            setActiveTab={setActiveTab}
+            setActiveTab={handleSelectTab}
             onOpenRulesSubTab={openRulesSubTab}
             onOpenSuggestModal={openSuggestModal}
           />
@@ -662,19 +812,22 @@ export default function App() {
         {activeTab === 'rules' && (
           <RulesKnowledgeBase
             items={state.items}
+            revisions={state.revisions}
             currentUser={currentUser}
             roleDefinitions={state.roleDefinitions}
             initialSubTab={rulesSubTab}
             onOpenSuggest={openSuggestModal}
             onEditItem={openEditInWorkbench}
-            onDeleteItem={handleDeleteItem}
+            onCreateItem={handleCreateItem}
           />
         )}
 
-        {activeTab === 'committee' && (
+        {activeTab === 'committee' && canAccessCommitteePage(currentUser, state.roleDefinitions) && (
           <CommitteeWorkbench
             items={state.items}
             comments={state.comments}
+            revisions={state.revisions}
+            users={state.users}
             currentUser={currentUser}
             roleDefinitions={state.roleDefinitions}
             focusedItemId={focusedItemId}
@@ -686,12 +839,15 @@ export default function App() {
             onAddComment={handleAddComment}
             onRedactComment={handleRedactComment}
             onDeleteComment={handleDeleteComment}
+            onDeleteItem={handleDeleteItem}
           />
         )}
 
-        {activeTab === 'history' && (
+        {activeTab === 'history' && canAccessHistoryPage(currentUser, state.roleDefinitions) && (
           <HistoryAuditView
             revisions={state.revisions}
+            items={state.items}
+            rulesetVersions={INITIAL_VERSIONS}
             changelogs={INITIAL_RULESET_CHANGELOGS}
             currentUser={currentUser}
             roleDefinitions={state.roleDefinitions}
@@ -751,13 +907,16 @@ export default function App() {
       />
 
       {/* Configurable PDF Export Modal */}
-      <PublishPdfModal
-        isOpen={isPdfOpen}
-        onClose={() => setIsPdfOpen(false)}
-        items={state.items}
-        currentUser={currentUser}
-        roleDefinitions={state.roleDefinitions}
-      />
+      {hasRole(currentUser, 'Admin') &&
+        hasPermission(currentUser, 'export_pdf', state.roleDefinitions) && (
+          <PublishPdfModal
+            isOpen={isPdfOpen}
+            onClose={() => setIsPdfOpen(false)}
+            items={state.items}
+            currentUser={currentUser}
+            roleDefinitions={state.roleDefinitions}
+          />
+        )}
     </div>
   );
 }

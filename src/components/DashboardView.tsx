@@ -1,6 +1,17 @@
 import React from 'react';
 import { ArrowRight, Plus } from 'lucide-react';
-import { RoleDefinition, RulesetItem, RulesetVersion, User, hasPermission } from '../types';
+import {
+  ItemRevision,
+  RoleDefinition,
+  RulesetItem,
+  RulesetVersion,
+  User,
+  canAccessCommitteePage,
+  canAccessHistoryPage,
+  canInspectItem,
+  hasPermission,
+  isRefereeOnlyDraftViewer,
+} from '../types';
 import { VaCrestLogo } from './VaCrestLogo';
 import { NavTab } from './Navbar';
 import codexHeroImg from '../assets/images/codex_hero_1797933698913.jpg';
@@ -11,6 +22,7 @@ import pentagonGroundsImg from '../assets/images/pentagon_grounds_1797933698811.
 interface DashboardViewProps {
   versions: RulesetVersion[];
   items: RulesetItem[];
+  revisions?: ItemRevision[];
   currentUser: User;
   roleDefinitions?: RoleDefinition[];
   setActiveTab: (tab: NavTab) => void;
@@ -21,6 +33,7 @@ interface DashboardViewProps {
 export const DashboardView: React.FC<DashboardViewProps> = ({
   versions,
   items,
+  revisions = [],
   currentUser,
   roleDefinitions,
   setActiveTab,
@@ -32,11 +45,17 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
   const canPropose = hasPermission(currentUser, 'propose_rules', roleDefinitions);
   const canViewDrafts = hasPermission(currentUser, 'view_drafts', roleDefinitions);
+  const isRefereeOnly = isRefereeOnlyDraftViewer(currentUser, roleDefinitions);
+  const canCommittee = canAccessCommitteePage(currentUser, roleDefinitions);
+  const canHistory = canAccessHistoryPage(currentUser, roleDefinitions);
 
-  const publishedCount = items.filter((i) => i.status === 'Published').length;
-  const approvedCount = items.filter((i) => i.status === 'Approved').length;
-  const inReviewCount = items.filter((i) => i.status === 'Under Review').length;
-  const draftCount = items.filter((i) => i.status === 'Draft').length;
+  const inspectableItems = items.filter((i) =>
+    canInspectItem(i, currentUser, roleDefinitions, revisions)
+  );
+  const publishedCount = inspectableItems.filter((i) => i.status === 'Published').length;
+  const approvedCount = inspectableItems.filter((i) => i.status === 'Approved').length;
+  const inReviewCount = inspectableItems.filter((i) => i.status === 'Under Review').length;
+  const draftCount = inspectableItems.filter((i) => i.status === 'Draft').length;
 
   const portalCards = [
     {
@@ -107,13 +126,15 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               </button>
             )}
 
-            <button
-              type="button"
-              onClick={() => setActiveTab('committee')}
-              className="px-3 py-2.5 text-sm font-medium text-[#800020] underline-offset-4 transition-colors hover:text-[#650016] hover:underline"
-            >
-              Committee Review
-            </button>
+            {canCommittee && (
+              <button
+                type="button"
+                onClick={() => setActiveTab('committee')}
+                className="px-3 py-2.5 text-sm font-medium text-[#800020] underline-offset-4 transition-colors hover:text-[#650016] hover:underline"
+              >
+                Committee Review
+              </button>
+            )}
           </div>
         </div>
 
@@ -187,16 +208,22 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </div>
           <div className="flex items-center justify-between border-t border-[#EBE6DF] pt-4 text-xs">
             <span className="font-mono text-[#6B6560] tabular-nums">
-              {canViewDrafts ? `${inReviewCount} in review · ${draftCount} drafts` : `${inReviewCount} active reviews`}
+              {canViewDrafts
+                ? isRefereeOnly
+                  ? `${inReviewCount} own in review · ${draftCount} own drafts`
+                  : `${inReviewCount} in review · ${draftCount} drafts`
+                : '0 active reviews visible'}
             </span>
-            <button
-              type="button"
-              onClick={() => setActiveTab('committee')}
-              className="inline-flex items-center gap-1 font-semibold text-[#800020] hover:text-[#650016]"
-            >
-              Open workbench
-              <ArrowRight className="h-3.5 w-3.5" />
-            </button>
+            {canCommittee && (
+              <button
+                type="button"
+                onClick={() => setActiveTab('committee')}
+                className="inline-flex items-center gap-1 font-semibold text-[#800020] hover:text-[#650016]"
+              >
+                Open workbench
+                <ArrowRight className="h-3.5 w-3.5" />
+              </button>
+            )}
           </div>
         </div>
       </section>
@@ -207,13 +234,15 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           <h2 className="font-serif text-2xl font-semibold text-[#1C1917]">
             Reference Domains
           </h2>
-          <button
-            type="button"
-            onClick={() => setActiveTab('history')}
-            className="text-xs font-medium text-[#800020] hover:underline"
-          >
-            View revision history
-          </button>
+          {canHistory && (
+            <button
+              type="button"
+              onClick={() => setActiveTab('history')}
+              className="text-xs font-medium text-[#800020] hover:underline"
+            >
+              View revision history
+            </button>
+          )}
         </div>
 
         <div className="grid grid-cols-1 gap-6 md:grid-cols-3">

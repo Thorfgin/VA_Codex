@@ -15,16 +15,25 @@ import {
   RevisionChangeType,
   RoleDefinition,
   RulesetChangelog,
+  RulesetItem,
+  RulesetVersion,
   User,
+  canInspectItem,
+  canRevertRevision,
   hasPermission,
+  isItemOwner,
+  isRefereeOnlyDraftViewer,
 } from '../types';
+import { computeWordDiff } from '../utils/wordDiff';
 
 interface HistoryAuditViewProps {
   revisions: ItemRevision[];
+  items?: RulesetItem[];
+  rulesetVersions?: RulesetVersion[];
   changelogs: RulesetChangelog[];
   currentUser: User;
   roleDefinitions?: RoleDefinition[];
-  onRevertRevision: (revisionId: string) => void;
+  onRevertRevision: (revisionId: string, reason: string) => void;
   onDeleteRevision: (revisionId: string) => void;
 }
 
@@ -38,108 +47,10 @@ const CHANGE_BADGE: Record<RevisionChangeType, string> = {
   Deleted: 'border-[#DC2626]/30 bg-[#DC2626]/5 text-[#B91C1C]',
 };
 
-interface DiffToken {
-  type: 'same' | 'added' | 'removed';
-  value: string;
-}
-
-function computeWordDiff(before: string, after: string): {
-  tokens: DiffToken[];
-  addedWords: number;
-  removedWords: number;
-} {
-  if (before === after) {
-    return {
-      tokens: before ? [{ type: 'same', value: before }] : [],
-      addedWords: 0,
-      removedWords: 0,
-    };
-  }
-  if (!before) {
-    const addedWords = after.trim() ? after.trim().split(/\s+/).length : 0;
-    return { tokens: [{ type: 'added', value: after }], addedWords, removedWords: 0 };
-  }
-  if (!after) {
-    const removedWords = before.trim() ? before.trim().split(/\s+/).length : 0;
-    return { tokens: [{ type: 'removed', value: before }], addedWords: 0, removedWords };
-  }
-
-  const a = before.split(/(\s+)/);
-  const b = after.split(/(\s+)/);
-
-  // Fallback for very long passages to keep UI instant
-  if (a.length * b.length > 160000) {
-    return {
-      tokens: [
-        { type: 'removed', value: before },
-        { type: 'added', value: after },
-      ],
-      addedWords: after.trim().split(/\s+/).length,
-      removedWords: before.trim().split(/\s+/).length,
-    };
-  }
-
-  const m = a.length;
-  const n = b.length;
-  const dp: number[][] = Array.from({ length: m + 1 }, () => new Array(n + 1).fill(0));
-
-  for (let i = m - 1; i >= 0; i--) {
-    for (let j = n - 1; j >= 0; j--) {
-      dp[i][j] =
-        a[i] === b[j]
-          ? dp[i + 1][j + 1] + 1
-          : Math.max(dp[i + 1][j], dp[i][j + 1]);
-    }
-  }
-
-  const raw: DiffToken[] = [];
-  let i = 0;
-  let j = 0;
-  let addedWords = 0;
-  let removedWords = 0;
-
-  while (i < m && j < n) {
-    if (a[i] === b[j]) {
-      raw.push({ type: 'same', value: a[i] });
-      i++;
-      j++;
-    } else if (dp[i + 1][j] >= dp[i][j + 1]) {
-      if (a[i].trim()) removedWords++;
-      raw.push({ type: 'removed', value: a[i] });
-      i++;
-    } else {
-      if (b[j].trim()) addedWords++;
-      raw.push({ type: 'added', value: b[j] });
-      j++;
-    }
-  }
-  while (i < m) {
-    if (a[i].trim()) removedWords++;
-    raw.push({ type: 'removed', value: a[i] });
-    i++;
-  }
-  while (j < n) {
-    if (b[j].trim()) addedWords++;
-    raw.push({ type: 'added', value: b[j] });
-    j++;
-  }
-
-  // Merge adjacent tokens of the same type for clean rendering
-  const tokens: DiffToken[] = [];
-  for (const t of raw) {
-    const prev = tokens[tokens.length - 1];
-    if (prev && prev.type === t.type) {
-      prev.value += t.value;
-    } else {
-      tokens.push({ ...t });
-    }
-  }
-
-  return { tokens, addedWords, removedWords };
-}
-
 export const HistoryAuditView: React.FC<HistoryAuditViewProps> = ({
   revisions,
+  items = [],
+  rulesetVersions = [],
   changelogs,
   currentUser,
   roleDefinitions,
@@ -156,18 +67,65 @@ export const HistoryAuditView: React.FC<HistoryAuditViewProps> = ({
   const [selectedChangelogId, setSelectedChangelogId] = useState<string | null>(null);
   const [diffMode, setDiffMode] = useState<'split' | 'unified'>('split');
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [revertingId, setRevertingId] = useState<string | null>(null);
+  const [revertReason, setRevertReason] = useState('');
 
   const canUndo = hasPermission(currentUser, 'undo_revisions', roleDefinitions);
   const canDelete = hasPermission(currentUser, 'delete_items', roleDefinitions);
+  const isRefereeOnly = isRefereeOnlyDraftViewer(currentUser, roleDefinitions);
+
+  const visibleRevisions = useMemo(() => {
+    return revisions.filter((rev) => {
+      const linkedItem = items.find((i) => i.id === rev.itemId);
+      if (isRefereeOnly) {
+        if (linkedItem) {
+          return isItemOwner(linkedItem, currentUser, revisions);
+        }
+        const createdRev = revisions.find(
+          (r) => r.itemId === rev.itemId && r.changeType === 'Created'
+        );
+        return createdRev ? createdRev.authorId === currentUser.id : rev.authorId === currentUser.id;
+      }
+      if (!linkedItem) return true;
+      return canInspectItem(linkedItem, currentUser, roleDefinitions, revisions);
+    });
+  }, [revisions, items, isRefereeOnly, currentUser, roleDefinitions]);
+
+  const visibleChangelogs = useMemo(() => {
+    if (!isRefereeOnly) return changelogs;
+    const ownedCodes = new Set(
+      items
+        .filter((i) => isItemOwner(i, currentUser, revisions))
+        .map((i) => i.code)
+    );
+    return changelogs
+      .map((chg) => {
+        if (!chg.rulesetVersion.toLowerCase().includes('draft')) return chg;
+        const filteredCodes = chg.changedItemCodes.filter((c) => ownedCodes.has(c));
+        const filteredHighlights = chg.highlights.filter((h) => ownedCodes.has(h.code));
+        if (filteredCodes.length === 0 && filteredHighlights.length === 0) return null;
+        return {
+          ...chg,
+          changedItemCodes: filteredCodes,
+          highlights: filteredHighlights,
+        };
+      })
+      .filter((chg): chg is RulesetChangelog => chg !== null);
+  }, [changelogs, isRefereeOnly, items, currentUser, revisions]);
 
   const selectedRevision = useMemo(
-    () => revisions.find((r) => r.id === selectedRevisionId) ?? null,
-    [revisions, selectedRevisionId]
+    () => visibleRevisions.find((r) => r.id === selectedRevisionId) ?? null,
+    [visibleRevisions, selectedRevisionId]
   );
 
+  const isSelectedRevisionRevertible = useMemo(() => {
+    if (!selectedRevision) return false;
+    return canRevertRevision(selectedRevision, revisions, items, rulesetVersions);
+  }, [selectedRevision, revisions, items, rulesetVersions]);
+
   const selectedChangelog = useMemo(
-    () => changelogs.find((c) => c.id === selectedChangelogId) ?? null,
-    [changelogs, selectedChangelogId]
+    () => visibleChangelogs.find((c) => c.id === selectedChangelogId) ?? null,
+    [visibleChangelogs, selectedChangelogId]
   );
 
   const activeDiff = useMemo(() => {
@@ -182,6 +140,8 @@ export const HistoryAuditView: React.FC<HistoryAuditViewProps> = ({
     const isModalOpen = Boolean(selectedRevisionId || selectedChangelogId);
     if (!isModalOpen) {
       setConfirmDeleteId(null);
+      setRevertingId(null);
+      setRevertReason('');
       return;
     }
     const onKeyDown = (e: KeyboardEvent) => {
@@ -199,22 +159,22 @@ export const HistoryAuditView: React.FC<HistoryAuditViewProps> = ({
       'All',
       ...Array.from(
         new Set([
-          ...revisions.map((r) => r.rulesetVersion),
-          ...changelogs.map((c) => c.rulesetVersion),
+          ...visibleRevisions.map((r) => r.rulesetVersion),
+          ...visibleChangelogs.map((c) => c.rulesetVersion),
         ])
       ),
     ],
-    [revisions, changelogs]
+    [visibleRevisions, visibleChangelogs]
   );
 
   const authors = useMemo(
-    () => ['All', ...Array.from(new Set(revisions.map((r) => r.authorName)))],
-    [revisions]
+    () => ['All', ...Array.from(new Set(visibleRevisions.map((r) => r.authorName)))],
+    [visibleRevisions]
   );
 
   const filteredRevisions = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return revisions.filter((rev) => {
+    return visibleRevisions.filter((rev) => {
       if (versionFilter !== 'All' && rev.rulesetVersion !== versionFilter) return false;
       if (changeFilter !== 'All' && rev.changeType !== changeFilter) return false;
       if (authorFilter !== 'All' && rev.authorName !== authorFilter) return false;
@@ -226,11 +186,11 @@ export const HistoryAuditView: React.FC<HistoryAuditViewProps> = ({
         rev.authorName.toLowerCase().includes(q)
       );
     });
-  }, [revisions, search, versionFilter, changeFilter, authorFilter]);
+  }, [visibleRevisions, search, versionFilter, changeFilter, authorFilter]);
 
   const filteredChangelogs = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return changelogs.filter((chg) => {
+    return visibleChangelogs.filter((chg) => {
       if (versionFilter !== 'All' && chg.rulesetVersion !== versionFilter) return false;
       if (!q) return true;
       return (
@@ -240,7 +200,7 @@ export const HistoryAuditView: React.FC<HistoryAuditViewProps> = ({
         chg.changedItemCodes.some((c) => c.toLowerCase().includes(q))
       );
     });
-  }, [changelogs, search, versionFilter]);
+  }, [visibleChangelogs, search, versionFilter]);
 
   return (
     <div className="mx-auto max-w-7xl space-y-5 px-4 py-8 sm:px-6 lg:px-8">
@@ -594,10 +554,17 @@ export const HistoryAuditView: React.FC<HistoryAuditViewProps> = ({
               </div>
 
               {selectedRevision.reverted && selectedRevision.revertedBy && (
-                <p className="rounded-sm border border-[#EBE6DF] bg-[#FAF9F7] px-3 py-2 text-xs text-[#6B6560]">
-                  This revision was reverted by{' '}
-                  <span className="font-medium text-[#1C1917]">{selectedRevision.revertedBy}</span>.
-                </p>
+                <div className="rounded-sm border border-[#EBE6DF] bg-[#FAF9F7] px-3 py-2 text-xs text-[#6B6560]">
+                  <p>
+                    This revision was reverted by{' '}
+                    <span className="font-medium text-[#1C1917]">{selectedRevision.revertedBy}</span>.
+                  </p>
+                  {selectedRevision.revertReason && (
+                    <p className="mt-1 font-mono text-[11px] text-[#800020]">
+                      Reason: {selectedRevision.revertReason}
+                    </p>
+                  )}
+                </div>
               )}
 
               {/* Detailed Comparison / Diff */}
@@ -734,11 +701,11 @@ export const HistoryAuditView: React.FC<HistoryAuditViewProps> = ({
                 </div>
               )}
 
-              {/* Previous Snapshot Fields (when available) */}
+              {/* Snapshot Fields (when available) */}
               {selectedRevision.previousSnapshot && (
                 <div className="space-y-1.5 border-t border-[#EBE6DF] pt-4 text-xs">
                   <p className="font-mono text-[10px] font-semibold uppercase tracking-wider text-[#6B6560]">
-                    Revertible Snapshot
+                    {isSelectedRevisionRevertible ? 'Revertible Snapshot' : 'Historical Snapshot'}
                   </p>
                   <p className="text-[#6B6560]">
                     Captured fields:{' '}
@@ -746,26 +713,93 @@ export const HistoryAuditView: React.FC<HistoryAuditViewProps> = ({
                       {Object.keys(selectedRevision.previousSnapshot).join(', ')}
                     </span>
                   </p>
+                  {!isSelectedRevisionRevertible && !selectedRevision.reverted && (
+                    <p className="text-[11px] text-[#6B6560]">
+                      Revert is only available on the latest iteration of the current version.
+                    </p>
+                  )}
                 </div>
               )}
             </div>
 
             {/* Modal Footer */}
-            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#EBE6DF] bg-[#FAF9F7] px-6 py-3.5">
-              <div className="flex items-center gap-2">
-                {canUndo && selectedRevision.previousSnapshot && !selectedRevision.reverted && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onRevertRevision(selectedRevision.id);
+            <div className="space-y-3 border-t border-[#EBE6DF] bg-[#FAF9F7] px-6 py-3.5">
+              {canUndo &&
+                isSelectedRevisionRevertible &&
+                revertingId === selectedRevision.id && (
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      if (!revertReason.trim()) return;
+                      onRevertRevision(selectedRevision.id, revertReason.trim());
+                      setRevertingId(null);
+                      setRevertReason('');
                       setSelectedRevisionId(null);
                     }}
-                    className="inline-flex items-center gap-1.5 rounded-sm border border-[#800020] bg-white px-3 py-1.5 text-xs font-semibold text-[#800020] transition-colors hover:bg-[#800020]/5"
+                    className="space-y-2 rounded-sm border border-[#800020]/25 bg-white p-3"
                   >
-                    <RotateCcw className="h-3.5 w-3.5" />
-                    <span>Revert Change</span>
-                  </button>
+                    <label
+                      htmlFor="revert-reason-input"
+                      className="block font-mono text-[10px] font-semibold uppercase tracking-wider text-[#6B6560]"
+                    >
+                      Reason for Revert (Required)
+                    </label>
+                    <div className="flex flex-col gap-2 sm:flex-row">
+                      <input
+                        id="revert-reason-input"
+                        type="text"
+                        autoFocus
+                        value={revertReason}
+                        onChange={(e) => setRevertReason(e.target.value)}
+                        placeholder="Why is this revision being reverted?"
+                        className="flex-1 rounded-sm border border-[#EBE6DF] bg-[#FAF9F7] px-2.5 py-1.5 text-xs text-[#1C1917] focus:border-[#800020] focus:bg-white focus:outline-none"
+                      />
+                      <div className="flex items-center justify-end gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setRevertingId(null);
+                            setRevertReason('');
+                          }}
+                          className="rounded-sm border border-[#EBE6DF] bg-white px-2.5 py-1.5 text-xs text-[#444444] hover:text-[#1C1917]"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="submit"
+                          disabled={!revertReason.trim()}
+                          className={`inline-flex items-center gap-1.5 rounded-sm px-3 py-1.5 text-xs font-semibold transition-colors ${
+                            revertReason.trim()
+                              ? 'bg-[#800020] text-white hover:bg-[#650016]'
+                              : 'cursor-not-allowed bg-[#EBE6DF] text-[#A8A29E]'
+                          }`}
+                        >
+                          <RotateCcw className="h-3.5 w-3.5" />
+                          <span>Confirm Revert</span>
+                        </button>
+                      </div>
+                    </div>
+                  </form>
                 )}
+
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  {canUndo &&
+                    isSelectedRevisionRevertible &&
+                    revertingId !== selectedRevision.id && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setConfirmDeleteId(null);
+                          setRevertingId(selectedRevision.id);
+                          setRevertReason('');
+                        }}
+                        className="inline-flex items-center gap-1.5 rounded-sm border border-[#800020] bg-white px-3 py-1.5 text-xs font-semibold text-[#800020] transition-colors hover:bg-[#800020]/5"
+                      >
+                        <RotateCcw className="h-3.5 w-3.5" />
+                        <span>Revert Change</span>
+                      </button>
+                    )}
 
                 {canDelete &&
                   (confirmDeleteId === selectedRevision.id ? (
@@ -802,13 +836,14 @@ export const HistoryAuditView: React.FC<HistoryAuditViewProps> = ({
                   ))}
               </div>
 
-              <button
-                type="button"
-                onClick={() => setSelectedRevisionId(null)}
-                className="rounded-sm border border-[#EBE6DF] bg-white px-4 py-1.5 text-xs font-medium text-[#1C1917] hover:border-[#800020]/50"
-              >
-                Close
-              </button>
+                <button
+                  type="button"
+                  onClick={() => setSelectedRevisionId(null)}
+                  className="rounded-sm border border-[#EBE6DF] bg-white px-4 py-1.5 text-xs font-medium text-[#1C1917] hover:border-[#800020]/50"
+                >
+                  Close
+                </button>
+              </div>
             </div>
           </div>
         </div>
