@@ -888,14 +888,17 @@ export default function App() {
 
       {/* Clean Minimal Footer */}
       <footer className="mt-16 border-t border-[#EBE6DF] bg-[#FAF9F7]">
-        <div className="mx-auto flex max-w-7xl flex-col items-center justify-between gap-3 px-4 py-6 text-xs text-[#6B6560] sm:flex-row sm:px-6 lg:px-8">
-          <div className="flex items-center gap-2.5">
+        <div className="mx-auto grid max-w-7xl grid-cols-1 items-center gap-3 px-4 py-6 text-center text-xs text-[#6B6560] sm:grid-cols-3 sm:px-6 lg:px-8">
+          <div className="flex items-center justify-center gap-2.5 sm:justify-self-start">
             <VaCrestLogo size={20} />
             <span className="font-serif text-sm font-semibold text-[#1C1917]">CODEX</span>
             <span>·</span>
             <span>Vortex Adventures Ruleset Hub</span>
           </div>
-          <p>Changes are saved locally in this browser for UI review.</p>
+          <p className="sm:justify-self-center">Design by Deprecated Dodo™</p>
+          <p className="sm:justify-self-end sm:text-right">
+            Changes are saved locally in this browser for UI review.
+          </p>
         </div>
       </footer>
 
