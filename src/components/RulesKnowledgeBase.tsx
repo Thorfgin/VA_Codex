@@ -19,6 +19,7 @@ import {
   Columns2,
   ScrollText,
   Sparkles,
+  UserRound,
 } from 'lucide-react';
 import {
   ItemRevision,
@@ -71,11 +72,12 @@ import {
 } from '../data/larpData';
 
 export type RulesSubTab =
-  | 'rules'
+  | 'general'
+  | 'calls'
   | 'skills'
   | 'spells'
   | 'armour-calc'
-  | 'calls'
+  | 'character-builder'
   | 'alchemy'
   | 'crafting'
   | 'imbues'
@@ -138,22 +140,23 @@ const SUB_TAB_GROUPS: SubTabGroup[] = [
     index: '01',
     title: 'Core Rules',
     items: [
-      { id: 'rules', label: 'Rules Index', icon: BookOpen },
+      { id: 'general', label: 'General', icon: BookOpen },
+      { id: 'calls', label: 'Calls & Signals', icon: Megaphone },
       { id: 'skills', label: 'Skills', icon: ScrollText },
       { id: 'spells', label: 'Spells', icon: Sparkles },
+      { id: 'armour-calc', label: 'Armour & Casting', icon: Shield },
     ],
   },
   {
     index: '02',
-    title: 'Combat & Safety',
+    title: 'Character Creation',
     items: [
-      { id: 'armour-calc', label: 'Armour & Casting', icon: Shield },
-      { id: 'calls', label: 'Calls & Signals', icon: Megaphone },
+      { id: 'character-builder', label: 'Character Builder', icon: UserRound },
     ],
   },
   {
     index: '03',
-    title: 'Crafting & Magic',
+    title: 'Loresheets',
     items: [
       { id: 'alchemy', label: 'Alchemy & Herbs', icon: FlaskConical },
       { id: 'crafting', label: 'Crafting', icon: Hammer },
@@ -374,7 +377,7 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
   revisions = [],
   currentUser,
   roleDefinitions,
-  initialSubTab = 'rules',
+  initialSubTab = 'general',
   onOpenSuggest,
   onEditItem,
   onCreateItem,
@@ -1413,20 +1416,20 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
         {/* Active Section Content */}
         <div className="min-w-0 flex-1 space-y-6">
 
-      {/* TAB 1: RULES INDEX (cleared for future Major Ruleset versions) */}
-      {subTab === 'rules' && (
+      {/* General (blank setup) */}
+      {subTab === 'general' && (
         <div className="rounded-sm border border-[#EBE6DF] bg-[#FAF9F7] px-6 py-16 text-center">
           <BookOpen className="mx-auto h-7 w-7 text-[#800020]/70" />
           <h2 className="mt-3 font-serif text-xl font-semibold text-[#1C1917]">
-            Rules Index
+            General
           </h2>
           <p className="mx-auto mt-1.5 max-w-md text-xs leading-relaxed text-[#6B6560]">
-            The Rules Index is currently cleared and reserved for major ruleset versions. Use the other reference tabs to browse skills, spells, calls, armour, alchemy, crafting, imbues, and lands.
+            This page is currently empty and reserved for general core rules. Content and rulings will be added here later.
           </p>
         </div>
       )}
 
-      {/* TAB 2: SKILLS (basic setup) */}
+      {/* Skills (basic setup) */}
       {subTab === 'skills' && (
         <div className="rounded-sm border border-[#EBE6DF] bg-[#FAF9F7] px-6 py-16 text-center">
           <ScrollText className="mx-auto h-7 w-7 text-[#800020]/70" />
@@ -1439,7 +1442,7 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
         </div>
       )}
 
-      {/* TAB 3: SPELLS (basic setup) */}
+      {/* Spells (basic setup) */}
       {subTab === 'spells' && (
         <div className="rounded-sm border border-[#EBE6DF] bg-[#FAF9F7] px-6 py-16 text-center">
           <Sparkles className="mx-auto h-7 w-7 text-[#800020]/70" />
@@ -1448,6 +1451,19 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
           </h2>
           <p className="mx-auto mt-1.5 max-w-md text-xs leading-relaxed text-[#6B6560]">
             This tab is ready for the spells catalog. Spell schools, levels, costs, and effects will be added here next.
+          </p>
+        </div>
+      )}
+
+      {/* Character Builder (blank setup) */}
+      {subTab === 'character-builder' && (
+        <div className="rounded-sm border border-[#EBE6DF] bg-[#FAF9F7] px-6 py-16 text-center">
+          <UserRound className="mx-auto h-7 w-7 text-[#800020]/70" />
+          <h2 className="mt-3 font-serif text-xl font-semibold text-[#1C1917]">
+            Character Builder
+          </h2>
+          <p className="mx-auto mt-1.5 max-w-md text-xs leading-relaxed text-[#6B6560]">
+            This page is currently empty and reserved for the character builder tool. Creation steps and build options will be added here later.
           </p>
         </div>
       )}

@@ -108,7 +108,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           <div className="flex flex-wrap items-center gap-3 pt-1">
             <button
               type="button"
-              onClick={() => onOpenRulesSubTab('rules')}
+              onClick={() => onOpenRulesSubTab('general')}
               className="inline-flex items-center gap-2 rounded-sm bg-[#800020] px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-[#650016]"
             >
               <span>Browse Rules</span>
@@ -169,7 +169,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             </span>
             <button
               type="button"
-              onClick={() => onOpenRulesSubTab('rules')}
+              onClick={() => onOpenRulesSubTab('general')}
               className="inline-flex items-center gap-1 font-semibold text-[#800020] hover:text-[#650016]"
             >
               Inspect canon

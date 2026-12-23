@@ -103,7 +103,7 @@ function loadState(): PersistedState {
 export default function App() {
   const [state, setState] = useState<PersistedState>(() => loadState());
   const [activeTab, setActiveTab] = useState<NavTab>('dashboard');
-  const [rulesSubTab, setRulesSubTab] = useState<RulesSubTab>('rules');
+  const [rulesSubTab, setRulesSubTab] = useState<RulesSubTab>('general');
   const [focusedItemId, setFocusedItemId] = useState<string | null>(null);
   const [openCreateSignal, setOpenCreateSignal] = useState(0);
   const [isAuthOpen, setIsAuthOpen] = useState(false);
@@ -757,7 +757,7 @@ export default function App() {
   const openRulesSubTab = (subTab: string) => {
     setFocusedItemId(null);
     setOpenCreateSignal(0);
-    setRulesSubTab(subTab as RulesSubTab);
+    setRulesSubTab((subTab === 'rules' ? 'general' : subTab) as RulesSubTab);
     setActiveTab('rules');
   };
 
