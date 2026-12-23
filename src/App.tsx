@@ -109,6 +109,22 @@ export default function App() {
   const [isAuthOpen, setIsAuthOpen] = useState(false);
   const [isPdfOpen, setIsPdfOpen] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
+  const [isDarkMode, setIsDarkMode] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem('codex_theme') === 'dark';
+    } catch {
+      return false;
+    }
+  });
+
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark', isDarkMode);
+    try {
+      window.localStorage.setItem('codex_theme', isDarkMode ? 'dark' : 'light');
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [isDarkMode]);
 
   useEffect(() => {
     try {
@@ -805,6 +821,8 @@ export default function App() {
         onOpenAuth={() => setIsAuthOpen(true)}
         onSwitchUser={handleSignIn}
         onSignOut={handleSignOut}
+        isDarkMode={isDarkMode}
+        onToggleDarkMode={() => setIsDarkMode((prev) => !prev)}
       />
 
       <main className="flex-1">

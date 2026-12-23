@@ -21,6 +21,7 @@ import {
   Sparkles,
   UserRound,
 } from 'lucide-react';
+import { SkillsSection } from './SkillsSection';
 import {
   ItemRevision,
   RuleCategory,
@@ -75,6 +76,8 @@ export type RulesSubTab =
   | 'general'
   | 'calls'
   | 'skills'
+  | 'skills-basic'
+  | 'skills-extra'
   | 'spells'
   | 'armour-calc'
   | 'character-builder'
@@ -123,10 +126,16 @@ const CATEGORIES: ('All' | RuleCategory)[] = [
   'Landerijen & Legers',
 ];
 
+interface SubTabChild {
+  id: RulesSubTab;
+  label: string;
+}
+
 interface SubTabEntry {
   id: RulesSubTab;
   label: string;
   icon: React.ComponentType<{ className?: string }>;
+  children?: SubTabChild[];
 }
 
 interface SubTabGroup {
@@ -142,15 +151,23 @@ const SUB_TAB_GROUPS: SubTabGroup[] = [
     items: [
       { id: 'general', label: 'General', icon: BookOpen },
       { id: 'calls', label: 'Calls & Signals', icon: Megaphone },
-      { id: 'skills', label: 'Skills', icon: ScrollText },
+      {
+        id: 'skills',
+        label: 'Skills',
+        icon: ScrollText,
+        children: [
+          { id: 'skills-basic', label: 'Basic Skills' },
+          { id: 'skills-extra', label: 'Extra Skills' },
+        ],
+      },
       { id: 'spells', label: 'Spells', icon: Sparkles },
-      { id: 'armour-calc', label: 'Armour & Casting', icon: Shield },
     ],
   },
   {
     index: '02',
-    title: 'Character Creation',
+    title: 'Tools',
     items: [
+      { id: 'armour-calc', label: 'Armor Calculator', icon: Shield },
       { id: 'character-builder', label: 'Character Builder', icon: UserRound },
     ],
   },
@@ -383,9 +400,22 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
   onCreateItem,
 }) => {
   const [subTab, setSubTab] = useState<RulesSubTab>(initialSubTab);
+  const [expandedMenus, setExpandedMenus] = useState<Record<string, boolean>>(() => ({
+    skills:
+      initialSubTab === 'skills' ||
+      initialSubTab === 'skills-basic' ||
+      initialSubTab === 'skills-extra',
+  }));
 
   useEffect(() => {
     setSubTab(initialSubTab);
+    if (
+      initialSubTab === 'skills' ||
+      initialSubTab === 'skills-basic' ||
+      initialSubTab === 'skills-extra'
+    ) {
+      setExpandedMenus((prev) => ({ ...prev, skills: true }));
+    }
   }, [initialSubTab]);
 
   const canViewDrafts = hasPermission(currentUser, 'view_drafts', roleDefinitions);
@@ -1296,8 +1326,13 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
   const paladinAllowance = paladinRank === 0 ? 0 : 4 + (paladinRank - 1) * 2;
 
   const activeGroup =
-    SUB_TAB_GROUPS.find((group) => group.items.some((item) => item.id === subTab)) ??
-    SUB_TAB_GROUPS[0];
+    SUB_TAB_GROUPS.find((group) =>
+      group.items.some(
+        (item) =>
+          item.id === subTab ||
+          item.children?.some((child) => child.id === subTab)
+      )
+    ) ?? SUB_TAB_GROUPS[0];
 
   return (
     <div className="mx-auto max-w-7xl space-y-8 px-4 py-8 sm:px-6 lg:px-8">
@@ -1347,11 +1382,21 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
             >
               {SUB_TAB_GROUPS.map((group) => (
                 <optgroup key={group.title} label={group.title}>
-                  {group.items.map(({ id, label }) => (
-                    <option key={id} value={id}>
-                      {label}
-                    </option>
-                  ))}
+                  {group.items.map(({ id, label, children }) =>
+                    children && children.length > 0 ? (
+                      <React.Fragment key={id}>
+                        {children.map((child) => (
+                          <option key={child.id} value={child.id}>
+                            {label} — {child.label}
+                          </option>
+                        ))}
+                      </React.Fragment>
+                    ) : (
+                      <option key={id} value={id}>
+                        {label}
+                      </option>
+                    )
+                  )}
                 </optgroup>
               ))}
             </select>
@@ -1376,17 +1421,39 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
                   </h2>
                 </div>
                 <ul className="space-y-0.5">
-                  {group.items.map(({ id, label, icon: Icon }) => {
-                    const isActive = subTab === id;
+                  {group.items.map(({ id, label, icon: Icon, children }) => {
+                    const hasChildren = Boolean(children && children.length > 0);
+                    const isChildActive = Boolean(
+                      children?.some((child) => child.id === subTab)
+                    );
+                    const isActive = subTab === id || isChildActive;
+                    const isExpanded = Boolean(expandedMenus[id]);
+
                     return (
-                      <li key={id}>
+                      <li key={id} className="space-y-0.5">
                         <button
                           type="button"
-                          onClick={() => setSubTab(id)}
-                          aria-current={isActive ? 'page' : undefined}
+                          onClick={() => {
+                            if (hasChildren && children) {
+                              const nextOpen = !isExpanded;
+                              setExpandedMenus((prev) => ({
+                                ...prev,
+                                [id]: nextOpen,
+                              }));
+                              if (nextOpen && !isChildActive && subTab !== id) {
+                                setSubTab(children[0].id);
+                              }
+                            } else {
+                              setSubTab(id);
+                            }
+                          }}
+                          aria-expanded={hasChildren ? isExpanded : undefined}
+                          aria-current={subTab === id ? 'page' : undefined}
                           className={`group flex min-h-[40px] w-full items-center justify-between gap-2 rounded-sm px-3 py-2 text-left text-sm transition-colors ${
                             isActive
-                              ? 'bg-[#800020]/[0.07] font-medium text-[#800020]'
+                              ? hasChildren
+                                ? 'font-medium text-[#800020]'
+                                : 'bg-[#800020]/[0.07] font-medium text-[#800020]'
                               : 'text-[#44403C] hover:bg-[#FAF9F7] hover:text-[#1C1917]'
                           }`}
                         >
@@ -1400,10 +1467,49 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
                             />
                             <span className="truncate whitespace-nowrap">{label}</span>
                           </span>
-                          {isActive && (
-                            <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[#800020]/70" />
+                          {hasChildren ? (
+                            <ChevronDown
+                              className={`h-3.5 w-3.5 shrink-0 text-[#8C847B] transition-transform ${
+                                isExpanded ? 'rotate-180 text-[#800020]/70' : ''
+                              }`}
+                            />
+                          ) : (
+                            isActive && (
+                              <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[#800020]/70" />
+                            )
                           )}
                         </button>
+
+                        {hasChildren && isExpanded && children && (
+                          <ul className="space-y-0.5 pl-6">
+                            {children.map((child) => {
+                              const childActive =
+                                subTab === child.id ||
+                                (subTab === 'skills' && child.id === 'skills-basic');
+                              return (
+                                <li key={child.id}>
+                                  <button
+                                    type="button"
+                                    onClick={() => setSubTab(child.id)}
+                                    aria-current={childActive ? 'page' : undefined}
+                                    className={`flex min-h-[34px] w-full items-center justify-between gap-2 rounded-sm px-3 py-1.5 text-left text-[13px] transition-colors ${
+                                      childActive
+                                        ? 'bg-[#800020]/[0.07] font-medium text-[#800020]'
+                                        : 'text-[#6B6560] hover:bg-[#FAF9F7] hover:text-[#1C1917]'
+                                    }`}
+                                  >
+                                    <span className="truncate whitespace-nowrap">
+                                      {child.label}
+                                    </span>
+                                    {childActive && (
+                                      <ChevronRight className="h-3 w-3 shrink-0 text-[#800020]/70" />
+                                    )}
+                                  </button>
+                                </li>
+                              );
+                            })}
+                          </ul>
+                        )}
                       </li>
                     );
                   })}
@@ -1429,18 +1535,11 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
         </div>
       )}
 
-      {/* Skills (basic setup) */}
-      {subTab === 'skills' && (
-        <div className="rounded-sm border border-[#EBE6DF] bg-[#FAF9F7] px-6 py-16 text-center">
-          <ScrollText className="mx-auto h-7 w-7 text-[#800020]/70" />
-          <h2 className="mt-3 font-serif text-xl font-semibold text-[#1C1917]">
-            Skills
-          </h2>
-          <p className="mx-auto mt-1.5 max-w-md text-xs leading-relaxed text-[#6B6560]">
-            This tab is ready for the character skills catalog. Skill entries, categories, and costs will be added here next.
-          </p>
-        </div>
+      {/* Skills: Basic & Extra */}
+      {(subTab === 'skills' || subTab === 'skills-basic') && (
+        <SkillsSection category="basic" />
       )}
+      {subTab === 'skills-extra' && <SkillsSection category="extra" />}
 
       {/* Spells (basic setup) */}
       {subTab === 'spells' && (

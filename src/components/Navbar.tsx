@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ChevronDown, FileText, LogOut, Menu, UserRound, X } from 'lucide-react';
+import { ChevronDown, FileText, LogOut, Menu, Moon, Sun, UserRound, X } from 'lucide-react';
 import {
   RoleDefinition,
   User,
@@ -22,6 +22,8 @@ interface NavbarProps {
   onOpenAuth: () => void;
   onSwitchUser: (user: User) => void;
   onSignOut: () => void;
+  isDarkMode: boolean;
+  onToggleDarkMode: () => void;
 }
 
 export const Navbar: React.FC<NavbarProps> = ({
@@ -34,6 +36,8 @@ export const Navbar: React.FC<NavbarProps> = ({
   onOpenAuth,
   onSwitchUser,
   onSignOut,
+  isDarkMode,
+  onToggleDarkMode,
 }) => {
   const [accountOpen, setAccountOpen] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -131,6 +135,22 @@ export const Navbar: React.FC<NavbarProps> = ({
               <span className="hidden sm:inline">Publish PDF</span>
             </button>
           )}
+
+          {/* Light / Dark Mode Toggle */}
+          <button
+            type="button"
+            onClick={onToggleDarkMode}
+            aria-label={isDarkMode ? 'Switch to light mode' : 'Switch to dark mode'}
+            aria-pressed={isDarkMode}
+            title={isDarkMode ? 'Switch to light mode' : 'Switch to dark mode'}
+            className="inline-flex h-[32px] w-[32px] shrink-0 items-center justify-center rounded-sm border border-[#EBE6DF] bg-[#FAF9F7] text-[#800020] transition-colors hover:border-[#800020]/40 hover:bg-white"
+          >
+            {isDarkMode ? (
+              <Sun className="h-4 w-4" />
+            ) : (
+              <Moon className="h-4 w-4" />
+            )}
+          </button>
 
           {/* Account Click-Toggled Dropdown */}
           <div className="relative" ref={dropdownRef}>
