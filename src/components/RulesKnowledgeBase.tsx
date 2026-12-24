@@ -22,6 +22,13 @@ import {
   UserRound,
 } from 'lucide-react';
 import { SkillsSection } from './SkillsSection';
+import { SpellsTechniquesSection } from './SpellsTechniquesSection';
+import {
+  SPELL_DEFINITIONS,
+  SPELL_TYPES,
+  buildSpellDefinitionCode,
+  buildSpellTypeCode,
+} from '../data/spellTypes';
 import {
   ItemRevision,
   RuleCategory,
@@ -79,6 +86,12 @@ export type RulesSubTab =
   | 'skills-basic'
   | 'skills-extra'
   | 'spells'
+  | 'spells-types'
+  | 'spells-definitions'
+  | 'spells-basic'
+  | 'spells-extra'
+  | 'techniques-basic'
+  | 'techniques-extra'
   | 'armour-calc'
   | 'character-builder'
   | 'alchemy'
@@ -160,7 +173,19 @@ const SUB_TAB_GROUPS: SubTabGroup[] = [
           { id: 'skills-extra', label: 'Extra Skills' },
         ],
       },
-      { id: 'spells', label: 'Spells', icon: Sparkles },
+      {
+        id: 'spells',
+        label: 'Spells & Techniques',
+        icon: Sparkles,
+        children: [
+          { id: 'spells-types', label: 'Spell Casting' },
+          { id: 'spells-definitions', label: 'Definitions' },
+          { id: 'spells-basic', label: 'Basic Spells' },
+          { id: 'spells-extra', label: 'Extra Spells' },
+          { id: 'techniques-basic', label: 'Basic Techniques' },
+          { id: 'techniques-extra', label: 'Extra Techniques' },
+        ],
+      },
     ],
   },
   {
@@ -405,6 +430,14 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
       initialSubTab === 'skills' ||
       initialSubTab === 'skills-basic' ||
       initialSubTab === 'skills-extra',
+    spells:
+      initialSubTab === 'spells' ||
+      initialSubTab === 'spells-types' ||
+      initialSubTab === 'spells-definitions' ||
+      initialSubTab === 'spells-basic' ||
+      initialSubTab === 'spells-extra' ||
+      initialSubTab === 'techniques-basic' ||
+      initialSubTab === 'techniques-extra',
   }));
 
   useEffect(() => {
@@ -415,6 +448,16 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
       initialSubTab === 'skills-extra'
     ) {
       setExpandedMenus((prev) => ({ ...prev, skills: true }));
+    } else if (
+      initialSubTab === 'spells' ||
+      initialSubTab === 'spells-types' ||
+      initialSubTab === 'spells-definitions' ||
+      initialSubTab === 'spells-basic' ||
+      initialSubTab === 'spells-extra' ||
+      initialSubTab === 'techniques-basic' ||
+      initialSubTab === 'techniques-extra'
+    ) {
+      setExpandedMenus((prev) => ({ ...prev, spells: true }));
     }
   }, [initialSubTab]);
 
@@ -446,6 +489,39 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
   const [callSearch, setCallSearch] = useState('');
   const [callType, setCallType] = useState<'All' | 'Direct' | 'Enchantment' | 'Modifier' | 'Response'>('All');
 
+  // Selected Spell Casting / Definitions rule & compact table filters
+  const [selectedSpellTypeId, setSelectedSpellTypeId] = useState<string | null>(null);
+  const [spellRulesSearch, setSpellRulesSearch] = useState('');
+  const [spellRulesCategory, setSpellRulesCategory] = useState<'All' | string>('All');
+  const [spellRulesProposalFilter, setSpellRulesProposalFilter] = useState<
+    'All' | 'WithProposal' | 'Standard'
+  >('All');
+
+  useEffect(() => {
+    setSpellRulesSearch('');
+    setSpellRulesCategory('All');
+    setSpellRulesProposalFilter('All');
+  }, [subTab]);
+
+  const selectedSpellType = useMemo(
+    () =>
+      [...SPELL_TYPES, ...SPELL_DEFINITIONS].find(
+        (st) => st.id === selectedSpellTypeId
+      ) ?? null,
+    [selectedSpellTypeId]
+  );
+
+  useEffect(() => {
+    if (!selectedSpellTypeId) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setSelectedSpellTypeId(null);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [selectedSpellTypeId]);
+
   // Rule Proposal Modal state for Calls & Signals / Alchemy Edit & Deletion Proposals
   const [proposingTarget, setProposingTarget] = useState<{
     name: string;
@@ -454,19 +530,22 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
     damageOrDurationEn?: string;
     descriptionNl: string;
     descriptionEn: string;
-    sourceType?: 'Call' | 'Signal' | 'Herb' | 'Recipe' | 'RuleDeletion';
+    sourceType?: 'Call' | 'Signal' | 'Herb' | 'Recipe' | 'SpellType' | 'RuleDeletion';
     category?: RuleCategory;
     sourceBook?: string;
     materialName?: string;
     affectedMundaneItems?: AffectedMundaneRecipe[];
+    isNew?: boolean;
   } | null>(null);
 
   const [propCode, setPropCode] = useState('');
+  const [propCodeTouched, setPropCodeTouched] = useState(false);
   const [propTitleNl, setPropTitleNl] = useState('');
   const [propTitleEn, setPropTitleEn] = useState('');
   const [propContentNl, setPropContentNl] = useState('');
   const [propContentEn, setPropContentEn] = useState('');
   const [propTags, setPropTags] = useState('');
+  const [propDefCategory, setPropDefCategory] = useState<'Spell Type' | 'Spell Range' | 'Spell Duration'>('Spell Type');
 
   const handleQuickProposalSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -493,6 +572,281 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
   const [inspToConvert, setInspToConvert] = useState(1);
   const [selectedHerbName, setSelectedHerbName] = useState<string | null>(null);
 
+  // Dedicated Alchemy & Herbs Proposal Modal state (New Herb / New Concoction Recipe)
+  const ALCHEMY_BOOK_OPTIONS = [
+    'Genezende Dranken',
+    'Kruiden Elixers',
+    'Magische Elixers',
+    'Hallucinerende Elixers',
+    'Giffen',
+  ] as const;
+  const HERB_PRIMARY_BOOK_OPTIONS = [
+    ...ALCHEMY_BOOK_OPTIONS,
+    'Meerdere boeken',
+    'Genezende & Kruiden C',
+    'Giffen C / Kruiden C',
+    'Magische & Hallucinerende',
+  ] as const;
+  const PRIMARY_HERB_BY_BOOK: Record<string, string> = {
+    'Genezende Dranken': 'Catnip',
+    'Kruiden Elixers': 'Bobost',
+    'Magische Elixers': "Allysa's bane",
+    'Hallucinerende Elixers': "Noden's veil",
+    Giffen: 'Spiderleaf',
+  };
+  const RARE_HERB_BY_BOOK: Record<string, string[]> = {
+    'Genezende Dranken': ["Nimpf's blossom"],
+    'Kruiden Elixers': ["Nimpf's blossom", "Bael'sammon's rose"],
+    'Magische Elixers': ["Oracle's tongue"],
+    'Hallucinerende Elixers': ["Oracle's tongue", "Nimpf's blossom"],
+    Giffen: ["Bael'sammon's rose"],
+  };
+
+  const [alchemyModal, setAlchemyModal] = useState<{
+    mode: 'herb' | 'concoction';
+    isNew: boolean;
+    targetName?: string;
+  } | null>(null);
+
+  // Herb form fields (New & Edit)
+  const [newHerbName, setNewHerbName] = useState('');
+  const [newHerbCode, setNewHerbCode] = useState('');
+  const [newHerbCodeTouched, setNewHerbCodeTouched] = useState(false);
+  const [newHerbRarity, setNewHerbRarity] = useState<'Common' | 'Scarce' | 'Rare'>('Common');
+  const [newHerbPrimaryBook, setNewHerbPrimaryBook] = useState<string>(ALCHEMY_BOOK_OPTIONS[0]);
+  const [newHerbSwapThreshold, setNewHerbSwapThreshold] = useState<string>('3');
+  const [newHerbSwapOverride, setNewHerbSwapOverride] = useState(false);
+  const [newHerbLoreNl, setNewHerbLoreNl] = useState('');
+  const [newHerbLoreEn, setNewHerbLoreEn] = useState('');
+
+  // New Concoction Recipe form fields
+  const [newAlcName, setNewAlcName] = useState('');
+  const [newAlcCode, setNewAlcCode] = useState('');
+  const [newAlcCodeTouched, setNewAlcCodeTouched] = useState(false);
+  const [newAlcBook, setNewAlcBook] = useState<string>(ALCHEMY_BOOK_OPTIONS[0]);
+  const [newAlcTier, setNewAlcTier] = useState<'A' | 'B' | 'C'>('A');
+  const [newAlcInsp, setNewAlcInsp] = useState('1');
+  const [newAlcHerbs, setNewAlcHerbs] = useState<Array<{ name: string; qty: number }>>([]);
+  const [newAlcHerbSearch, setNewAlcHerbSearch] = useState('');
+  const [newAlcPickHerb, setNewAlcPickHerb] = useState<string>(HERBS_DATA[0].name);
+  const [newAlcPickQty, setNewAlcPickQty] = useState<number>(1);
+  const [newAlcEffectNl, setNewAlcEffectNl] = useState('');
+  const [newAlcEffectEn, setNewAlcEffectEn] = useState('');
+
+  const buildNewHerbCode = (name: string) => {
+    const slug = name.replace(/[^A-Za-z0-9]/g, '').toUpperCase().slice(0, 10);
+    return slug ? `VA-HERB-NEW-${slug}` : 'VA-HERB-NEW-CUSTOM';
+  };
+
+  const buildNewAlcCode = (name: string) => {
+    const slug = name.replace(/[^A-Za-z0-9]/g, '').toUpperCase().slice(0, 10);
+    return slug ? `VA-ALC-NEW-${slug}` : 'VA-ALC-NEW-RECIPE';
+  };
+
+  const buildEditHerbCode = (name: string) =>
+    `VA-HERB-${name.replace(/[^A-Za-z0-9]/g, '').toUpperCase().slice(0, 8)}`;
+
+  const defaultSwapForRarity = (rarity: 'Common' | 'Scarce' | 'Rare') =>
+    rarity === 'Common' ? '3' : '';
+
+  const openNewHerbModal = () => {
+    const defaultBook =
+      alchemyBook !== 'All' &&
+      ALCHEMY_BOOK_OPTIONS.includes(alchemyBook as (typeof ALCHEMY_BOOK_OPTIONS)[number])
+        ? alchemyBook
+        : ALCHEMY_BOOK_OPTIONS[0];
+    setNewHerbName('');
+    setNewHerbCode('VA-HERB-NEW-CUSTOM');
+    setNewHerbCodeTouched(false);
+    setNewHerbRarity('Common');
+    setNewHerbPrimaryBook(defaultBook);
+    setNewHerbSwapThreshold('3');
+    setNewHerbSwapOverride(false);
+    setNewHerbLoreNl('');
+    setNewHerbLoreEn('');
+    setAlchemyModal({ mode: 'herb', isNew: true });
+  };
+
+  const openEditHerbModal = (herb: (typeof HERBS_DATA)[number]) => {
+    const defaultSwap = defaultSwapForRarity(herb.rarity);
+    const currentSwap =
+      herb.replacesInspirationAt !== null ? String(herb.replacesInspirationAt) : '';
+    setNewHerbName(herb.name);
+    setNewHerbCode(buildEditHerbCode(herb.name));
+    setNewHerbCodeTouched(true);
+    setNewHerbRarity(herb.rarity);
+    setNewHerbPrimaryBook(herb.primaryBook);
+    setNewHerbSwapThreshold(currentSwap);
+    setNewHerbSwapOverride(currentSwap !== defaultSwap);
+    setNewHerbLoreNl(herb.loreNl);
+    setNewHerbLoreEn(herb.loreEn);
+    setAlchemyModal({ mode: 'herb', isNew: false, targetName: herb.name });
+  };
+
+  const buildEditAlcCode = (name: string) =>
+    `VA-ALC-${name.replace(/[^A-Za-z0-9]/g, '').toUpperCase().slice(0, 8)}`;
+
+  const parseRecipeHerbs = (herbs: string[]): Array<{ name: string; qty: number }> =>
+    herbs
+      .map((entry) => {
+        const match = entry.trim().match(/^(\d+)\s+(.+)$/);
+        if (match) {
+          return { qty: Math.max(1, Number(match[1]) || 1), name: match[2].trim() };
+        }
+        return { qty: 1, name: entry.trim() };
+      })
+      .filter((h) => Boolean(h.name));
+
+  const openNewConcoctionModal = () => {
+    const defaultBook =
+      alchemyBook !== 'All' &&
+      ALCHEMY_BOOK_OPTIONS.includes(alchemyBook as (typeof ALCHEMY_BOOK_OPTIONS)[number])
+        ? alchemyBook
+        : ALCHEMY_BOOK_OPTIONS[0];
+    const defaultTier = alchemyTier !== 'All' ? alchemyTier : 'A';
+    const primaryHerb = PRIMARY_HERB_BY_BOOK[defaultBook] ?? HERBS_DATA[0].name;
+    setNewAlcName('');
+    setNewAlcCode('VA-ALC-NEW-RECIPE');
+    setNewAlcCodeTouched(false);
+    setNewAlcBook(defaultBook);
+    setNewAlcTier(defaultTier);
+    setNewAlcInsp('1');
+    setNewAlcHerbs([{ name: primaryHerb, qty: 1 }]);
+    setNewAlcHerbSearch('');
+    setNewAlcPickHerb(primaryHerb);
+    setNewAlcPickQty(1);
+    setNewAlcEffectNl('');
+    setNewAlcEffectEn('');
+    setAlchemyModal({ mode: 'concoction', isNew: true });
+  };
+
+  const openEditConcoctionModal = (rec: (typeof ALCHEMY_RECIPES)[number]) => {
+    const primaryHerb = PRIMARY_HERB_BY_BOOK[rec.book] ?? HERBS_DATA[0].name;
+    setNewAlcName(rec.name);
+    setNewAlcCode(buildEditAlcCode(rec.name));
+    setNewAlcCodeTouched(true);
+    setNewAlcBook(rec.book);
+    setNewAlcTier(rec.tier);
+    setNewAlcInsp(String(rec.inspiration));
+    setNewAlcHerbs(parseRecipeHerbs(rec.herbs));
+    setNewAlcHerbSearch('');
+    setNewAlcPickHerb(primaryHerb);
+    setNewAlcPickQty(1);
+    setNewAlcEffectNl(rec.effectNl);
+    setNewAlcEffectEn(rec.effectEn);
+    setAlchemyModal({ mode: 'concoction', isNew: false, targetName: rec.name });
+  };
+
+  const addHerbToConcoction = (herbName: string, qty: number) => {
+    if (!herbName) return;
+    const safeQty = Math.max(1, Math.floor(qty || 1));
+    setNewAlcHerbs((prev) => {
+      const idx = prev.findIndex((h) => h.name.toLowerCase() === herbName.toLowerCase());
+      if (idx >= 0) {
+        return prev.map((h, i) => (i === idx ? { ...h, qty: Math.min(99, h.qty + safeQty) } : h));
+      }
+      return [...prev, { name: herbName, qty: Math.min(99, safeQty) }];
+    });
+  };
+
+  const updateConcoctionHerbQty = (herbName: string, delta: number) => {
+    setNewAlcHerbs((prev) =>
+      prev
+        .map((h) =>
+          h.name === herbName ? { ...h, qty: Math.min(99, h.qty + delta) } : h
+        )
+        .filter((h) => h.qty > 0)
+    );
+  };
+
+  const handleAlchemyProposalSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!alchemyModal) return;
+
+    if (alchemyModal.mode === 'herb') {
+      const cleanName = newHerbName.trim();
+      const cleanLoreNl = newHerbLoreNl.trim();
+      if (!cleanName || !cleanLoreNl) return;
+      const swapNum =
+        newHerbSwapThreshold.trim() && Number(newHerbSwapThreshold) > 0
+          ? Math.floor(Number(newHerbSwapThreshold))
+          : null;
+      const contentNl = `Zeldzaamheid: ${newHerbRarity}\nPrimair boek: ${newHerbPrimaryBook}\nInspiratie-ruil: ${
+        swapNum ? `${swapNum}:1` : 'Niet ruilbaar'
+      }\n\n${cleanLoreNl}`;
+      const contentEn = `Rarity: ${newHerbRarity}\nPrimary book: ${getBookEn(
+        newHerbPrimaryBook
+      )}\nInspiration swap: ${
+        swapNum ? `${swapNum}:1` : 'Not swappable'
+      }\n\n${newHerbLoreEn.trim() || cleanLoreNl}`;
+      onCreateItem({
+        code:
+          newHerbCode.trim().toUpperCase() ||
+          (alchemyModal.isNew
+            ? buildNewHerbCode(cleanName)
+            : buildEditHerbCode(alchemyModal.targetName ?? cleanName)),
+        titleNl: alchemyModal.isNew ? `Nieuw Kruid: ${cleanName}` : cleanName,
+        titleEn: alchemyModal.isNew ? `New Herb: ${cleanName}` : cleanName,
+        category: 'Alchemie',
+        sourceBook: 'Alchemie & Kruiden V07-Draft',
+        version: 'V07-Draft',
+        contentNl,
+        contentEn,
+        tags: alchemyModal.isNew
+          ? [cleanName, 'Magical Herbs', newHerbPrimaryBook, 'Alchemie', 'New Herb']
+          : Array.from(
+              new Set([
+                alchemyModal.targetName ?? cleanName,
+                cleanName,
+                'Magical Herbs',
+                newHerbPrimaryBook,
+                'Alchemie',
+              ])
+            ),
+      });
+      setAlchemyModal(null);
+      return;
+    }
+
+    const cleanName = newAlcName.trim();
+    const cleanEffectNl = newAlcEffectNl.trim();
+    if (!cleanName || !cleanEffectNl) return;
+    const inspCost = Math.max(0, Math.floor(Number(newAlcInsp) || 0));
+    const herbStrings = newAlcHerbs.map((h) => `${h.qty} ${h.name}`);
+    const contentNl = `Boek: ${newAlcBook} · Tier ${newAlcTier}\nInspiratie: ${inspCost}\nKruiden: ${
+      herbStrings.length > 0 ? herbStrings.join(', ') : 'Geen'
+    }\n\n${cleanEffectNl}`;
+    const contentEn = `Book: ${getBookEn(newAlcBook)} · Tier ${newAlcTier}\nInspiration: ${inspCost}\nHerbs: ${
+      herbStrings.length > 0 ? herbStrings.join(', ') : 'None'
+    }\n\n${newAlcEffectEn.trim() || cleanEffectNl}`;
+    onCreateItem({
+      code:
+        newAlcCode.trim().toUpperCase() ||
+        (alchemyModal.isNew
+          ? buildNewAlcCode(cleanName)
+          : buildEditAlcCode(alchemyModal.targetName ?? cleanName)),
+      titleNl: alchemyModal.isNew ? `Nieuw Recept: ${cleanName}` : cleanName,
+      titleEn: alchemyModal.isNew ? `New Concoction Recipe: ${cleanName}` : cleanName,
+      category: 'Alchemie',
+      sourceBook: `${newAlcBook} (${newAlcTier})`,
+      version: 'V07-Draft',
+      contentNl,
+      contentEn,
+      tags: Array.from(
+        new Set([
+          ...(alchemyModal.targetName ? [alchemyModal.targetName] : []),
+          cleanName,
+          'Concoction Recipes',
+          newAlcBook,
+          'Alchemie',
+          ...(alchemyModal.isNew ? ['New Concoction Recipe'] : []),
+          ...newAlcHerbs.map((h) => h.name),
+        ])
+      ),
+    });
+    setAlchemyModal(null);
+  };
+
   // Crafting & Imbues State
   const [materialSearch, setMaterialSearch] = useState('');
   const [materialBook, setMaterialBook] = useState<'All' | string>('All');
@@ -511,6 +865,66 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
     () => items.filter((item) => canInspectItem(item, currentUser, roleDefinitions, revisions)),
     [items, currentUser, roleDefinitions, revisions]
   );
+
+  const allAvailableHerbs = useMemo(() => {
+    const base = HERBS_DATA.map((h) => ({
+      name: h.name,
+      rarity: h.rarity as string,
+      primaryBook: h.primaryBook,
+      replacesInspirationAt: h.replacesInspirationAt,
+      isPending: false,
+    }));
+    const existingNames = new Set(base.map((h) => h.name.toLowerCase()));
+    const proposedHerbs = inspectableItems
+      .filter(
+        (item) =>
+          item.code.toUpperCase().startsWith('VA-HERB-NEW-') &&
+          (item.status === 'Draft' || item.status === 'Under Review')
+      )
+      .map((item) => {
+        const cleanName = item.titleNl.replace(/^Nieuw Kruid:\s*/i, '').trim();
+        const rarityMatch = item.contentNl.match(/^Zeldzaamheid:\s*(.+)$/m);
+        const bookMatch = item.contentNl.match(/^Primair boek:\s*(.+)$/m);
+        return {
+          name: cleanName,
+          rarity: rarityMatch ? rarityMatch[1].trim() : 'Proposed',
+          primaryBook: bookMatch ? bookMatch[1].trim() : item.sourceBook,
+          replacesInspirationAt: null as number | null,
+          isPending: true,
+        };
+      })
+      .filter((h) => h.name && !existingNames.has(h.name.toLowerCase()));
+    return [...base, ...proposedHerbs];
+  }, [inspectableItems]);
+
+  const smartHerbGroups = useMemo(() => {
+    const q = newAlcHerbSearch.trim().toLowerCase();
+    const matchesSearch = (h: (typeof allAvailableHerbs)[number]) =>
+      !q ||
+      h.name.toLowerCase().includes(q) ||
+      h.rarity.toLowerCase().includes(q) ||
+      h.primaryBook.toLowerCase().includes(q);
+    const filtered = allAvailableHerbs.filter(matchesSearch);
+    const primaryName = PRIMARY_HERB_BY_BOOK[newAlcBook];
+    const rareNames = RARE_HERB_BY_BOOK[newAlcBook] ?? [];
+
+    const isSuggested = (h: (typeof allAvailableHerbs)[number]) =>
+      h.name === primaryName ||
+      h.primaryBook === newAlcBook ||
+      (newAlcTier === 'C' && rareNames.includes(h.name)) ||
+      (h.rarity === 'Scarce' && newAlcTier !== 'A');
+
+    const suggested = filtered
+      .filter(isSuggested)
+      .sort((a, b) => {
+        if (a.name === primaryName) return -1;
+        if (b.name === primaryName) return 1;
+        const order: Record<string, number> = { Common: 0, Scarce: 1, Rare: 2, Proposed: 3 };
+        return (order[a.rarity] ?? 9) - (order[b.rarity] ?? 9);
+      });
+    const others = filtered.filter((h) => !isSuggested(h));
+    return { suggested, others, flat: [...suggested, ...others] };
+  }, [allAvailableHerbs, newAlcBook, newAlcTier, newAlcHerbSearch]);
 
   const editions = useMemo(() => {
     if (!canSeeRulesIndex) return ['All'];
@@ -1276,18 +1690,19 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
   }, [isCommitteeUser, inspectableItems]);
 
   useEffect(() => {
-    if (!selectedMaterialName && !selectedImbueName && !craftingModal && !imbueModal) return;
+    if (!selectedMaterialName && !selectedImbueName && !craftingModal && !imbueModal && !alchemyModal) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setSelectedMaterialName(null);
         setSelectedImbueName(null);
         setCraftingModal(null);
         setImbueModal(null);
+        setAlchemyModal(null);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [selectedMaterialName, selectedImbueName, craftingModal, imbueModal]);
+  }, [selectedMaterialName, selectedImbueName, craftingModal, imbueModal, alchemyModal]);
 
   const filteredCalls = useMemo(() => {
     const q = callSearch.trim().toLowerCase();
@@ -1485,7 +1900,7 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
                             {children.map((child) => {
                               const childActive =
                                 subTab === child.id ||
-                                (subTab === 'skills' && child.id === 'skills-basic');
+                                (subTab === id && child.id === children[0].id);
                               return (
                                 <li key={child.id}>
                                   <button
@@ -1537,21 +1952,602 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
 
       {/* Skills: Basic & Extra */}
       {(subTab === 'skills' || subTab === 'skills-basic') && (
-        <SkillsSection category="basic" />
+        <SkillsSection
+          category="basic"
+          currentUser={currentUser}
+          canPropose={canPropose}
+          inspectableItems={inspectableItems}
+          onCreateItem={onCreateItem}
+          onOpenProposal={(ruleId) => setSelectedRuleId(ruleId)}
+        />
       )}
-      {subTab === 'skills-extra' && <SkillsSection category="extra" />}
+      {subTab === 'skills-extra' && (
+        <SkillsSection
+          category="extra"
+          currentUser={currentUser}
+          canPropose={canPropose}
+          inspectableItems={inspectableItems}
+          onCreateItem={onCreateItem}
+          onOpenProposal={(ruleId) => setSelectedRuleId(ruleId)}
+        />
+      )}
 
-      {/* Spells (basic setup) */}
-      {subTab === 'spells' && (
-        <div className="rounded-sm border border-[#EBE6DF] bg-[#FAF9F7] px-6 py-16 text-center">
-          <Sparkles className="mx-auto h-7 w-7 text-[#800020]/70" />
-          <h2 className="mt-3 font-serif text-xl font-semibold text-[#1C1917]">
-            Spells
-          </h2>
-          <p className="mx-auto mt-1.5 max-w-md text-xs leading-relaxed text-[#6B6560]">
-            This tab is ready for the spells catalog. Spell schools, levels, costs, and effects will be added here next.
-          </p>
-        </div>
+      {/* Spells & Techniques: Spell Casting & Definitions compact tables */}
+      {(subTab === 'spells' ||
+        subTab === 'spells-types' ||
+        subTab === 'spells-definitions') && (() => {
+        const isDefinitions = subTab === 'spells-definitions';
+        const sectionTitle = isDefinitions ? 'Definitions' : 'Spell Casting';
+        const entries = isDefinitions ? SPELL_DEFINITIONS : SPELL_TYPES;
+        const codeBuilder = isDefinitions
+          ? buildSpellDefinitionCode
+          : buildSpellTypeCode;
+
+        const isCommittee = currentUser.roles.includes('Committee');
+        const spellTypeProposalMap = new Map(
+          entries.map((st) => {
+            const editCode = codeBuilder(st.name, false, st.ruleCategory);
+            const delCode = codeBuilder(st.name, true, st.ruleCategory);
+            const match =
+              inspectableItems.find((item) => {
+                const codeUpper = item.code.toUpperCase();
+                return (
+                  (codeUpper === editCode || codeUpper === delCode) &&
+                  (item.status === 'Under Review' || item.status === 'Draft')
+                );
+              }) ?? null;
+            return [st.id, match];
+          })
+        );
+        const showActionsCol =
+          isCommittee || Array.from(spellTypeProposalMap.values()).some(Boolean);
+
+        const ruleCategoryOptions = Array.from(
+          new Set(entries.map((entry) => entry.ruleCategory))
+        );
+        const searchLower = spellRulesSearch.trim().toLowerCase();
+        const filteredEntries = entries.filter((st) => {
+          if (
+            spellRulesCategory !== 'All' &&
+            st.ruleCategory !== spellRulesCategory
+          ) {
+            return false;
+          }
+          const hasProposal = Boolean(spellTypeProposalMap.get(st.id));
+          if (spellRulesProposalFilter === 'WithProposal' && !hasProposal) {
+            return false;
+          }
+          if (spellRulesProposalFilter === 'Standard' && hasProposal) {
+            return false;
+          }
+          if (!searchLower) return true;
+          return (
+            st.name.toLowerCase().includes(searchLower) ||
+            (st.nameEn && st.nameEn.toLowerCase().includes(searchLower)) ||
+            st.ruleCategory.toLowerCase().includes(searchLower) ||
+            st.summaryNl.toLowerCase().includes(searchLower) ||
+            st.summaryEn.toLowerCase().includes(searchLower) ||
+            st.descriptionNl.toLowerCase().includes(searchLower) ||
+            st.descriptionEn.toLowerCase().includes(searchLower)
+          );
+        });
+        const hasActiveFilters =
+          spellRulesSearch.trim().length > 0 ||
+          spellRulesCategory !== 'All' ||
+          spellRulesProposalFilter !== 'All';
+
+        return (
+          <div className="space-y-6">
+            <div className="flex flex-wrap items-end justify-between gap-3 border-b border-[#EBE6DF] pb-5">
+              <div>
+                <p className="font-mono text-[11px] uppercase tracking-[0.14em] text-[#800020]">
+                  01 · Core Rules · Spells &amp; Techniques
+                </p>
+                <h2 className="mt-1 font-serif text-3xl font-semibold text-[#1C1917]">
+                  {sectionTitle}
+                </h2>
+                <p className="mt-1 text-xs text-[#6B6560]">
+                  Select any row to view the full bilingual rule text.
+                </p>
+              </div>
+              {canPropose && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (isDefinitions) {
+                      setPropDefCategory('Spell Type');
+                      setProposingTarget({
+                        name: 'New Definition',
+                        descriptionNl: '',
+                        descriptionEn: '',
+                        sourceType: 'SpellType',
+                        category: 'Spreuken & Technieken',
+                        sourceBook: 'Definitions — Spell Type V07-Draft',
+                        isNew: true,
+                      });
+                      setPropCode('VA-DEF-NEW-ITEM');
+                      setPropCodeTouched(false);
+                      setPropTitleNl('');
+                      setPropTitleEn('');
+                      setPropContentNl('');
+                      setPropContentEn('');
+                      setPropTags('Definitions, Spell Type, Spreuken & Technieken, New Definition');
+                    } else {
+                      setProposingTarget({
+                        name: 'New Spell Casting Rule',
+                        descriptionNl: '',
+                        descriptionEn: '',
+                        sourceType: 'SpellType',
+                        category: 'Spreuken & Technieken',
+                        sourceBook: 'Spell Casting — General V07-Draft',
+                        isNew: true,
+                      });
+                      setPropCode('VA-SPT-NEW-RULE');
+                      setPropCodeTouched(false);
+                      setPropTitleNl('');
+                      setPropTitleEn('');
+                      setPropContentNl('');
+                      setPropContentEn('');
+                      setPropTags('Spell Casting, General, Spreuken & Technieken, New Rule');
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-sm bg-[#800020] px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-[#66001A]"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  <span>{isDefinitions ? 'Propose new Definition' : 'Propose new Item'}</span>
+                </button>
+              )}
+            </div>
+
+            {isDefinitions && (
+              <div className="rounded-sm border border-[#EBE6DF] bg-[#FAF9F7] px-6 py-4 space-y-3">
+                <div className="space-y-1">
+                  <p className="text-sm leading-relaxed text-[#1C1917]">
+                    Er zijn 5 verschillende typen spreuken. Een spreuk is altijd van 1 of meerdere types.
+                  </p>
+                  <p className="text-xs italic leading-relaxed text-[#6B6560]">
+                    There are 5 different spell types. A spell always belongs to 1 or more types.
+                  </p>
+                </div>
+                <div className="space-y-1 border-t border-[#EBE6DF] pt-3">
+                  <p className="text-sm leading-relaxed text-[#1C1917]">
+                    Er zijn 3 verschillende afstanden waarop spreuken kunnen werken.
+                  </p>
+                  <p className="text-xs italic leading-relaxed text-[#6B6560]">
+                    There are 3 different ranges at which spells can take effect.
+                  </p>
+                </div>
+              </div>
+            )}
+
+            {/* Search & Filter Bar */}
+            <div className="grid grid-cols-1 gap-2.5 rounded-sm border border-[#EBE6DF] bg-[#FAF9F7] p-3 md:grid-cols-12">
+              <div className="relative md:col-span-6">
+                <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#A8A29E]" />
+                <input
+                  type="text"
+                  value={spellRulesSearch}
+                  onChange={(e) => setSpellRulesSearch(e.target.value)}
+                  placeholder={
+                    isDefinitions
+                      ? 'Search definitions or summary...'
+                      : 'Search spell casting rules or summary...'
+                  }
+                  aria-label={`Search ${sectionTitle}`}
+                  className="w-full rounded-sm border border-[#EBE6DF] bg-white py-1.5 pl-8 pr-3 text-sm text-[#1C1917] placeholder:text-[#A8A29E] focus:border-[#800020] focus:outline-none"
+                />
+              </div>
+
+              <div className="md:col-span-3">
+                <select
+                  value={spellRulesCategory}
+                  onChange={(e) => setSpellRulesCategory(e.target.value)}
+                  aria-label="Filter by rule category"
+                  className="w-full rounded-sm border border-[#EBE6DF] bg-white px-2.5 py-1.5 text-sm text-[#1C1917] focus:border-[#800020] focus:outline-none"
+                >
+                  <option value="All">All rule categories</option>
+                  {ruleCategoryOptions.map((cat) => (
+                    <option key={cat} value={cat}>
+                      {cat}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="md:col-span-3">
+                <select
+                  value={spellRulesProposalFilter}
+                  onChange={(e) =>
+                    setSpellRulesProposalFilter(
+                      e.target.value as 'All' | 'WithProposal' | 'Standard'
+                    )
+                  }
+                  aria-label="Filter by proposal status"
+                  className="w-full rounded-sm border border-[#EBE6DF] bg-white px-2.5 py-1.5 text-sm text-[#1C1917] focus:border-[#800020] focus:outline-none"
+                >
+                  <option value="All">All statuses</option>
+                  <option value="WithProposal">With active proposal</option>
+                  <option value="Standard">No active proposal</option>
+                </select>
+              </div>
+            </div>
+
+            {hasActiveFilters && (
+              <div className="flex items-center justify-between text-xs text-[#6B6560]">
+                <span>
+                  Showing <strong className="text-[#1C1917]">{filteredEntries.length}</strong> of{' '}
+                  {entries.length} {entries.length === 1 ? 'rule' : 'rules'}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSpellRulesSearch('');
+                    setSpellRulesCategory('All');
+                    setSpellRulesProposalFilter('All');
+                  }}
+                  className="inline-flex items-center gap-1 font-mono text-[11px] font-medium text-[#800020] hover:underline"
+                >
+                  <RotateCcw className="h-3 w-3" />
+                  <span>Reset filters</span>
+                </button>
+              </div>
+            )}
+
+            {/* Compact Table */}
+            <div className="overflow-x-auto rounded-sm border border-[#EBE6DF] bg-white">
+              <table className="w-full min-w-[680px] border-collapse text-left text-sm">
+                <thead>
+                  <tr className="border-b border-[#EBE6DF] bg-[#FAF9F7] font-mono text-[10px] uppercase tracking-wider text-[#6B6560]">
+                    <th className="py-2 pl-4 pr-3 font-semibold">Rule (NL / EN)</th>
+                    <th className="px-3 py-2 font-semibold">Rule Category</th>
+                    <th className="px-3 py-2 font-semibold">Summary (NL / EN)</th>
+                    {showActionsCol && (
+                      <th className="px-3 py-2 font-semibold">Actions</th>
+                    )}
+                    <th className="w-8 py-2 pr-3" aria-label="Open rule details" />
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#EBE6DF]">
+                  {filteredEntries.length === 0 ? (
+                    <tr>
+                      <td
+                        colSpan={showActionsCol ? 5 : 4}
+                        className="px-6 py-10 text-center text-xs text-[#6B6560]"
+                      >
+                        No rules match the current filters.
+                      </td>
+                    </tr>
+                  ) : (
+                    filteredEntries.map((spellType) => {
+                    const editCode = codeBuilder(spellType.name, false, spellType.ruleCategory);
+                    const delCode = codeBuilder(spellType.name, true, spellType.ruleCategory);
+                    const specificRule = spellTypeProposalMap.get(spellType.id) ?? null;
+
+                    return (
+                      <tr
+                        key={spellType.id}
+                        onClick={() => setSelectedSpellTypeId(spellType.id)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            setSelectedSpellTypeId(spellType.id);
+                          }
+                        }}
+                        tabIndex={0}
+                        role="button"
+                        aria-label={`View details for ${spellType.name}`}
+                        className="group cursor-pointer transition-colors hover:bg-[#FAF9F7] focus:bg-[#FAF9F7] focus:outline-none"
+                      >
+                        <td className="max-w-[230px] py-2.5 pl-4 pr-3">
+                          <p className="font-medium text-[#1C1917] group-hover:text-[#800020]">
+                            {spellType.name}
+                          </p>
+                          {spellType.nameEn && spellType.nameEn !== spellType.name && (
+                            <p className="font-mono text-[11px] italic text-[#6B6560]">
+                              {spellType.nameEn}
+                            </p>
+                          )}
+                        </td>
+                        <td className="whitespace-nowrap px-3 py-2.5 font-mono text-xs text-[#6B6560]">
+                          {spellType.ruleCategory}
+                        </td>
+                        <td className="px-3 py-2.5 text-xs leading-relaxed">
+                          <p className="text-[#444444]">{spellType.summaryNl}</p>
+                          <p className="mt-0.5 italic text-[#6B6560]">{spellType.summaryEn}</p>
+                        </td>
+                        {showActionsCol && (
+                          <td
+                            className="whitespace-nowrap px-3 py-2.5 text-xs"
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            <div className="flex items-center gap-1.5">
+                              {isCommittee && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setProposingTarget({
+                                      name: spellType.name,
+                                      descriptionNl: spellType.descriptionNl,
+                                      descriptionEn: spellType.descriptionEn,
+                                      sourceType: 'SpellType',
+                                      category: 'Spreuken & Technieken',
+                                      sourceBook: `${sectionTitle} — ${spellType.ruleCategory} V07-Draft`,
+                                    });
+                                    setPropCode(editCode);
+                                    setPropCodeTouched(true);
+                                    setPropTitleNl(spellType.name);
+                                    setPropTitleEn(spellType.nameEn ?? spellType.name);
+                                    setPropContentNl(spellType.descriptionNl);
+                                    setPropContentEn(spellType.descriptionEn);
+                                    setPropTags(
+                                      `${spellType.name}, ${sectionTitle}, ${spellType.ruleCategory}, Spreuken & Technieken`
+                                    );
+                                  }}
+                                  className="inline-flex items-center gap-1 rounded-sm border border-[#EBE6DF] bg-white px-2 py-1 text-[10px] font-medium text-[#6B6560] transition-colors hover:border-[#800020]/40 hover:text-[#800020]"
+                                  title="Propose rule change"
+                                >
+                                  <Pencil className="h-3 w-3" />
+                                  <span>Edit</span>
+                                </button>
+                              )}
+                              {isCommittee && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setProposingTarget({
+                                      name: `${spellType.name} Removal`,
+                                      descriptionNl: spellType.descriptionNl,
+                                      descriptionEn: spellType.descriptionEn,
+                                      sourceType: 'RuleDeletion',
+                                      category: 'Spreuken & Technieken',
+                                      sourceBook: `${sectionTitle} — ${spellType.ruleCategory} V07-Draft`,
+                                    });
+                                    setPropCode(delCode);
+                                    setPropTitleNl(`Verwijderingsvoorstel: ${spellType.name}`);
+                                    setPropTitleEn(`Removal proposal: ${spellType.name}`);
+                                    setPropContentNl(
+                                      `Voorstel om regel "${spellType.name}" (${spellType.ruleCategory}) te verwijderen.\n\nHuidige tekst:\n${spellType.descriptionNl}`
+                                    );
+                                    setPropContentEn(
+                                      `Proposal to remove rule "${spellType.name}" (${spellType.ruleCategory}).\n\nCurrent text:\n${spellType.descriptionEn}`
+                                    );
+                                    setPropTags(
+                                      `${spellType.name}, ${sectionTitle}, ${spellType.ruleCategory}, Removal Proposal, Spreuken & Technieken`
+                                    );
+                                  }}
+                                  className="inline-flex items-center gap-1 rounded-sm border border-[#EBE6DF] bg-white px-2 py-1 text-[10px] font-medium text-[#6B6560] transition-colors hover:border-[#DC2626]/40 hover:text-[#DC2626]"
+                                  title="Propose deletion"
+                                >
+                                  <Trash2 className="h-3 w-3" />
+                                  <span>Delete</span>
+                                </button>
+                              )}
+                              {specificRule && (
+                                <button
+                                  type="button"
+                                  onClick={() => setSelectedRuleId(specificRule.id)}
+                                  className="inline-flex items-center gap-1 rounded-sm border border-[#D97706]/40 bg-[#D97706]/10 px-2 py-1 text-[10px] font-semibold text-[#B45309] transition-colors hover:bg-[#D97706]/20"
+                                  title="Open proposal modal"
+                                >
+                                  <span>
+                                    Proposal ({specificRule.status === 'Draft' ? 'Draft' : 'In Review'})
+                                  </span>
+                                </button>
+                              )}
+                            </div>
+                          </td>
+                        )}
+                        <td className="py-2.5 pr-3 text-right">
+                          <ChevronRight className="inline-block h-4 w-4 text-[#A8A29E] transition-colors group-hover:text-[#800020]" />
+                        </td>
+                      </tr>
+                    );
+                  })
+                  )}
+                </tbody>
+              </table>
+            </div>
+
+            {/* Detail Modal */}
+            {selectedSpellType && (() => {
+              const editCode = codeBuilder(selectedSpellType.name, false, selectedSpellType.ruleCategory);
+              const delCode = codeBuilder(selectedSpellType.name, true, selectedSpellType.ruleCategory);
+              const matchingProposals = inspectableItems.filter((item) => {
+                const codeUpper = item.code.toUpperCase();
+                return codeUpper === editCode || codeUpper === delCode;
+              });
+              const specificRule =
+                matchingProposals.find(
+                  (item) => item.status === 'Under Review' || item.status === 'Draft'
+                ) ?? null;
+
+              return (
+                <div
+                  className="fixed inset-0 z-50 flex items-center justify-center bg-[#1C1917]/50 p-4 backdrop-blur-[1px]"
+                  onClick={() => setSelectedSpellTypeId(null)}
+                >
+                  <div
+                    role="dialog"
+                    aria-modal="true"
+                    aria-labelledby="spell-casting-modal-title"
+                    className="flex max-h-[85vh] w-full max-w-2xl flex-col overflow-hidden rounded-sm border border-[#EBE6DF] bg-white shadow-xl"
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    <div className="flex items-start justify-between gap-4 border-b border-[#EBE6DF] bg-[#FAF9F7] px-6 py-4">
+                      <div className="space-y-0.5">
+                        <p className="font-mono text-[10px] uppercase tracking-[0.14em] text-[#800020]">
+                          {sectionTitle} · {selectedSpellType.ruleCategory}
+                        </p>
+                        <h3
+                          id="spell-casting-modal-title"
+                          className="font-serif text-2xl font-semibold text-[#1C1917]"
+                        >
+                          {selectedSpellType.name}
+                        </h3>
+                        {selectedSpellType.nameEn &&
+                          selectedSpellType.nameEn !== selectedSpellType.name && (
+                            <p className="font-mono text-xs italic text-[#6B6560]">
+                              {selectedSpellType.nameEn}
+                            </p>
+                          )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedSpellTypeId(null)}
+                        aria-label="Close rule details"
+                        className="rounded-sm border border-[#EBE6DF] bg-white p-1.5 text-[#6B6560] transition-colors hover:border-[#800020]/40 hover:text-[#1C1917]"
+                      >
+                        <X className="h-4 w-4" />
+                      </button>
+                    </div>
+
+                    <div className="overflow-y-auto px-6 py-5 space-y-4">
+                      <p className="whitespace-pre-line text-sm leading-relaxed text-[#444444]">
+                        {selectedSpellType.descriptionNl}
+                      </p>
+                      {selectedSpellType.descriptionEn && (
+                        <p className="whitespace-pre-line border-t border-[#EBE6DF] pt-4 text-xs italic leading-relaxed text-[#6B6560]">
+                          {selectedSpellType.descriptionEn}
+                        </p>
+                      )}
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#EBE6DF] bg-[#FAF9F7] px-6 py-3">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {isCommittee && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSelectedSpellTypeId(null);
+                              setProposingTarget({
+                                name: selectedSpellType.name,
+                                descriptionNl: selectedSpellType.descriptionNl,
+                                descriptionEn: selectedSpellType.descriptionEn,
+                                sourceType: 'SpellType',
+                                category: 'Spreuken & Technieken',
+                                sourceBook: `${sectionTitle} — ${selectedSpellType.ruleCategory} V07-Draft`,
+                              });
+                              setPropCode(editCode);
+                              setPropTitleNl(selectedSpellType.name);
+                              setPropTitleEn(selectedSpellType.nameEn ?? selectedSpellType.name);
+                              setPropContentNl(selectedSpellType.descriptionNl);
+                              setPropContentEn(selectedSpellType.descriptionEn);
+                              setPropTags(
+                                `${selectedSpellType.name}, ${sectionTitle}, ${selectedSpellType.ruleCategory}, Spreuken & Technieken`
+                              );
+                            }}
+                            className="inline-flex items-center gap-1 rounded-sm border border-[#EBE6DF] bg-white px-2.5 py-1.5 text-xs font-medium text-[#6B6560] transition-colors hover:border-[#800020]/40 hover:text-[#800020]"
+                          >
+                            <Pencil className="h-3.5 w-3.5" />
+                            <span>Edit</span>
+                          </button>
+                        )}
+                        {isCommittee && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSelectedSpellTypeId(null);
+                              setProposingTarget({
+                                name: `${selectedSpellType.name} Removal`,
+                                descriptionNl: selectedSpellType.descriptionNl,
+                                descriptionEn: selectedSpellType.descriptionEn,
+                                sourceType: 'RuleDeletion',
+                                category: 'Spreuken & Technieken',
+                                sourceBook: `${sectionTitle} — ${selectedSpellType.ruleCategory} V07-Draft`,
+                              });
+                              setPropCode(delCode);
+                              setPropTitleNl(`Verwijderingsvoorstel: ${selectedSpellType.name}`);
+                              setPropTitleEn(`Removal proposal: ${selectedSpellType.name}`);
+                              setPropContentNl(
+                                `Voorstel om regel "${selectedSpellType.name}" (${selectedSpellType.ruleCategory}) te verwijderen.\n\nHuidige tekst:\n${selectedSpellType.descriptionNl}`
+                              );
+                              setPropContentEn(
+                                `Proposal to remove rule "${selectedSpellType.name}" (${selectedSpellType.ruleCategory}).\n\nCurrent text:\n${selectedSpellType.descriptionEn}`
+                              );
+                              setPropTags(
+                                `${selectedSpellType.name}, ${sectionTitle}, ${selectedSpellType.ruleCategory}, Removal Proposal, Spreuken & Technieken`
+                              );
+                            }}
+                            className="inline-flex items-center gap-1 rounded-sm border border-[#EBE6DF] bg-white px-2.5 py-1.5 text-xs font-medium text-[#6B6560] transition-colors hover:border-[#DC2626]/40 hover:text-[#DC2626]"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                            <span>Delete</span>
+                          </button>
+                        )}
+                        {specificRule && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSelectedSpellTypeId(null);
+                              setSelectedRuleId(specificRule.id);
+                            }}
+                            className="inline-flex items-center gap-1 rounded-sm border border-[#D97706]/40 bg-[#D97706]/10 px-2.5 py-1.5 text-xs font-semibold text-[#B45309] transition-colors hover:bg-[#D97706]/20"
+                          >
+                            <span>
+                              Proposal ({specificRule.status === 'Draft' ? 'Draft' : 'In Review'})
+                            </span>
+                          </button>
+                        )}
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => setSelectedSpellTypeId(null)}
+                        className="rounded-sm border border-[#EBE6DF] bg-white px-4 py-1.5 text-xs font-medium text-[#1C1917] transition-colors hover:border-[#800020]/40 hover:text-[#800020]"
+                      >
+                        Close
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
+          </div>
+        );
+      })()}
+      {subTab === 'spells-basic' && (
+        <SpellsTechniquesSection
+          kind="spells"
+          tier="basic"
+          currentUser={currentUser}
+          canPropose={canPropose}
+          inspectableItems={inspectableItems}
+          onCreateItem={onCreateItem}
+          onOpenProposal={(ruleId) => setSelectedRuleId(ruleId)}
+        />
+      )}
+      {subTab === 'spells-extra' && (
+        <SpellsTechniquesSection
+          kind="spells"
+          tier="extra"
+          currentUser={currentUser}
+          canPropose={canPropose}
+          inspectableItems={inspectableItems}
+          onCreateItem={onCreateItem}
+          onOpenProposal={(ruleId) => setSelectedRuleId(ruleId)}
+        />
+      )}
+      {subTab === 'techniques-basic' && (
+        <SpellsTechniquesSection
+          kind="techniques"
+          tier="basic"
+          currentUser={currentUser}
+          canPropose={canPropose}
+          inspectableItems={inspectableItems}
+          onCreateItem={onCreateItem}
+          onOpenProposal={(ruleId) => setSelectedRuleId(ruleId)}
+        />
+      )}
+      {subTab === 'techniques-extra' && (
+        <SpellsTechniquesSection
+          kind="techniques"
+          tier="extra"
+          currentUser={currentUser}
+          canPropose={canPropose}
+          inspectableItems={inspectableItems}
+          onCreateItem={onCreateItem}
+          onOpenProposal={(ruleId) => setSelectedRuleId(ruleId)}
+        />
       )}
 
       {/* Character Builder (blank setup) */}
@@ -2140,11 +3136,23 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
               });
             return (
               <div className="space-y-2.5">
-                <div className="flex flex-wrap items-baseline justify-between gap-2">
-                  <h2 className="font-serif text-xl font-semibold text-[#1C1917]">Magical Herbs</h2>
-                  <span className="text-xs text-[#6B6560]">
-                    Select a herb to view full details and known recipes.
-                  </span>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h2 className="font-serif text-xl font-semibold text-[#1C1917]">Magical Herbs</h2>
+                    <span className="text-xs text-[#6B6560]">
+                      Select a herb to view full details and known recipes.
+                    </span>
+                  </div>
+                  {canPropose && (
+                    <button
+                      type="button"
+                      onClick={openNewHerbModal}
+                      className="inline-flex items-center gap-1.5 rounded-sm bg-[#800020] px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-[#66001A]"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      <span>Propose new Herb</span>
+                    </button>
+                  )}
                 </div>
 
                 <div className="overflow-x-auto rounded-sm border border-[#EBE6DF] bg-white">
@@ -2216,38 +3224,7 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
                                   {isCommittee && (
                                     <button
                                       type="button"
-                                      onClick={() => {
-                                        setProposingTarget({
-                                          name: herb.name,
-                                          descriptionNl: herb.loreNl,
-                                          descriptionEn: herb.loreEn,
-                                          sourceType: 'Herb',
-                                          category: 'Alchemie',
-                                          sourceBook: 'Alchemie & Kruiden V07-Draft',
-                                        });
-                                        setPropCode(
-                                          `VA-HERB-${herb.name.replace(/[^A-Za-z0-9]/g, '').toUpperCase().slice(0, 8)}`
-                                        );
-                                        setPropTitleNl(herb.name);
-                                        setPropTitleEn(herb.name);
-                                        setPropContentNl(
-                                          `Zeldzaamheid: ${herb.rarity}\nPrimair boek: ${herb.primaryBook}\nInspiratie-ruil: ${
-                                            herb.replacesInspirationAt
-                                              ? `${herb.replacesInspirationAt}:1`
-                                              : 'Niet ruilbaar'
-                                          }\n\n${herb.loreNl}`
-                                        );
-                                        setPropContentEn(
-                                          `Rarity: ${herb.rarity}\nPrimary book: ${getBookEn(
-                                            herb.primaryBook
-                                          )}\nInspiration swap: ${
-                                            herb.replacesInspirationAt
-                                              ? `${herb.replacesInspirationAt}:1`
-                                              : 'Not swappable'
-                                          }\n\n${herb.loreEn}`
-                                        );
-                                        setPropTags(`${herb.name}, Magical Herbs, Alchemie`);
-                                      }}
+                                      onClick={() => openEditHerbModal(herb)}
                                       className="inline-flex items-center gap-1 rounded-sm border border-[#EBE6DF] bg-white px-2 py-1 text-[10px] font-medium text-[#6B6560] hover:border-[#800020]/40 hover:text-[#800020]"
                                       title="Propose rule change"
                                     >
@@ -2336,7 +3313,7 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
                   <h2 className="font-serif text-2xl font-semibold text-[#1C1917]">
                     Concoction Recipes
                   </h2>
-                  <div className="flex gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <select
                       value={alchemyBook}
                       onChange={(e) => setAlchemyBook(e.target.value)}
@@ -2359,6 +3336,16 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
                       <option value="B">Tier B</option>
                       <option value="C">Tier C</option>
                     </select>
+                    {canPropose && (
+                      <button
+                        type="button"
+                        onClick={openNewConcoctionModal}
+                        className="inline-flex items-center gap-1.5 rounded-sm bg-[#800020] px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-[#66001A]"
+                      >
+                        <Plus className="h-3.5 w-3.5" />
+                        <span>Propose new Concoction</span>
+                      </button>
+                    )}
                   </div>
                 </div>
 
@@ -2411,38 +3398,7 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
                                   {isCommittee && (
                                     <button
                                       type="button"
-                                      onClick={() => {
-                                        setProposingTarget({
-                                          name: rec.name,
-                                          descriptionNl: rec.effectNl,
-                                          descriptionEn: rec.effectEn,
-                                          sourceType: 'Recipe',
-                                          category: 'Alchemie',
-                                          sourceBook: `${rec.book} (${rec.tier})`,
-                                        });
-                                        setPropCode(
-                                          `VA-ALC-${rec.name.replace(/[^A-Za-z0-9]/g, '').toUpperCase().slice(0, 8)}`
-                                        );
-                                        setPropTitleNl(rec.name);
-                                        setPropTitleEn(rec.name);
-                                        setPropContentNl(
-                                          `Boek: ${rec.book} · Tier ${rec.tier}\nInspiratie: ${
-                                            rec.inspiration
-                                          }\nKruiden: ${
-                                            rec.herbs.length > 0 ? rec.herbs.join(', ') : 'Geen'
-                                          }\n\n${rec.effectNl}`
-                                        );
-                                        setPropContentEn(
-                                          `Book: ${getBookEn(rec.book)} · Tier ${
-                                            rec.tier
-                                          }\nInspiration: ${rec.inspiration}\nHerbs: ${
-                                            rec.herbs.length > 0 ? rec.herbs.join(', ') : 'None'
-                                          }\n\n${rec.effectEn}`
-                                        );
-                                        setPropTags(
-                                          `${rec.name}, Concoction Recipes, ${rec.book}, Alchemie`
-                                        );
-                                      }}
+                                      onClick={() => openEditConcoctionModal(rec)}
                                       className="inline-flex items-center gap-1 rounded-sm border border-[#EBE6DF] bg-white px-2 py-1 text-[10px] font-medium text-[#6B6560] hover:border-[#800020]/40 hover:text-[#800020]"
                                       title="Propose rule change"
                                     >
@@ -4761,10 +5717,24 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
                 >
                   {proposingTarget.sourceType === 'RuleDeletion'
                     ? `Propose Deletion: ${proposingTarget.name.replace(/ Removal$/, '')}`
+                    : proposingTarget.isNew
+                    ? `Propose New Item: ${proposingTarget.name.replace(/^New\s+/i, '')}`
                     : `Propose Rule Change: ${proposingTarget.name}`}
                 </h2>
                 <p className="text-xs text-[#6B6560]">
-                  Submitted as <span className="font-mono">Draft</span> proposal. Once submitted, the Proposal button will appear.
+                  {proposingTarget.isNew ? (
+                    <>
+                      Submitted as a <span className="font-mono">Draft</span> proposal in{' '}
+                      <span className="font-medium text-[#1C1917]">
+                        {proposingTarget.category ?? 'Spreuken & Technieken'}
+                      </span>
+                      .
+                    </>
+                  ) : (
+                    <>
+                      Submitted as <span className="font-mono">Draft</span> proposal. Once submitted, the Proposal button will appear.
+                    </>
+                  )}
                 </p>
               </div>
               <button
@@ -4839,13 +5809,44 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
                   )
                 )}
 
+              {proposingTarget.isNew && proposingTarget.name === 'New Definition' && (
+                <div>
+                  <label
+                    htmlFor="prop-def-category"
+                    className="mb-1 block text-xs font-medium text-[#444444]"
+                  >
+                    Rule Category *
+                  </label>
+                  <select
+                    id="prop-def-category"
+                    value={propDefCategory}
+                    onChange={(e) => {
+                      const nextCat = e.target.value as 'Spell Type' | 'Spell Range' | 'Spell Duration';
+                      setPropDefCategory(nextCat);
+                      setProposingTarget((prev) =>
+                        prev ? { ...prev, sourceBook: `Definitions — ${nextCat} V07-Draft` } : prev
+                      );
+                      setPropTags(`Definitions, ${nextCat}, Spreuken & Technieken, New Definition`);
+                    }}
+                    className="w-full rounded-sm border border-[#EBE6DF] bg-white px-3 py-1.5 text-sm text-[#1C1917] focus:border-[#800020] focus:outline-none"
+                  >
+                    <option value="Spell Type">Spell Type</option>
+                    <option value="Spell Range">Spell Range</option>
+                    <option value="Spell Duration">Spell Duration</option>
+                  </select>
+                </div>
+              )}
+
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div>
                   <label className="mb-1 block text-xs font-medium text-[#444444]">Rule Code</label>
                   <input
                     type="text"
                     value={propCode}
-                    onChange={(e) => setPropCode(e.target.value)}
+                    onChange={(e) => {
+                      setPropCodeTouched(true);
+                      setPropCode(e.target.value);
+                    }}
                     className="w-full rounded-sm border border-[#EBE6DF] px-3 py-1.5 font-mono text-sm focus:border-[#800020] focus:outline-none"
                   />
                 </div>
@@ -4867,7 +5868,21 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
                     type="text"
                     required
                     value={propTitleNl}
-                    onChange={(e) => setPropTitleNl(e.target.value)}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setPropTitleNl(val);
+                      if (proposingTarget.isNew && !propCodeTouched) {
+                        const slug = val.replace(/[^A-Za-z0-9]/g, '').toUpperCase().slice(0, 12);
+                        const isDef = proposingTarget.name === 'New Definition';
+                        setPropCode(
+                          slug
+                            ? `${isDef ? 'VA-DEF-NEW-' : 'VA-SPT-NEW-'}${slug}`
+                            : isDef
+                            ? 'VA-DEF-NEW-ITEM'
+                            : 'VA-SPT-NEW-RULE'
+                        );
+                      }
+                    }}
                     className="w-full rounded-sm border border-[#EBE6DF] px-3 py-1.5 text-sm focus:border-[#800020] focus:outline-none"
                   />
                 </div>
@@ -5330,6 +6345,582 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
                 type="button"
                 onClick={() => setCraftingModal(null)}
                 className="rounded-sm border border-[#EBE6DF] bg-white px-4 py-1.5 text-xs font-medium text-[#444444]"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="rounded-sm bg-[#800020] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#650016]"
+              >
+                Submit as Draft Proposal
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Structured Alchemy & Herbs Proposal Modal (New Herb / New Concoction Recipe) */}
+      {alchemyModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#1C1917]/50 p-4 backdrop-blur-[1px]"
+          onClick={() => setAlchemyModal(null)}
+        >
+          <form
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="alchemy-proposal-modal-title"
+            onSubmit={handleAlchemyProposalSubmit}
+            onClick={(e) => e.stopPropagation()}
+            className="flex max-h-[90vh] w-full max-w-2xl flex-col overflow-hidden rounded-sm border border-[#EBE6DF] bg-white shadow-xl"
+          >
+            <div className="flex items-start justify-between gap-4 border-b border-[#EBE6DF] bg-[#FAF9F7] px-6 py-4">
+              <div className="space-y-0.5">
+                <p className="font-mono text-[10px] font-semibold uppercase tracking-[0.16em] text-[#800020]">
+                  {alchemyModal.isNew
+                    ? 'New Draft Proposal'
+                    : 'Propose Change (Draft)'}
+                </p>
+                <h2
+                  id="alchemy-proposal-modal-title"
+                  className="font-serif text-2xl font-bold text-[#1C1917]"
+                >
+                  {alchemyModal.mode === 'herb'
+                    ? alchemyModal.isNew
+                      ? 'Propose New Magical Herb'
+                      : `Edit Magical Herb: ${alchemyModal.targetName}`
+                    : alchemyModal.isNew
+                    ? 'Propose New Concoction Recipe'
+                    : `Edit Concoction Recipe: ${alchemyModal.targetName}`}
+                </h2>
+                <p className="text-xs text-[#6B6560]">
+                  Submitted as a <span className="font-mono">Draft</span> proposal in{' '}
+                  <span className="font-medium text-[#1C1917]">Alchemie &amp; Kruiden</span>.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setAlchemyModal(null)}
+                aria-label="Close modal"
+                className="rounded-sm border border-transparent p-1.5 text-[#6B6560] transition-colors hover:border-[#EBE6DF] hover:bg-white hover:text-[#1C1917]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            {alchemyModal.mode === 'herb' ? (
+              <div className="flex-1 space-y-4 overflow-y-auto px-6 py-5">
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div>
+                    <label
+                      htmlFor="new-herb-name"
+                      className="mb-1 block text-xs font-medium text-[#444444]"
+                    >
+                      Herb Name *
+                    </label>
+                    <input
+                      id="new-herb-name"
+                      type="text"
+                      required
+                      value={newHerbName}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setNewHerbName(val);
+                        if (!newHerbCodeTouched && alchemyModal.isNew) {
+                          setNewHerbCode(buildNewHerbCode(val));
+                        }
+                      }}
+                      placeholder="e.g. Moonwort"
+                      className="w-full rounded-sm border border-[#EBE6DF] bg-white px-3 py-1.5 text-sm text-[#1C1917] focus:border-[#800020] focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="new-herb-code"
+                      className="mb-1 block text-xs font-medium text-[#444444]"
+                    >
+                      Rule Code
+                    </label>
+                    <input
+                      id="new-herb-code"
+                      type="text"
+                      value={newHerbCode}
+                      onChange={(e) => {
+                        setNewHerbCodeTouched(true);
+                        setNewHerbCode(e.target.value);
+                      }}
+                      className="w-full rounded-sm border border-[#EBE6DF] bg-white px-3 py-1.5 font-mono text-sm uppercase text-[#1C1917] focus:border-[#800020] focus:outline-none"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                  <div>
+                    <label
+                      htmlFor="new-herb-rarity"
+                      className="mb-1 block text-xs font-medium text-[#444444]"
+                    >
+                      Rarity *
+                    </label>
+                    <select
+                      id="new-herb-rarity"
+                      value={newHerbRarity}
+                      onChange={(e) => {
+                        const next = e.target.value as 'Common' | 'Scarce' | 'Rare';
+                        setNewHerbRarity(next);
+                        if (!newHerbSwapOverride) {
+                          setNewHerbSwapThreshold(defaultSwapForRarity(next));
+                        }
+                      }}
+                      className="w-full rounded-sm border border-[#EBE6DF] bg-white px-3 py-1.5 text-sm text-[#1C1917] focus:border-[#800020] focus:outline-none"
+                    >
+                      <option value="Common">Common</option>
+                      <option value="Scarce">Scarce</option>
+                      <option value="Rare">Rare</option>
+                    </select>
+                  </div>
+
+                  <div className="sm:col-span-2">
+                    <label
+                      htmlFor="new-herb-book"
+                      className="mb-1 block text-xs font-medium text-[#444444]"
+                    >
+                      Primary Book *
+                    </label>
+                    <select
+                      id="new-herb-book"
+                      value={newHerbPrimaryBook}
+                      onChange={(e) => setNewHerbPrimaryBook(e.target.value)}
+                      className="w-full rounded-sm border border-[#EBE6DF] bg-white px-3 py-1.5 text-sm text-[#1C1917] focus:border-[#800020] focus:outline-none"
+                    >
+                      {HERB_PRIMARY_BOOK_OPTIONS.map((book) => (
+                        <option key={book} value={book}>
+                          {book} ({getBookEn(book)})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                <div className="space-y-2 rounded-sm border border-[#EBE6DF] bg-[#FAF9F7] p-3.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label
+                      htmlFor="new-herb-swap"
+                      className="block text-xs font-medium text-[#444444]"
+                    >
+                      Inspiration Swap Rule
+                    </label>
+                    <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-[#444444]">
+                      <input
+                        id="new-herb-swap-override"
+                        type="checkbox"
+                        checked={newHerbSwapOverride}
+                        onChange={(e) => {
+                          const checked = e.target.checked;
+                          setNewHerbSwapOverride(checked);
+                          if (checked) {
+                            if (!newHerbSwapThreshold.trim()) {
+                              setNewHerbSwapThreshold('3');
+                            }
+                          } else {
+                            setNewHerbSwapThreshold(defaultSwapForRarity(newHerbRarity));
+                          }
+                        }}
+                        className="h-3.5 w-3.5 rounded-sm border border-[#EBE6DF] accent-[#800020]"
+                      />
+                      <span>Override rarity default</span>
+                    </label>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <input
+                      id="new-herb-swap"
+                      type="number"
+                      min={1}
+                      max={10}
+                      disabled={!newHerbSwapOverride}
+                      value={newHerbSwapThreshold}
+                      onChange={(e) => setNewHerbSwapThreshold(e.target.value)}
+                      placeholder="Not swappable"
+                      className="w-32 rounded-sm border border-[#EBE6DF] bg-white px-3 py-1.5 font-mono text-sm tabular-nums text-[#1C1917] disabled:bg-[#FAF9F7] disabled:text-[#A8A29E] focus:border-[#800020] focus:outline-none"
+                    />
+                    <span className="text-xs text-[#6B6560]">
+                      {newHerbSwapThreshold.trim() && Number(newHerbSwapThreshold) > 0
+                        ? `herbs = 1 Inspiration (${Math.floor(Number(newHerbSwapThreshold))}:1)`
+                        : 'Not swappable'}
+                    </span>
+                  </div>
+                  <p className="text-[11px] italic text-[#6B6560]">
+                    {newHerbSwapOverride
+                      ? 'Custom override active — changing Rarity will keep this swap rate. Clear the number to mark as not swappable.'
+                      : 'Following rarity default (Common = 3:1, Scarce/Rare = not swappable). Check override to customize.'}
+                  </p>
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="new-herb-lore-nl"
+                    className="mb-1 block text-xs font-medium text-[#444444]"
+                  >
+                    Description / Lore (NL) *
+                  </label>
+                  <textarea
+                    id="new-herb-lore-nl"
+                    required
+                    rows={3}
+                    value={newHerbLoreNl}
+                    onChange={(e) => setNewHerbLoreNl(e.target.value)}
+                    placeholder="Korte beschrijving van herkomst, uiterlijk en toepassing van het kruid..."
+                    className="w-full rounded-sm border border-[#EBE6DF] bg-white px-3 py-2 text-sm leading-relaxed text-[#1C1917] focus:border-[#800020] focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="new-herb-lore-en"
+                    className="mb-1 block text-xs font-medium text-[#444444]"
+                  >
+                    Description / Lore (EN)
+                  </label>
+                  <textarea
+                    id="new-herb-lore-en"
+                    rows={2}
+                    value={newHerbLoreEn}
+                    onChange={(e) => setNewHerbLoreEn(e.target.value)}
+                    placeholder="English translation (defaults to NL if omitted)..."
+                    className="w-full rounded-sm border border-[#EBE6DF] bg-white px-3 py-2 text-sm leading-relaxed text-[#1C1917] focus:border-[#800020] focus:outline-none"
+                  />
+                </div>
+              </div>
+            ) : (
+              <div className="flex-1 space-y-4 overflow-y-auto px-6 py-5">
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div>
+                    <label
+                      htmlFor="new-alc-name"
+                      className="mb-1 block text-xs font-medium text-[#444444]"
+                    >
+                      Concoction Name *
+                    </label>
+                    <input
+                      id="new-alc-name"
+                      type="text"
+                      required
+                      value={newAlcName}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setNewAlcName(val);
+                        if (!newAlcCodeTouched && alchemyModal.isNew) {
+                          setNewAlcCode(buildNewAlcCode(val));
+                        }
+                      }}
+                      placeholder="e.g. Greater Antidote"
+                      className="w-full rounded-sm border border-[#EBE6DF] bg-white px-3 py-1.5 text-sm text-[#1C1917] focus:border-[#800020] focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="new-alc-code"
+                      className="mb-1 block text-xs font-medium text-[#444444]"
+                    >
+                      Rule Code
+                    </label>
+                    <input
+                      id="new-alc-code"
+                      type="text"
+                      value={newAlcCode}
+                      onChange={(e) => {
+                        setNewAlcCodeTouched(true);
+                        setNewAlcCode(e.target.value);
+                      }}
+                      className="w-full rounded-sm border border-[#EBE6DF] bg-white px-3 py-1.5 font-mono text-sm uppercase text-[#1C1917] focus:border-[#800020] focus:outline-none"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">
+                  <div className="sm:col-span-2">
+                    <label
+                      htmlFor="new-alc-book"
+                      className="mb-1 block text-xs font-medium text-[#444444]"
+                    >
+                      Alchemy Book *
+                    </label>
+                    <select
+                      id="new-alc-book"
+                      value={newAlcBook}
+                      onChange={(e) => {
+                        const nextBook = e.target.value;
+                        setNewAlcBook(nextBook);
+                        const primary = PRIMARY_HERB_BY_BOOK[nextBook];
+                        if (primary) setNewAlcPickHerb(primary);
+                      }}
+                      className="w-full rounded-sm border border-[#EBE6DF] bg-white px-3 py-1.5 text-sm text-[#1C1917] focus:border-[#800020] focus:outline-none"
+                    >
+                      {ALCHEMY_BOOK_OPTIONS.map((book) => (
+                        <option key={book} value={book}>
+                          {book} ({getBookEn(book)})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="new-alc-tier"
+                      className="mb-1 block text-xs font-medium text-[#444444]"
+                    >
+                      Tier *
+                    </label>
+                    <select
+                      id="new-alc-tier"
+                      value={newAlcTier}
+                      onChange={(e) => setNewAlcTier(e.target.value as 'A' | 'B' | 'C')}
+                      className="w-full rounded-sm border border-[#EBE6DF] bg-white px-3 py-1.5 text-sm text-[#1C1917] focus:border-[#800020] focus:outline-none"
+                    >
+                      <option value="A">Tier A</option>
+                      <option value="B">Tier B</option>
+                      <option value="C">Tier C</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="new-alc-insp"
+                      className="mb-1 block text-xs font-medium text-[#444444]"
+                    >
+                      Inspiration *
+                    </label>
+                    <input
+                      id="new-alc-insp"
+                      type="number"
+                      required
+                      min={0}
+                      max={20}
+                      value={newAlcInsp}
+                      onChange={(e) => setNewAlcInsp(e.target.value)}
+                      className="w-full rounded-sm border border-[#EBE6DF] bg-white px-3 py-1.5 font-mono text-sm tabular-nums text-[#1C1917] focus:border-[#800020] focus:outline-none"
+                    />
+                  </div>
+                </div>
+
+                {/* Smart Herb Selector */}
+                <div className="space-y-3 rounded-sm border border-[#EBE6DF] bg-[#FAF9F7] p-3.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="font-mono text-[10px] font-semibold uppercase tracking-wider text-[#6B6560]">
+                      Recipe Herbs · Smart Selection
+                    </p>
+                    <span className="font-mono text-[10px] text-[#6B6560]">
+                      {newAlcHerbs.reduce((acc, h) => acc + h.qty, 0)} total unit
+                      {newAlcHerbs.reduce((acc, h) => acc + h.qty, 0) === 1 ? '' : 's'}
+                    </span>
+                  </div>
+
+                  {/* Filter + Dropdown + Qty + Add */}
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-12">
+                    <div className="relative sm:col-span-4">
+                      <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#A8A29E]" />
+                      <input
+                        type="text"
+                        value={newAlcHerbSearch}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setNewAlcHerbSearch(val);
+                          const q = val.trim().toLowerCase();
+                          const firstMatch = allAvailableHerbs.find(
+                            (h) =>
+                              !q ||
+                              h.name.toLowerCase().includes(q) ||
+                              h.rarity.toLowerCase().includes(q) ||
+                              h.primaryBook.toLowerCase().includes(q)
+                          );
+                          if (firstMatch) setNewAlcPickHerb(firstMatch.name);
+                        }}
+                        placeholder="Filter herbs..."
+                        aria-label="Filter herbs for recipe"
+                        className="w-full rounded-sm border border-[#EBE6DF] bg-white py-1.5 pl-8 pr-2.5 text-xs text-[#1C1917] placeholder:text-[#A8A29E] focus:border-[#800020] focus:outline-none"
+                      />
+                    </div>
+                    <div className="sm:col-span-5">
+                      <select
+                        value={
+                          smartHerbGroups.flat.some((h) => h.name === newAlcPickHerb)
+                            ? newAlcPickHerb
+                            : smartHerbGroups.flat[0]?.name ?? ''
+                        }
+                        onChange={(e) => setNewAlcPickHerb(e.target.value)}
+                        aria-label="Select herb to add"
+                        className="w-full rounded-sm border border-[#EBE6DF] bg-white px-2.5 py-1.5 text-xs text-[#1C1917] focus:border-[#800020] focus:outline-none"
+                      >
+                        {smartHerbGroups.suggested.length > 0 && (
+                          <optgroup label={`Suggested for ${newAlcBook} (Tier ${newAlcTier})`}>
+                            {smartHerbGroups.suggested.map((h) => (
+                              <option key={h.name} value={h.name}>
+                                {h.name} — {h.rarity}
+                                {h.isPending ? ' (New Draft)' : ''}
+                              </option>
+                            ))}
+                          </optgroup>
+                        )}
+                        {smartHerbGroups.others.length > 0 && (
+                          <optgroup label="Other Herbs">
+                            {smartHerbGroups.others.map((h) => (
+                              <option key={h.name} value={h.name}>
+                                {h.name} — {h.rarity}
+                                {h.isPending ? ' (New Draft)' : ''}
+                              </option>
+                            ))}
+                          </optgroup>
+                        )}
+                        {smartHerbGroups.flat.length === 0 && (
+                          <option value="">No matching herbs</option>
+                        )}
+                      </select>
+                    </div>
+                    <div className="flex gap-1.5 sm:col-span-3">
+                      <input
+                        type="number"
+                        min={1}
+                        max={99}
+                        value={newAlcPickQty}
+                        onChange={(e) =>
+                          setNewAlcPickQty(Math.max(1, Math.floor(Number(e.target.value) || 1)))
+                        }
+                        aria-label="Herb quantity"
+                        className="w-14 rounded-sm border border-[#EBE6DF] bg-white px-2 py-1.5 font-mono text-xs tabular-nums text-[#1C1917] focus:border-[#800020] focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        disabled={smartHerbGroups.flat.length === 0}
+                        onClick={() => {
+                          const selectedName = smartHerbGroups.flat.some(
+                            (h) => h.name === newAlcPickHerb
+                          )
+                            ? newAlcPickHerb
+                            : smartHerbGroups.flat[0]?.name ?? '';
+                          addHerbToConcoction(selectedName, newAlcPickQty);
+                        }}
+                        className="inline-flex flex-1 items-center justify-center gap-1 rounded-sm border border-[#800020] bg-white px-2.5 py-1.5 text-xs font-medium text-[#800020] transition-colors hover:bg-[#800020]/5 disabled:opacity-50"
+                      >
+                        <Plus className="h-3 w-3" />
+                        <span>Add</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Selected Herbs List */}
+                  {newAlcHerbs.length === 0 ? (
+                    <p className="text-xs italic text-[#6B6560]">
+                      No herbs selected — recipe will be saved as <span className="font-medium">Geen / None</span>.
+                    </p>
+                  ) : (
+                    <div className="divide-y divide-[#EBE6DF] rounded-sm border border-[#EBE6DF] bg-white">
+                      {newAlcHerbs.map((item) => {
+                        const info = allAvailableHerbs.find(
+                          (h) => h.name.toLowerCase() === item.name.toLowerCase()
+                        );
+                        return (
+                          <div
+                            key={item.name}
+                            className="flex items-center justify-between gap-3 px-3 py-2 text-xs"
+                          >
+                            <div className="min-w-0">
+                              <span className="font-medium text-[#1C1917]">{item.name}</span>
+                              {info && (
+                                <span className="ml-2 font-mono text-[10px] text-[#6B6560]">
+                                  {info.rarity}
+                                  {info.replacesInspirationAt
+                                    ? ` · ${info.replacesInspirationAt}:1 swap`
+                                    : ''}
+                                  {info.isPending ? ' · New Draft' : ''}
+                                </span>
+                              )}
+                            </div>
+                            <div className="flex shrink-0 items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => updateConcoctionHerbQty(item.name, -1)}
+                                aria-label={`Decrease quantity of ${item.name}`}
+                                className="h-6 w-6 rounded-sm border border-[#EBE6DF] bg-[#FAF9F7] font-mono text-xs text-[#444444] hover:border-[#800020]/40 hover:text-[#800020]"
+                              >
+                                −
+                              </button>
+                              <span className="w-7 text-center font-mono text-xs font-semibold text-[#1C1917] tabular-nums">
+                                {item.qty}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => updateConcoctionHerbQty(item.name, 1)}
+                                aria-label={`Increase quantity of ${item.name}`}
+                                className="h-6 w-6 rounded-sm border border-[#EBE6DF] bg-[#FAF9F7] font-mono text-xs text-[#444444] hover:border-[#800020]/40 hover:text-[#800020]"
+                              >
+                                +
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => updateConcoctionHerbQty(item.name, -item.qty)}
+                                aria-label={`Remove ${item.name}`}
+                                className="ml-1 rounded-sm p-1 text-[#6B6560] hover:text-[#DC2626]"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  {newAlcHerbs.some((item) => {
+                    const info = allAvailableHerbs.find(
+                      (h) => h.name.toLowerCase() === item.name.toLowerCase()
+                    );
+                    return Boolean(info?.replacesInspirationAt);
+                  }) && (
+                    <p className="text-[11px] italic text-[#6B6560]">
+                      Note: Common herbs with a 3:1 rule can also substitute for 1 Inspiration when brewing.
+                    </p>
+                  )}
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="new-alc-effect-nl"
+                    className="mb-1 block text-xs font-medium text-[#444444]"
+                  >
+                    Effect (NL) *
+                  </label>
+                  <textarea
+                    id="new-alc-effect-nl"
+                    required
+                    rows={3}
+                    value={newAlcEffectNl}
+                    onChange={(e) => setNewAlcEffectNl(e.target.value)}
+                    placeholder="Nederlands speleffect, duur en beperkingen..."
+                    className="w-full rounded-sm border border-[#EBE6DF] bg-white px-3 py-2 text-sm leading-relaxed text-[#1C1917] focus:border-[#800020] focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="new-alc-effect-en"
+                    className="mb-1 block text-xs font-medium text-[#444444]"
+                  >
+                    Effect (EN)
+                  </label>
+                  <textarea
+                    id="new-alc-effect-en"
+                    rows={2}
+                    value={newAlcEffectEn}
+                    onChange={(e) => setNewAlcEffectEn(e.target.value)}
+                    placeholder="English translation (defaults to NL if omitted)..."
+                    className="w-full rounded-sm border border-[#EBE6DF] bg-white px-3 py-2 text-sm leading-relaxed text-[#1C1917] focus:border-[#800020] focus:outline-none"
+                  />
+                </div>
+              </div>
+            )}
+
+            <div className="flex justify-end gap-2 border-t border-[#EBE6DF] bg-[#FAF9F7] px-6 py-3.5">
+              <button
+                type="button"
+                onClick={() => setAlchemyModal(null)}
+                className="rounded-sm border border-[#EBE6DF] bg-white px-4 py-1.5 text-xs font-medium text-[#444444] hover:border-[#800020]/40 hover:text-[#1C1917]"
               >
                 Cancel
               </button>
