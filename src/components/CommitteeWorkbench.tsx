@@ -36,6 +36,11 @@ import {
   findAffectedMundaneItemsForMaterialProposal,
   findLinkedMaterialsForRuleItem,
 } from '../utils/craftingMaterials';
+import {
+  renderFormattedParagraph,
+  stripParagraphMarkup,
+} from '../utils/paragraphMarkup';
+import { ParagraphMarkupFields } from './ParagraphMarkupFields';
 
 interface CommitteeWorkbenchProps {
   items: RulesetItem[];
@@ -265,6 +270,31 @@ export const CommitteeWorkbench: React.FC<CommitteeWorkbenchProps> = ({
     [selectedItem]
   );
 
+  const isSelectedSkillPoints = useMemo(
+    () => (selectedItem ? selectedItem.code.toUpperCase().startsWith('VA-SKPT-') : false),
+    [selectedItem]
+  );
+
+  const isSelectedSkillPointsHeader = useMemo(() => {
+    if (!selectedItem) return false;
+    const upper = selectedItem.code.toUpperCase();
+    return (
+      upper.startsWith('VA-SKPT-HDR-') ||
+      (upper.startsWith('VA-SKPT-EDIT-') && selectedItem.tags.includes('Header'))
+    );
+  }, [selectedItem]);
+
+  const isSelectedSkillPointsParagraphEdit = useMemo(() => {
+    if (!selectedItem) return false;
+    const upper = selectedItem.code.toUpperCase();
+    return (
+      upper.startsWith('VA-SKPT-') &&
+      !isSelectedSkillPointsHeader &&
+      !upper.startsWith('VA-SKPT-REORDER-') &&
+      !isSelectedDeletion
+    );
+  }, [selectedItem, isSelectedSkillPointsHeader, isSelectedDeletion]);
+
   const selectedProposalBaseline = useMemo(
     () => (selectedItem ? resolveProposalBaseline(selectedItem, items, revisions) : null),
     [selectedItem, items, revisions]
@@ -349,12 +379,27 @@ export const CommitteeWorkbench: React.FC<CommitteeWorkbenchProps> = ({
 
   const submitEdit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedItem || selectedItem.status !== 'Draft' || !editTitleNl.trim() || !editContentNl.trim()) return;
+    if (!selectedItem || selectedItem.status !== 'Draft' || !editContentNl.trim()) return;
+    const summarizeSp = (text: string, max = 48) => {
+      const clean = stripParagraphMarkup(text).replace(/\s+/g, ' ').trim();
+      if (!clean) return 'Untitled';
+      return clean.length > max ? `${clean.slice(0, max)}…` : clean;
+    };
+    const nextTitleNl =
+      isSelectedSkillPointsParagraphEdit && editTitleNl === selectedItem.titleNl
+        ? summarizeSp(editContentNl.trim(), 48)
+        : editTitleNl.trim();
+    const nextTitleEn =
+      isSelectedSkillPointsParagraphEdit && editTitleEn === selectedItem.titleEn
+        ? summarizeSp(editContentEn.trim() || editContentNl.trim(), 48)
+        : editTitleEn.trim();
+    if (!nextTitleNl) return;
+
     onUpdateItem(
       selectedItem.id,
       {
-        titleNl: editTitleNl.trim(),
-        titleEn: editTitleEn.trim(),
+        titleNl: nextTitleNl,
+        titleEn: nextTitleEn,
         contentNl: editContentNl.trim(),
         contentEn: editContentEn.trim(),
         tags: editTags
@@ -886,29 +931,42 @@ export const CommitteeWorkbench: React.FC<CommitteeWorkbenchProps> = ({
                       />
                     </div>
                   </div>
-                  <div>
-                    <label className="mb-1 block text-xs font-medium text-[#444444]">
-                      Dutch Rule Body
-                    </label>
-                    <textarea
-                      rows={4}
-                      required
-                      value={editContentNl}
-                      onChange={(e) => setEditContentNl(e.target.value)}
-                      className="w-full rounded-sm border border-[#EBE6DF] bg-white px-3 py-2 text-sm leading-relaxed focus:border-[#800020] focus:outline-none"
+                  {isSelectedSkillPointsParagraphEdit ? (
+                    <ParagraphMarkupFields
+                      contentNl={editContentNl}
+                      contentEn={editContentEn}
+                      onChangeNl={setEditContentNl}
+                      onChangeEn={setEditContentEn}
+                      idPrefix="wb-sp-edit"
+                      requiredEn={false}
                     />
-                  </div>
-                  <div>
-                    <label className="mb-1 block text-xs font-medium text-[#444444]">
-                      English Translation
-                    </label>
-                    <textarea
-                      rows={3}
-                      value={editContentEn}
-                      onChange={(e) => setEditContentEn(e.target.value)}
-                      className="w-full rounded-sm border border-[#EBE6DF] bg-white px-3 py-2 text-sm leading-relaxed focus:border-[#800020] focus:outline-none"
-                    />
-                  </div>
+                  ) : (
+                    <>
+                      <div>
+                        <label className="mb-1 block text-xs font-medium text-[#444444]">
+                          Dutch Rule Body
+                        </label>
+                        <textarea
+                          rows={4}
+                          required
+                          value={editContentNl}
+                          onChange={(e) => setEditContentNl(e.target.value)}
+                          className="w-full rounded-sm border border-[#EBE6DF] bg-white px-3 py-2 text-sm leading-relaxed focus:border-[#800020] focus:outline-none"
+                        />
+                      </div>
+                      <div>
+                        <label className="mb-1 block text-xs font-medium text-[#444444]">
+                          English Translation
+                        </label>
+                        <textarea
+                          rows={3}
+                          value={editContentEn}
+                          onChange={(e) => setEditContentEn(e.target.value)}
+                          className="w-full rounded-sm border border-[#EBE6DF] bg-white px-3 py-2 text-sm leading-relaxed focus:border-[#800020] focus:outline-none"
+                        />
+                      </div>
+                    </>
+                  )}
                   <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                     <div>
                       <label className="mb-1 block text-xs font-medium text-[#444444]">
@@ -1064,13 +1122,26 @@ export const CommitteeWorkbench: React.FC<CommitteeWorkbenchProps> = ({
                           </div>
                         </div>
 
+                        {isSelectedSkillPoints && !isSelectedDeletion && selectedItem.contentNl && (
+                          <div className="rounded-sm border border-[#EBE6DF] bg-[#FAF9F7] p-3.5">
+                            <p className="mb-1.5 font-mono text-[10px] font-semibold uppercase tracking-wider text-[#6B6560]">
+                              Formatted Preview (NL)
+                            </p>
+                            <p className="whitespace-pre-line text-sm leading-relaxed text-[#1C1917]">
+                              {renderFormattedParagraph(selectedItem.contentNl)}
+                            </p>
+                          </div>
+                        )}
+
                         {isSelectedDeletion && selectedItem.contentNl && (
                           <div className="rounded-sm border border-[#EBE6DF] bg-[#FAF9F7] p-3.5 text-xs">
                             <p className="mb-1.5 font-mono text-[10px] font-semibold uppercase tracking-wider text-[#6B6560]">
                               Proposal Note &amp; Linked Details (NL)
                             </p>
                             <p className="whitespace-pre-wrap leading-relaxed text-[#444444]">
-                              {selectedItem.contentNl}
+                              {isSelectedSkillPoints
+                                ? renderFormattedParagraph(selectedItem.contentNl)
+                                : selectedItem.contentNl}
                             </p>
                           </div>
                         )}
@@ -1082,7 +1153,9 @@ export const CommitteeWorkbench: React.FC<CommitteeWorkbenchProps> = ({
                             Existing Item Proposed for Deletion
                           </p>
                           <p className="whitespace-pre-wrap leading-relaxed text-[#991B1B] line-through decoration-[#DC2626]/50">
-                            {selectedProposalBaseline.beforeNl}
+                            {isSelectedSkillPoints
+                              ? renderFormattedParagraph(selectedProposalBaseline.beforeNl)
+                              : selectedProposalBaseline.beforeNl}
                           </p>
                         </div>
                         <div className="rounded-sm border border-[#EBE6DF] bg-[#FAF9F7] p-3.5 text-xs">
@@ -1090,19 +1163,29 @@ export const CommitteeWorkbench: React.FC<CommitteeWorkbenchProps> = ({
                             Proposal Note &amp; Linked Details (NL)
                           </p>
                           <p className="whitespace-pre-wrap leading-relaxed text-[#444444]">
-                            {selectedItem.contentNl}
+                            {isSelectedSkillPoints
+                              ? renderFormattedParagraph(selectedItem.contentNl)
+                              : selectedItem.contentNl}
                           </p>
                         </div>
                       </div>
                     ) : (
-                      <p className="whitespace-pre-wrap text-[#1C1917]">{selectedItem.contentNl}</p>
+                      <p className="whitespace-pre-wrap text-[#1C1917]">
+                        {isSelectedSkillPoints
+                          ? renderFormattedParagraph(selectedItem.contentNl)
+                          : selectedItem.contentNl}
+                      </p>
                     )}
                   </div>
 
                   {selectedItem.contentEn && (
                     <div className="border-t border-[#EBE6DF] pt-3">
                       <p className="mb-1.5 font-mono text-[10px] font-semibold uppercase tracking-wider text-[#6B6560]">
-                        {isSelectedDeletion ? 'Existing Item & Removal (EN)' : 'English Subtext'}
+                        {isSelectedDeletion
+                          ? 'Existing Item & Removal (EN)'
+                          : isSelectedSkillPoints && !isSelectedSkillPointsHeader
+                          ? 'Ruling Text (EN)'
+                          : 'English Subtext'}
                       </p>
                       {selectedItem.status === 'Under Review' &&
                       showProposalDiff &&
@@ -1172,20 +1255,41 @@ export const CommitteeWorkbench: React.FC<CommitteeWorkbenchProps> = ({
                             </div>
                           </div>
 
+                          {isSelectedSkillPoints && !isSelectedDeletion && selectedItem.contentEn && (
+                            <div className="rounded-sm border border-[#EBE6DF] bg-[#FAF9F7] p-3.5 not-italic">
+                              <p className="mb-1.5 font-mono text-[10px] font-semibold uppercase tracking-wider text-[#6B6560]">
+                                Formatted Preview (EN)
+                              </p>
+                              <p className="whitespace-pre-line text-sm leading-relaxed text-[#1C1917]">
+                                {renderFormattedParagraph(selectedItem.contentEn)}
+                              </p>
+                            </div>
+                          )}
+
                           {isSelectedDeletion && selectedItem.contentEn && (
                             <div className="rounded-sm border border-[#EBE6DF] bg-[#FAF9F7] p-3.5 text-xs not-italic">
                               <p className="mb-1.5 font-mono text-[10px] font-semibold uppercase tracking-wider text-[#6B6560]">
                                 Proposal Note &amp; Linked Details (EN)
                               </p>
                               <p className="whitespace-pre-wrap italic leading-relaxed text-[#444444]">
-                                {selectedItem.contentEn}
+                                {isSelectedSkillPoints
+                                  ? renderFormattedParagraph(selectedItem.contentEn)
+                                  : selectedItem.contentEn}
                               </p>
                             </div>
                           )}
                         </div>
                       ) : (
-                        <p className="whitespace-pre-wrap italic text-[#444444]">
-                          {selectedItem.contentEn}
+                        <p
+                          className={`whitespace-pre-wrap ${
+                            isSelectedSkillPoints && !isSelectedSkillPointsHeader
+                              ? 'text-[#1C1917]'
+                              : 'italic text-[#444444]'
+                          }`}
+                        >
+                          {isSelectedSkillPoints
+                            ? renderFormattedParagraph(selectedItem.contentEn)
+                            : selectedItem.contentEn}
                         </p>
                       )}
                     </div>

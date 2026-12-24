@@ -33,6 +33,17 @@ export function buildSpellDefinitionCode(
   return `VA-DEF-${slug}${categorySuffix}${isDeletion ? '-DEL' : ''}`;
 }
 
+export function buildGeneralDefinitionCode(
+  name: string,
+  isDeletion = false,
+  _ruleCategory?: string
+): string {
+  const slug = name.replace(/[^A-Za-z0-9]/g, '').toUpperCase().slice(0, 16);
+  return `VA-GENDEF-${slug}${isDeletion ? '-DEL' : ''}`;
+}
+
+export const GENERAL_DEFINITIONS: SpellTypeEntry[] = [];
+
 /**
  * General Spell Casting rules (Spell Casting subcategory).
  */

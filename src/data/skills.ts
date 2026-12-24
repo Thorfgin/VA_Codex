@@ -1,3 +1,5 @@
+import type { SpellTypeEntry } from './spellTypes';
+
 export type SkillCategoryType = 'basic' | 'extra';
 
 export interface SkillDomainCategory {
@@ -74,6 +76,17 @@ export function buildNewSkillCode(name: string): string {
   const slug = name.replace(/[^A-Za-z0-9]/g, '').toUpperCase().slice(0, 12);
   return slug ? `VA-SKILL-NEW-${slug}` : 'VA-SKILL-NEW-ITEM';
 }
+
+export function buildSkillDefinitionCode(
+  name: string,
+  isDeletion = false,
+  _ruleCategory?: string
+): string {
+  const slug = name.replace(/[^A-Za-z0-9]/g, '').toUpperCase().slice(0, 16);
+  return `VA-SKDEF-${slug}${isDeletion ? '-DEL' : ''}`;
+}
+
+export const SKILL_DEFINITIONS: SpellTypeEntry[] = [];
 
 export function formatSkillBaseline(skill: SkillEntry): { nl: string; en: string } {
   const nl = [
