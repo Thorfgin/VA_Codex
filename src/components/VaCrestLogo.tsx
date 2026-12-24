@@ -12,7 +12,7 @@ interface VaCrestLogoProps {
 export const VaCrestLogo: React.FC<VaCrestLogoProps> = ({ size = 40, className = '' }) => {
   return (
     <img
-      src="/assets/aistudio/image_8693e6f2.png"
+      src="/assets/images/va-crest-logo.png"
       alt="Vortex Adventures Crest"
       width={size}
       height={size}
