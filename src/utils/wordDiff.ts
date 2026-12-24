@@ -16,6 +16,22 @@ import {
   formatMundaneProposalContent,
 } from './craftingMaterials';
 import { buildImbueCode, formatImbueProposalContent } from './imbues';
+import {
+  SPELL_DEFINITIONS,
+  SPELL_TYPES,
+  buildSpellDefinitionCode,
+  buildSpellTypeCode,
+} from '../data/spellTypes';
+import {
+  MOCK_SPELL_TECHNIQUES,
+  buildSpellTechniqueCode,
+  formatSpellTechniqueBaseline,
+} from '../components/SpellsTechniquesSection';
+import {
+  MOCK_SKILLS,
+  buildSkillCode,
+  formatSkillBaseline,
+} from '../data/skills';
 
 export interface DiffToken {
   type: 'same' | 'added' | 'removed';
@@ -204,8 +220,8 @@ export function resolveProposalBaseline(
     }
   }
 
-  // 3. Check matching Herb
-  if (baseCode.startsWith('VA-HERB-')) {
+  // 3. Check matching Herb (ignore VA-HERB-NEW- proposals)
+  if (baseCode.startsWith('VA-HERB-') && !baseCode.startsWith('VA-HERB-NEW-')) {
     const herbSlug = baseCode.replace('VA-HERB-', '');
     const herb =
       HERBS_DATA.find(
@@ -233,8 +249,8 @@ export function resolveProposalBaseline(
     }
   }
 
-  // 4. Check matching Alchemy Recipe
-  if (baseCode.startsWith('VA-ALC-')) {
+  // 4. Check matching Alchemy Recipe (ignore VA-ALC-NEW- proposals)
+  if (baseCode.startsWith('VA-ALC-') && !baseCode.startsWith('VA-ALC-NEW-')) {
     const recSlug = baseCode.replace('VA-ALC-', '');
     const rec =
       ALCHEMY_RECIPES.find(
@@ -333,6 +349,87 @@ export function resolveProposalBaseline(
       return {
         beforeNl: formatted.contentNl,
         beforeEn: formatted.contentEn,
+      };
+    }
+  }
+
+  // 8. Check matching Spell Type / Spell Casting rule (ignore VA-SPT-NEW- proposals)
+  if (baseCode.startsWith('VA-SPT-') && !baseCode.startsWith('VA-SPT-NEW-')) {
+    const spellType =
+      SPELL_TYPES.find(
+        (st) =>
+          buildSpellTypeCode(st.name) === baseCode ||
+          item.tags.some((t) => t.toLowerCase() === st.name.toLowerCase())
+      ) ?? null;
+    if (spellType) {
+      return {
+        beforeNl: spellType.descriptionNl,
+        beforeEn: spellType.descriptionEn,
+      };
+    }
+  }
+
+  // 9. Check matching Definition entry (ignore VA-DEF-NEW- proposals)
+  if (baseCode.startsWith('VA-DEF-') && !baseCode.startsWith('VA-DEF-NEW-')) {
+    const defEntry =
+      SPELL_DEFINITIONS.find(
+        (st) =>
+          buildSpellDefinitionCode(st.name, false, st.ruleCategory) === baseCode
+      ) ??
+      SPELL_DEFINITIONS.find(
+        (st) =>
+          item.tags.some((t) => t.toLowerCase() === st.name.toLowerCase()) &&
+          item.tags.some(
+            (t) => t.toLowerCase() === st.ruleCategory.toLowerCase()
+          )
+      ) ??
+      SPELL_DEFINITIONS.find((st) =>
+        item.tags.some((t) => t.toLowerCase() === st.name.toLowerCase())
+      ) ??
+      null;
+    if (defEntry) {
+      return {
+        beforeNl: defEntry.descriptionNl,
+        beforeEn: defEntry.descriptionEn,
+      };
+    }
+  }
+
+  // 10. Check matching Spell or Technique entry (ignore NEW draft proposals)
+  if (
+    (baseCode.startsWith('VA-SPL-') && !baseCode.startsWith('VA-SPL-NEW-')) ||
+    (baseCode.startsWith('VA-TEC-') && !baseCode.startsWith('VA-TEC-NEW-'))
+  ) {
+    const entry =
+      MOCK_SPELL_TECHNIQUES.find(
+        (st) => buildSpellTechniqueCode(st.nameNl, st.kind, false) === baseCode
+      ) ??
+      MOCK_SPELL_TECHNIQUES.find((st) =>
+        item.tags.some((t) => t.toLowerCase() === st.nameNl.toLowerCase())
+      ) ??
+      null;
+    if (entry) {
+      const formatted = formatSpellTechniqueBaseline(entry);
+      return {
+        beforeNl: formatted.nl,
+        beforeEn: formatted.en,
+      };
+    }
+  }
+
+  // 11. Check matching Skill entry (ignore VA-SKILL-NEW- draft proposals)
+  if (baseCode.startsWith('VA-SKILL-') && !baseCode.startsWith('VA-SKILL-NEW-')) {
+    const skill =
+      MOCK_SKILLS.find((s) => buildSkillCode(s.nameNl, false) === baseCode) ??
+      MOCK_SKILLS.find((s) =>
+        item.tags.some((t) => t.toLowerCase() === s.nameNl.toLowerCase())
+      ) ??
+      null;
+    if (skill) {
+      const formatted = formatSkillBaseline(skill);
+      return {
+        beforeNl: formatted.nl,
+        beforeEn: formatted.en,
       };
     }
   }
