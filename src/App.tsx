@@ -849,6 +849,7 @@ export default function App() {
             onOpenSuggest={openSuggestModal}
             onEditItem={openEditInWorkbench}
             onCreateItem={handleCreateItem}
+            onUpdateItem={handleUpdateItem}
           />
         )}
 

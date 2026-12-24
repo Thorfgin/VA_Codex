@@ -17,8 +17,10 @@ import {
 } from './craftingMaterials';
 import { buildImbueCode, formatImbueProposalContent } from './imbues';
 import {
+  GENERAL_DEFINITIONS,
   SPELL_DEFINITIONS,
   SPELL_TYPES,
+  buildGeneralDefinitionCode,
   buildSpellDefinitionCode,
   buildSpellTypeCode,
 } from '../data/spellTypes';
@@ -29,9 +31,12 @@ import {
 } from '../components/SpellsTechniquesSection';
 import {
   MOCK_SKILLS,
+  SKILL_DEFINITIONS,
   buildSkillCode,
+  buildSkillDefinitionCode,
   formatSkillBaseline,
 } from '../data/skills';
+import { SKILL_POINTS_SEED_ITEMS } from '../data/skillPoints';
 
 export interface DiffToken {
   type: 'same' | 'added' | 'removed';
@@ -395,6 +400,44 @@ export function resolveProposalBaseline(
     }
   }
 
+  // 9b. Check matching Skill Definition entry (ignore VA-SKDEF-NEW- proposals)
+  if (baseCode.startsWith('VA-SKDEF-') && !baseCode.startsWith('VA-SKDEF-NEW-')) {
+    const skillDef =
+      SKILL_DEFINITIONS.find(
+        (st) =>
+          buildSkillDefinitionCode(st.name, false, st.ruleCategory) === baseCode
+      ) ??
+      SKILL_DEFINITIONS.find((st) =>
+        item.tags.some((t) => t.toLowerCase() === st.name.toLowerCase())
+      ) ??
+      null;
+    if (skillDef) {
+      return {
+        beforeNl: skillDef.descriptionNl,
+        beforeEn: skillDef.descriptionEn,
+      };
+    }
+  }
+
+  // 9c. Check matching General Definition entry (ignore VA-GENDEF-NEW- proposals)
+  if (baseCode.startsWith('VA-GENDEF-') && !baseCode.startsWith('VA-GENDEF-NEW-')) {
+    const generalDef =
+      GENERAL_DEFINITIONS.find(
+        (st) =>
+          buildGeneralDefinitionCode(st.name, false, st.ruleCategory) === baseCode
+      ) ??
+      GENERAL_DEFINITIONS.find((st) =>
+        item.tags.some((t) => t.toLowerCase() === st.name.toLowerCase())
+      ) ??
+      null;
+    if (generalDef) {
+      return {
+        beforeNl: generalDef.descriptionNl,
+        beforeEn: generalDef.descriptionEn,
+      };
+    }
+  }
+
   // 10. Check matching Spell or Technique entry (ignore NEW draft proposals)
   if (
     (baseCode.startsWith('VA-SPL-') && !baseCode.startsWith('VA-SPL-NEW-')) ||
@@ -434,9 +477,49 @@ export function resolveProposalBaseline(
     }
   }
 
+  // 12. Check Skill Points block Edit or Reorder proposals
+  const skillPointsPool = [...allItems, ...SKILL_POINTS_SEED_ITEMS];
+
+  if (baseCode.startsWith('VA-SKPT-EDIT-')) {
+    const targetTag = item.tags.find((t) => t.startsWith('sp-target:'));
+    const targetCode = targetTag ? targetTag.slice('sp-target:'.length).toUpperCase() : '';
+    const originalBlock = targetCode
+      ? skillPointsPool.find(
+          (i) => i.id !== item.id && i.code.toUpperCase() === targetCode
+        )
+      : undefined;
+    if (originalBlock) {
+      return {
+        beforeNl: originalBlock.contentNl,
+        beforeEn: originalBlock.contentEn,
+      };
+    }
+  }
+
+  if (baseCode.startsWith('VA-SKPT-REORDER-')) {
+    const beforeTag = item.tags.find((t) => t.startsWith('sp-before-order:'));
+    const beforeCodes = beforeTag
+      ? beforeTag.slice('sp-before-order:'.length).split('|').filter(Boolean)
+      : [];
+    if (beforeCodes.length > 0) {
+      const byCode = new Map(skillPointsPool.map((i) => [i.code.toUpperCase(), i]));
+      return {
+        beforeNl: beforeCodes
+          .map((code, idx) => `${idx + 1}. ${byCode.get(code.toUpperCase())?.contentNl ?? code}`)
+          .join('\n\n'),
+        beforeEn: beforeCodes
+          .map((code, idx) => {
+            const found = byCode.get(code.toUpperCase());
+            return `${idx + 1}. ${found?.contentEn || found?.contentNl || code}`;
+          })
+          .join('\n\n'),
+      };
+    }
+  }
+
   // 5. Check deletion proposal targeting an existing ruleset item
   if (codeUpper.endsWith('-DEL')) {
-    const originalItem = allItems.find(
+    const originalItem = skillPointsPool.find(
       (i) => i.id !== item.id && i.code.toUpperCase() === baseCode
     );
     if (originalItem) {
