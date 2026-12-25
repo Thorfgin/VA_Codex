@@ -14,39 +14,40 @@ import {
   SKILL_DOMAIN_CATEGORIES,
   SkillCategoryType,
   SkillEntry,
+  SkillLevel,
   buildNewSkillCode,
   buildSkillCode,
+  composeSkillName,
   formatSkillBaseline,
+  getAllowedSkillLevels,
+  splitSkillName,
 } from '../data/skills';
 import {
   MOCK_SPELL_TECHNIQUES,
   SpellTechniqueEntry,
 } from './SpellsTechniquesSection';
+import {
+  MaterialDetailModal,
+  MundaneRecipeDetailModal,
+  RecipeDetailModal,
+  SkillDetailModal,
+  SpellTechniqueDetailModal,
+} from './RuleDetailModals';
+import {
+  ALCHEMY_RECIPES,
+  CRAFTING_MATERIALS,
+  MUNDANE_CRAFT_RECIPES,
+} from '../data/larpData';
+import { recipeUsesMaterial } from '../utils/craftingMaterials';
 import { RuleCategory, RulesetItem, User } from '../types';
 
 export { MOCK_SKILLS };
-export type { SkillCategoryType, SkillEntry };
+export type { SkillCategoryType, SkillEntry, SkillLevel };
 
 function formatAbilityEnLabel(nameEn: string): string {
   return nameEn
     .toLowerCase()
-    .replace(/\b\w/g, (ch) => ch.toUpperCase())
-    .replace(/\bIi\b/g, 'II')
-    .replace(/\bIii\b/g, 'III');
-}
-
-function getAbilityTypeLabel(entry: SpellTechniqueEntry): {
-  nl: string;
-  en: string;
-} {
-  if (entry.kind === 'spells') {
-    return entry.tier === 'basic'
-      ? { nl: 'Basisspreuk', en: 'Basic Spell' }
-      : { nl: 'Extra spreuk', en: 'Extra Spell' };
-  }
-  return entry.tier === 'basic'
-    ? { nl: 'Basistechniek', en: 'Basic Technique' }
-    : { nl: 'Extra techniek', en: 'Extra Technique' };
+    .replace(/\b\w/g, (ch) => ch.toUpperCase());
 }
 
 interface ProposalModalState {
@@ -82,12 +83,23 @@ export const SkillsSection: React.FC<SkillsSectionProps> = ({
   onOpenProposal,
 }) => {
   const [selectedSkillId, setSelectedSkillId] = useState<string | null>(null);
+  const [linkedAbilityId, setLinkedAbilityId] = useState<string | null>(null);
+  const [linkedRecipeId, setLinkedRecipeId] = useState<string | null>(null);
+  const [linkedMaterialName, setLinkedMaterialName] = useState<string | null>(
+    null
+  );
+  const [linkedMundaneRecipeId, setLinkedMundaneRecipeId] = useState<
+    string | null
+  >(null);
   const [proposalModal, setProposalModal] =
     useState<ProposalModalState | null>(null);
 
   // Filter fields
   const [searchQuery, setSearchQuery] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('All');
+  const [levelFilter, setLevelFilter] = useState<'All' | 'None' | SkillLevel>(
+    'All'
+  );
   const [costFilter, setCostFilter] = useState('All');
   const [prerequisiteFilter, setPrerequisiteFilter] = useState('All');
   const [abilitiesFilter, setAbilitiesFilter] = useState<
@@ -100,8 +112,11 @@ export const SkillsSection: React.FC<SkillsSectionProps> = ({
   // Proposal form fields
   const [propCode, setPropCode] = useState('');
   const [propCodeTouched, setPropCodeTouched] = useState(false);
-  const [formNameNl, setFormNameNl] = useState('');
-  const [formNameEn, setFormNameEn] = useState('');
+  const [formBaseNameNl, setFormBaseNameNl] = useState('');
+  const [formBaseNameEn, setFormBaseNameEn] = useState('');
+  const [formSkillLevel, setFormSkillLevel] = useState<SkillLevel | ''>('');
+  const [formSuffixNl, setFormSuffixNl] = useState('');
+  const [formSuffixEn, setFormSuffixEn] = useState('');
   const [formCostPoints, setFormCostPoints] = useState<number>(2);
   const [formCategoryChoice, setFormCategoryChoice] = useState(
     SKILL_DOMAIN_CATEGORIES[0].id
@@ -125,18 +140,40 @@ export const SkillsSection: React.FC<SkillsSectionProps> = ({
   useEffect(() => {
     setSearchQuery('');
     setCategoryFilter('All');
+    setLevelFilter('All');
     setCostFilter('All');
     setPrerequisiteFilter('All');
     setAbilitiesFilter('All');
     setProposalFilter('All');
+    setLinkedAbilityId(null);
+    setLinkedRecipeId(null);
+    setLinkedMaterialName(null);
+    setLinkedMundaneRecipeId(null);
   }, [category]);
 
   useEffect(() => {
-    if (!selectedSkillId && !proposalModal) return;
+    if (
+      !selectedSkillId &&
+      !linkedAbilityId &&
+      !linkedRecipeId &&
+      !linkedMaterialName &&
+      !linkedMundaneRecipeId &&
+      !proposalModal
+    ) {
+      return;
+    }
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         if (proposalModal) {
           setProposalModal(null);
+        } else if (linkedAbilityId) {
+          setLinkedAbilityId(null);
+        } else if (linkedRecipeId) {
+          setLinkedRecipeId(null);
+        } else if (linkedMaterialName) {
+          setLinkedMaterialName(null);
+        } else if (linkedMundaneRecipeId) {
+          setLinkedMundaneRecipeId(null);
         } else {
           setSelectedSkillId(null);
         }
@@ -144,7 +181,14 @@ export const SkillsSection: React.FC<SkillsSectionProps> = ({
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [selectedSkillId, proposalModal]);
+  }, [
+    selectedSkillId,
+    linkedAbilityId,
+    linkedRecipeId,
+    linkedMaterialName,
+    linkedMundaneRecipeId,
+    proposalModal,
+  ]);
 
   const isBasic = category === 'basic';
   const isCommittee = currentUser.roles.includes('Committee');
@@ -178,6 +222,24 @@ export const SkillsSection: React.FC<SkillsSectionProps> = ({
       MOCK_SPELL_TECHNIQUES.filter((entry) => entry.skillId === skill.id),
     ])
   );
+  const linkedRecipesMap = new Map(
+    entries.map((skill) => [
+      skill.id,
+      ALCHEMY_RECIPES.filter((rec) => rec.skillId === skill.id),
+    ])
+  );
+  const linkedMaterialsMap = new Map(
+    entries.map((skill) => [
+      skill.id,
+      CRAFTING_MATERIALS.filter((mat) => mat.skillId === skill.id),
+    ])
+  );
+  const linkedMundaneRecipesMap = new Map(
+    entries.map((skill) => [
+      skill.id,
+      MUNDANE_CRAFT_RECIPES.filter((rec) => rec.skillId === skill.id),
+    ])
+  );
 
   const categoryOptions = Array.from(
     new Map(
@@ -192,6 +254,18 @@ export const SkillsSection: React.FC<SkillsSectionProps> = ({
         ] as const),
       ]
     ).values()
+  );
+
+  const allowedLevels = getAllowedSkillLevels(category);
+  const composedFormNameNl = composeSkillName(
+    formBaseNameNl,
+    formSkillLevel,
+    formSuffixNl
+  );
+  const composedFormNameEn = composeSkillName(
+    formBaseNameEn || formBaseNameNl,
+    formSkillLevel,
+    formSuffixEn || formSuffixNl
   );
 
   const costOptions = Array.from(
@@ -209,6 +283,16 @@ export const SkillsSection: React.FC<SkillsSectionProps> = ({
     if (categoryFilter !== 'All' && skill.skillCategoryNl !== categoryFilter) {
       return false;
     }
+    if (levelFilter === 'None' && skill.skillLevel) {
+      return false;
+    }
+    if (
+      levelFilter !== 'All' &&
+      levelFilter !== 'None' &&
+      skill.skillLevel !== levelFilter
+    ) {
+      return false;
+    }
     if (costFilter !== 'All' && String(skill.costPoints) !== costFilter) {
       return false;
     }
@@ -221,10 +305,18 @@ export const SkillsSection: React.FC<SkillsSectionProps> = ({
     }
 
     const linkedAbilities = linkedAbilitiesMap.get(skill.id) ?? [];
-    if (abilitiesFilter === 'WithAbilities' && linkedAbilities.length === 0) {
+    const linkedRecipes = linkedRecipesMap.get(skill.id) ?? [];
+    const linkedMaterials = linkedMaterialsMap.get(skill.id) ?? [];
+    const linkedMundaneRecipes = linkedMundaneRecipesMap.get(skill.id) ?? [];
+    const totalLinked =
+      linkedAbilities.length +
+      linkedRecipes.length +
+      linkedMaterials.length +
+      linkedMundaneRecipes.length;
+    if (abilitiesFilter === 'WithAbilities' && totalLinked === 0) {
       return false;
     }
-    if (abilitiesFilter === 'WithoutAbilities' && linkedAbilities.length > 0) {
+    if (abilitiesFilter === 'WithoutAbilities' && totalLinked > 0) {
       return false;
     }
 
@@ -240,6 +332,8 @@ export const SkillsSection: React.FC<SkillsSectionProps> = ({
     return (
       skill.nameNl.toLowerCase().includes(searchLower) ||
       skill.nameEn.toLowerCase().includes(searchLower) ||
+      (skill.skillLevel &&
+        `level ${skill.skillLevel}`.toLowerCase().includes(searchLower)) ||
       skill.skillCategoryNl.toLowerCase().includes(searchLower) ||
       skill.skillCategoryEn.toLowerCase().includes(searchLower) ||
       skill.requirementsNl.toLowerCase().includes(searchLower) ||
@@ -251,6 +345,22 @@ export const SkillsSection: React.FC<SkillsSectionProps> = ({
           ability.nameNl.toLowerCase().includes(searchLower) ||
           (ability.nameEn &&
             ability.nameEn.toLowerCase().includes(searchLower))
+      ) ||
+      linkedRecipes.some(
+        (rec) =>
+          rec.name.toLowerCase().includes(searchLower) ||
+          rec.skill.toLowerCase().includes(searchLower)
+      ) ||
+      linkedMaterials.some(
+        (mat) =>
+          mat.name.toLowerCase().includes(searchLower) ||
+          mat.requiredSkill.toLowerCase().includes(searchLower)
+      ) ||
+      linkedMundaneRecipes.some(
+        (rec) =>
+          rec.name.toLowerCase().includes(searchLower) ||
+          rec.requiredSkill.toLowerCase().includes(searchLower) ||
+          rec.cost.toLowerCase().includes(searchLower)
       )
     );
   });
@@ -258,6 +368,7 @@ export const SkillsSection: React.FC<SkillsSectionProps> = ({
   const hasActiveFilters =
     searchQuery.trim().length > 0 ||
     categoryFilter !== 'All' ||
+    levelFilter !== 'All' ||
     costFilter !== 'All' ||
     (!isBasic && prerequisiteFilter !== 'All') ||
     abilitiesFilter !== 'All' ||
@@ -266,6 +377,7 @@ export const SkillsSection: React.FC<SkillsSectionProps> = ({
   const resetFilters = () => {
     setSearchQuery('');
     setCategoryFilter('All');
+    setLevelFilter('All');
     setCostFilter('All');
     setPrerequisiteFilter('All');
     setAbilitiesFilter('All');
@@ -278,17 +390,42 @@ export const SkillsSection: React.FC<SkillsSectionProps> = ({
   const selectedLinkedAbilities = selectedSkill
     ? MOCK_SPELL_TECHNIQUES.filter((entry) => entry.skillId === selectedSkill.id)
     : [];
+  const selectedLinkedRecipes = selectedSkill
+    ? ALCHEMY_RECIPES.filter((rec) => rec.skillId === selectedSkill.id)
+    : [];
+  const selectedLinkedMaterials = selectedSkill
+    ? CRAFTING_MATERIALS.filter((mat) => mat.skillId === selectedSkill.id)
+    : [];
+  const selectedLinkedMundaneRecipes = selectedSkill
+    ? MUNDANE_CRAFT_RECIPES.filter((rec) => rec.skillId === selectedSkill.id)
+    : [];
   const selectedActiveProposal = selectedSkill
     ? proposalMap.get(selectedSkill.id) ?? null
+    : null;
+  const linkedAbility = linkedAbilityId
+    ? MOCK_SPELL_TECHNIQUES.find((entry) => entry.id === linkedAbilityId) ?? null
+    : null;
+  const linkedRecipe = linkedRecipeId
+    ? ALCHEMY_RECIPES.find((rec) => rec.id === linkedRecipeId) ?? null
+    : null;
+  const linkedMaterial = linkedMaterialName
+    ? CRAFTING_MATERIALS.find((mat) => mat.name === linkedMaterialName) ?? null
+    : null;
+  const linkedMundaneRecipe = linkedMundaneRecipeId
+    ? MUNDANE_CRAFT_RECIPES.find((rec) => rec.id === linkedMundaneRecipeId) ??
+      null
     : null;
 
   const openNewModal = () => {
     const defaultCat = SKILL_DOMAIN_CATEGORIES[0];
     setPropCode(buildNewSkillCode(''));
     setPropCodeTouched(false);
-    setFormNameNl('');
-    setFormNameEn('');
-    setFormCostPoints(isBasic ? 2 : 4);
+    setFormBaseNameNl('');
+    setFormBaseNameEn('');
+    setFormSkillLevel(isBasic ? 'A' : 'C');
+    setFormSuffixNl('');
+    setFormSuffixEn('');
+    setFormCostPoints(isBasic ? 4 : 5);
     setFormCategoryChoice(defaultCat.id);
     setFormCategoryNl(defaultCat.nl);
     setFormCategoryEn(defaultCat.en);
@@ -320,10 +457,23 @@ export const SkillsSection: React.FC<SkillsSectionProps> = ({
         cat.nl.toLowerCase() === skill.skillCategoryNl.trim().toLowerCase()
     );
 
+    const parsedNl = splitSkillName(skill.nameNl);
+    const parsedEn = splitSkillName(skill.nameEn);
+    const initialLevel = skill.skillLevel ?? parsedNl.skillLevel ?? '';
+    const clampedLevel: SkillLevel | '' =
+      initialLevel && allowedLevels.includes(initialLevel)
+        ? initialLevel
+        : initialLevel && isBasic
+        ? 'B'
+        : initialLevel;
+
     setPropCode(buildSkillCode(skill.nameNl, false));
     setPropCodeTouched(true);
-    setFormNameNl(skill.nameNl);
-    setFormNameEn(skill.nameEn);
+    setFormBaseNameNl(skill.baseNameNl ?? parsedNl.baseName);
+    setFormBaseNameEn(skill.baseNameEn ?? parsedEn.baseName);
+    setFormSkillLevel(clampedLevel);
+    setFormSuffixNl(skill.nameSuffixNl ?? parsedNl.suffix);
+    setFormSuffixEn(skill.nameSuffixEn ?? parsedEn.suffix);
     setFormCostPoints(skill.costPoints);
     setFormCategoryChoice(matchedCat ? matchedCat.id : '__custom__');
     setFormCategoryNl(skill.skillCategoryNl);
@@ -420,7 +570,24 @@ export const SkillsSection: React.FC<SkillsSectionProps> = ({
       return;
     }
 
-    if (!formNameNl.trim() || !formDescNl.trim() || !formCategoryNl.trim()) return;
+    if (
+      !formBaseNameNl.trim() ||
+      !formDescNl.trim() ||
+      !formCategoryNl.trim()
+    ) {
+      return;
+    }
+
+    const finalNameNl = composeSkillName(
+      formBaseNameNl,
+      formSkillLevel,
+      formSuffixNl
+    );
+    const finalNameEn = composeSkillName(
+      formBaseNameEn.trim() || formBaseNameNl.trim(),
+      formSkillLevel,
+      formSuffixEn.trim() || formSuffixNl.trim()
+    );
 
     const selectedPrereqs = formPrereqIds
       .map((id) => MOCK_SKILLS.find((s) => s.id === id))
@@ -443,7 +610,8 @@ export const SkillsSection: React.FC<SkillsSectionProps> = ({
         selectedPrereqs.map((s) => formatAbilityEnLabel(s.nameEn)).join(', ');
 
     const contentNl = [
-      `Naam: ${formNameNl.trim()} (${formCostPoints})`,
+      `Naam: ${finalNameNl} (${formCostPoints})`,
+      `Niveau: ${formSkillLevel || 'Geen'}`,
       `Categorie: ${finalCategoryNl}`,
       `Kosten: ${formCostPoints} ${formCostPoints === 1 ? 'punt' : 'punten'}`,
       `Vereisten: ${finalReqNl}`,
@@ -451,7 +619,8 @@ export const SkillsSection: React.FC<SkillsSectionProps> = ({
     ].join('\n');
 
     const contentEn = [
-      `Name: ${formNameEn.trim() || formNameNl.trim()} (${formCostPoints})`,
+      `Name: ${finalNameEn} (${formCostPoints})`,
+      `Level: ${formSkillLevel || 'None'}`,
       `Category: ${finalCategoryEn}`,
       `Cost: ${formCostPoints} ${formCostPoints === 1 ? 'point' : 'points'}`,
       `Requirements: ${finalReqEn}`,
@@ -463,14 +632,10 @@ export const SkillsSection: React.FC<SkillsSectionProps> = ({
       code:
         propCode.trim().toUpperCase() ||
         (isNew
-          ? buildNewSkillCode(formNameNl.trim())
-          : buildSkillCode(target?.nameNl ?? formNameNl.trim(), false)),
-      titleNl: isNew
-        ? `Nieuwe Vaardigheid: ${formNameNl.trim()}`
-        : formNameNl.trim(),
-      titleEn: isNew
-        ? `New Skill: ${formNameEn.trim() || formNameNl.trim()}`
-        : formNameEn.trim() || formNameNl.trim(),
+          ? buildNewSkillCode(finalNameNl)
+          : buildSkillCode(target?.nameNl ?? finalNameNl, false)),
+      titleNl: isNew ? `Nieuwe Vaardigheid: ${finalNameNl}` : finalNameNl,
+      titleEn: isNew ? `New Skill: ${finalNameEn}` : finalNameEn,
       category: 'Vaardigheden',
       sourceBook: `${title} — ${finalCategoryNl} V07-Draft`,
       version: 'V07-Draft',
@@ -479,7 +644,8 @@ export const SkillsSection: React.FC<SkillsSectionProps> = ({
       tags: Array.from(
         new Set([
           ...(target ? [target.nameNl] : []),
-          formNameNl.trim(),
+          finalNameNl,
+          ...(formSkillLevel ? [`Level ${formSkillLevel}`] : []),
           finalCategoryNl,
           ...selectedPrereqs.map((s) => s.nameNl),
           title,
@@ -537,7 +703,7 @@ export const SkillsSection: React.FC<SkillsSectionProps> = ({
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder={`Search ${isBasic ? 'basic' : 'extra'} skills, requirements, or linked spells...`}
+              placeholder={`Search ${isBasic ? 'basic' : 'extra'} skills, requirements, spells, or recipes...`}
               aria-label={`Search ${title}`}
               className="w-full rounded-sm border border-[#EBE6DF] bg-white py-1.5 pl-8 pr-3 text-sm text-[#1C1917] placeholder:text-[#A8A29E] focus:border-[#800020] focus:outline-none"
             />
@@ -560,12 +726,32 @@ export const SkillsSection: React.FC<SkillsSectionProps> = ({
           </div>
         </div>
 
-        {/* Row 2: Cost, Prerequisite (Extra), Spells/Techniques & Proposal Status */}
+        {/* Row 2: Level, Cost, Prerequisite (Extra), Spells/Techniques & Proposal Status */}
         <div
           className={`grid grid-cols-1 gap-2.5 ${
-            isBasic ? 'sm:grid-cols-3' : 'sm:grid-cols-2 md:grid-cols-4'
+            isBasic ? 'sm:grid-cols-2 md:grid-cols-4' : 'sm:grid-cols-2 md:grid-cols-5'
           }`}
         >
+          <select
+            value={levelFilter}
+            onChange={(e) =>
+              setLevelFilter(
+                e.target.value as 'All' | 'None' | SkillLevel
+              )
+            }
+            aria-label="Filter by skill level"
+            className="w-full rounded-sm border border-[#EBE6DF] bg-white px-2.5 py-1.5 text-sm text-[#1C1917] focus:border-[#800020] focus:outline-none"
+          >
+            <option value="All">All levels</option>
+            <option value="None">No level</option>
+            {allowedLevels.map((lvl) => (
+              <option key={lvl} value={lvl}>
+                Level {lvl}
+                {lvl === 'D' ? ' (Max)' : ''}
+              </option>
+            ))}
+          </select>
+
           <select
             value={costFilter}
             onChange={(e) => setCostFilter(e.target.value)}
@@ -603,12 +789,12 @@ export const SkillsSection: React.FC<SkillsSectionProps> = ({
                 e.target.value as 'All' | 'WithAbilities' | 'WithoutAbilities'
               )
             }
-            aria-label="Filter by linked spells or techniques"
+            aria-label="Filter by linked spells, techniques, or recipes"
             className="w-full rounded-sm border border-[#EBE6DF] bg-white px-2.5 py-1.5 text-sm text-[#1C1917] focus:border-[#800020] focus:outline-none"
           >
-            <option value="All">All spells &amp; techniques</option>
-            <option value="WithAbilities">Grants spells / techniques</option>
-            <option value="WithoutAbilities">No linked spells / techniques</option>
+            <option value="All">All spells, techniques &amp; recipes</option>
+            <option value="WithAbilities">Grants spells, techniques or recipes</option>
+            <option value="WithoutAbilities">No linked spells, techniques or recipes</option>
           </select>
 
           <select
@@ -664,11 +850,12 @@ export const SkillsSection: React.FC<SkillsSectionProps> = ({
             <thead>
               <tr className="border-b border-[#EBE6DF] bg-[#FAF9F7] font-mono text-[10px] uppercase tracking-wider text-[#6B6560]">
                 <th className="py-2 pl-4 pr-3 font-semibold">Skill (NL / EN)</th>
+                <th className="px-3 py-2 text-center font-semibold">Lvl</th>
                 <th className="px-3 py-2 font-semibold">Category</th>
                 <th className="px-3 py-2 text-center font-semibold">Cost</th>
                 <th className="px-3 py-2 font-semibold">Requirements (NL / EN)</th>
                 <th className="px-3 py-2 font-semibold">
-                  Spells / Techniques
+                  Spells / Techniques / Recipes
                 </th>
                 {showActionsCol && (
                   <th className="px-3 py-2 font-semibold">Actions</th>
@@ -683,7 +870,7 @@ export const SkillsSection: React.FC<SkillsSectionProps> = ({
               {filteredEntries.length === 0 ? (
                 <tr>
                   <td
-                    colSpan={showActionsCol ? 7 : 6}
+                    colSpan={showActionsCol ? 8 : 7}
                     className="px-6 py-10 text-center text-xs text-[#6B6560]"
                   >
                     No skills match the current filters.
@@ -693,6 +880,12 @@ export const SkillsSection: React.FC<SkillsSectionProps> = ({
                 filteredEntries.map((skill) => {
                   const linkedAbilities =
                     linkedAbilitiesMap.get(skill.id) ?? [];
+                  const linkedRecipes =
+                    linkedRecipesMap.get(skill.id) ?? [];
+                  const linkedMaterials =
+                    linkedMaterialsMap.get(skill.id) ?? [];
+                  const linkedMundaneRecipes =
+                    linkedMundaneRecipesMap.get(skill.id) ?? [];
                   const activeProposal = proposalMap.get(skill.id) ?? null;
 
                 return (
@@ -717,6 +910,15 @@ export const SkillsSection: React.FC<SkillsSectionProps> = ({
                       <p className="font-mono text-[11px] italic text-[#6B6560]">
                         {formatAbilityEnLabel(skill.nameEn)}
                       </p>
+                    </td>
+                    <td className="whitespace-nowrap px-3 py-2.5 text-center font-mono text-xs">
+                      {skill.skillLevel ? (
+                        <span className="inline-flex min-w-[24px] items-center justify-center rounded-sm border border-[#800020]/30 bg-[#800020]/5 px-1.5 py-0.5 font-semibold text-[#800020]">
+                          {skill.skillLevel}
+                        </span>
+                      ) : (
+                        <span className="text-[#A8A29E]">—</span>
+                      )}
                     </td>
                     <td className="whitespace-nowrap px-3 py-2.5 text-xs leading-snug">
                       <p className="font-medium text-[#1C1917]">
@@ -745,7 +947,7 @@ export const SkillsSection: React.FC<SkillsSectionProps> = ({
                         </p>
                       )}
                     </td>
-                    <td className="max-w-[240px] px-3 py-2.5 text-xs leading-relaxed">
+                    <td className="max-w-[260px] px-3 py-2.5 text-xs leading-relaxed">
                       {linkedAbilities.length > 0 ? (
                         <p className="text-[#444444]">
                           {linkedAbilities.map((ability, idx) => (
@@ -755,11 +957,59 @@ export const SkillsSection: React.FC<SkillsSectionProps> = ({
                               )}
                               <span>{ability.nameNl}</span>{' '}
                               <span className="font-mono text-[10px] text-[#800020] tabular-nums">
-                                ({ability.levelOrManaCost})
+                                (Lvl {ability.level} · {ability.manaCost} mana)
                               </span>
                             </React.Fragment>
                           ))}
                         </p>
+                      ) : linkedRecipes.length > 0 ? (
+                        <p className="text-[#444444]">
+                          {linkedRecipes.map((rec, idx) => (
+                            <React.Fragment key={rec.id}>
+                              {idx > 0 && (
+                                <span className="text-[#A8A29E]">, </span>
+                              )}
+                              <span>{rec.name}</span>{' '}
+                              <span className="font-mono text-[10px] text-[#800020] tabular-nums">
+                                ({rec.inspiration} Insp)
+                              </span>
+                            </React.Fragment>
+                          ))}
+                        </p>
+                      ) : linkedMaterials.length > 0 ||
+                        linkedMundaneRecipes.length > 0 ? (
+                        <div className="space-y-1 text-[#444444]">
+                          {linkedMaterials.length > 0 && (
+                            <p>
+                              {linkedMaterials.map((mat, idx) => (
+                                <React.Fragment key={mat.name}>
+                                  {idx > 0 && (
+                                    <span className="text-[#A8A29E]">, </span>
+                                  )}
+                                  <span>{mat.name}</span>{' '}
+                                  <span className="font-mono text-[10px] text-[#800020] tabular-nums">
+                                    ({mat.inspirationCost} Insp · +{mat.imbueCap} Cap)
+                                  </span>
+                                </React.Fragment>
+                              ))}
+                            </p>
+                          )}
+                          {linkedMundaneRecipes.length > 0 && (
+                            <p>
+                              {linkedMundaneRecipes.map((rec, idx) => (
+                                <React.Fragment key={rec.id}>
+                                  {idx > 0 && (
+                                    <span className="text-[#A8A29E]">, </span>
+                                  )}
+                                  <span>{rec.name}</span>{' '}
+                                  <span className="font-mono text-[10px] text-[#800020] tabular-nums">
+                                    ({rec.cost})
+                                  </span>
+                                </React.Fragment>
+                              ))}
+                            </p>
+                          )}
+                        </div>
                       ) : (
                         <span className="font-mono text-[11px] text-[#A8A29E]">
                           —
@@ -827,225 +1077,117 @@ export const SkillsSection: React.FC<SkillsSectionProps> = ({
 
       {/* Skill Detail Modal */}
       {selectedSkill && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-[#1C1917]/50 p-4 backdrop-blur-[1px]"
-          onClick={() => setSelectedSkillId(null)}
-        >
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="skill-detail-modal-title"
-            className="flex max-h-[85vh] w-full max-w-2xl flex-col overflow-hidden rounded-sm border border-[#EBE6DF] bg-white shadow-xl"
-            onClick={(e) => e.stopPropagation()}
-          >
-            {/* Header */}
-            <div className="flex items-start justify-between gap-4 border-b border-[#EBE6DF] bg-[#FAF9F7] px-6 py-4">
-              <div className="min-w-0 space-y-0.5">
-                <p className="font-mono text-[10px] uppercase tracking-[0.14em] text-[#800020]">
-                  Skills · {title}
-                </p>
-                <h3
-                  id="skill-detail-modal-title"
-                  className="font-serif text-2xl font-semibold text-[#1C1917]"
-                >
-                  {selectedSkill.nameNl}{' '}
-                  <span className="font-mono text-base font-normal text-[#800020]">
-                    ({selectedSkill.costPoints})
-                  </span>
-                </h3>
-                <p className="font-mono text-xs uppercase tracking-[0.12em] text-[#6B6560]">
-                  ({selectedSkill.nameEn})
-                </p>
-              </div>
-              <div className="flex shrink-0 items-start gap-3">
-                <div className="text-right">
-                  <p className="font-serif text-2xl font-semibold leading-none text-[#800020] tabular-nums">
-                    {selectedSkill.costPoints}
-                  </p>
-                  <p className="mt-0.5 font-mono text-[10px] uppercase tracking-[0.12em] text-[#6B6560]">
-                    {selectedSkill.costPoints === 1 ? 'punt' : 'punten'}
-                  </p>
-                  <p className="font-mono text-[9px] italic text-[#8C847B]">
-                    {selectedSkill.costPoints === 1 ? 'point' : 'points'}
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setSelectedSkillId(null)}
-                  aria-label="Close skill details"
-                  className="rounded-sm border border-[#EBE6DF] bg-white p-1.5 text-[#6B6560] transition-colors hover:border-[#800020]/40 hover:text-[#1C1917]"
-                >
-                  <X className="h-4 w-4" />
-                </button>
-              </div>
-            </div>
+        <SkillDetailModal
+          skill={selectedSkill}
+          linkedAbilities={selectedLinkedAbilities}
+          linkedRecipes={selectedLinkedRecipes}
+          linkedMaterials={selectedLinkedMaterials}
+          linkedMundaneRecipes={selectedLinkedMundaneRecipes}
+          onClose={() => {
+            setLinkedAbilityId(null);
+            setLinkedRecipeId(null);
+            setLinkedMaterialName(null);
+            setLinkedMundaneRecipeId(null);
+            setSelectedSkillId(null);
+          }}
+          onSelectAbility={(ability) => {
+            setLinkedRecipeId(null);
+            setLinkedMaterialName(null);
+            setLinkedMundaneRecipeId(null);
+            setLinkedAbilityId(ability.id);
+          }}
+          onSelectRecipe={(recipe) => {
+            setLinkedAbilityId(null);
+            setLinkedMaterialName(null);
+            setLinkedMundaneRecipeId(null);
+            setLinkedRecipeId(recipe.id);
+          }}
+          onSelectMaterial={(material) => {
+            setLinkedAbilityId(null);
+            setLinkedRecipeId(null);
+            setLinkedMundaneRecipeId(null);
+            setLinkedMaterialName(material.name);
+          }}
+          onSelectMundaneRecipe={(recipe) => {
+            setLinkedAbilityId(null);
+            setLinkedRecipeId(null);
+            setLinkedMaterialName(null);
+            setLinkedMundaneRecipeId(recipe.id);
+          }}
+          isCommittee={isCommittee}
+          onEdit={() => openEditModal(selectedSkill)}
+          onDelete={() => openDeleteModal(selectedSkill)}
+          activeProposal={selectedActiveProposal}
+          onOpenProposal={(ruleId) => {
+            setLinkedAbilityId(null);
+            setLinkedRecipeId(null);
+            setLinkedMaterialName(null);
+            setLinkedMundaneRecipeId(null);
+            setSelectedSkillId(null);
+            onOpenProposal(ruleId);
+          }}
+        />
+      )}
 
-            {/* Body */}
-            <div className="space-y-4 overflow-y-auto px-6 py-5">
-              <div className="flex flex-col gap-1.5 sm:flex-row sm:items-start sm:gap-4">
-                <div className="w-36 shrink-0">
-                  <span className="block font-mono text-[10px] font-semibold uppercase tracking-[0.14em] text-[#6B6560]">
-                    Categorie
-                  </span>
-                  <span className="block font-mono text-[10px] italic text-[#8C847B]">
-                    Category
-                  </span>
-                </div>
-                <div className="min-w-0 flex-1 space-y-0.5">
-                  <p className="text-sm font-medium text-[#1C1917]">
-                    {selectedSkill.skillCategoryNl}
-                  </p>
-                  {selectedSkill.skillCategoryEn &&
-                    selectedSkill.skillCategoryEn !==
-                      selectedSkill.skillCategoryNl && (
-                      <p className="text-xs italic text-[#6B6560]">
-                        {selectedSkill.skillCategoryEn}
-                      </p>
-                    )}
-                </div>
-              </div>
+      {/* Linked Spell / Technique Secondary Modal (max depth = 2) */}
+      {selectedSkill && linkedAbility && (
+        <SpellTechniqueDetailModal
+          entry={linkedAbility}
+          matchedSkill={
+            MOCK_SKILLS.find((s) => s.id === linkedAbility.skillId) ??
+            selectedSkill
+          }
+          isSecondary
+          parentSkillId={selectedSkill.id}
+          onClose={() => setLinkedAbilityId(null)}
+        />
+      )}
 
-              <div className="flex flex-col gap-1.5 border-t border-[#EBE6DF] pt-4 sm:flex-row sm:items-start sm:gap-4">
-                <div className="w-36 shrink-0">
-                  <span className="block font-mono text-[10px] font-semibold uppercase tracking-[0.14em] text-[#6B6560]">
-                    Vereisten
-                  </span>
-                  <span className="block font-mono text-[10px] italic text-[#8C847B]">
-                    Requirements
-                  </span>
-                </div>
-                <div className="min-w-0 flex-1 space-y-0.5">
-                  <p className="text-sm font-medium text-[#1C1917]">
-                    {selectedSkill.requirementsNl}
-                  </p>
-                  {selectedSkill.requirementsEn && (
-                    <p className="text-xs italic text-[#6B6560]">
-                      {selectedSkill.requirementsEn}
-                    </p>
-                  )}
-                </div>
-              </div>
+      {/* Linked Concoction Recipe Secondary Modal (max depth = 2) */}
+      {selectedSkill && linkedRecipe && (
+        <RecipeDetailModal
+          recipe={linkedRecipe}
+          matchedSkill={
+            MOCK_SKILLS.find((s) => s.id === linkedRecipe.skillId) ??
+            selectedSkill
+          }
+          isSecondary
+          parentSkillId={selectedSkill.id}
+          onClose={() => setLinkedRecipeId(null)}
+        />
+      )}
 
-              <div className="flex flex-col gap-1.5 border-t border-[#EBE6DF] pt-4 sm:flex-row sm:items-start sm:gap-4">
-                <div className="w-36 shrink-0">
-                  <span className="block font-mono text-[10px] font-semibold uppercase tracking-[0.14em] text-[#6B6560]">
-                    Omschrijving
-                  </span>
-                  <span className="block font-mono text-[10px] italic text-[#8C847B]">
-                    Description
-                  </span>
-                </div>
-                <div className="min-w-0 flex-1 space-y-1.5">
-                  <p className="text-sm leading-relaxed text-[#444444]">
-                    {selectedSkill.descriptionNl}
-                  </p>
-                  {selectedSkill.descriptionEn && (
-                    <p className="text-xs italic leading-relaxed text-[#6B6560]">
-                      {selectedSkill.descriptionEn}
-                    </p>
-                  )}
-                </div>
-              </div>
+      {/* Linked Crafting Material Secondary Modal (max depth = 2) */}
+      {selectedSkill && linkedMaterial && (
+        <MaterialDetailModal
+          material={linkedMaterial}
+          matchedSkill={
+            MOCK_SKILLS.find((s) => s.id === linkedMaterial.skillId) ??
+            selectedSkill
+          }
+          recipes={MUNDANE_CRAFT_RECIPES.filter(
+            (rec) =>
+              recipeUsesMaterial(rec.cost, linkedMaterial.name) ||
+              rec.requiredSkill === linkedMaterial.requiredSkill
+          )}
+          isSecondary
+          parentSkillId={selectedSkill.id}
+          onClose={() => setLinkedMaterialName(null)}
+        />
+      )}
 
-              {selectedLinkedAbilities.length > 0 && (
-                <div className="flex flex-col gap-1.5 border-t border-[#EBE6DF] pt-4 sm:flex-row sm:items-start sm:gap-4">
-                  <div className="w-36 shrink-0">
-                    <span className="block font-mono text-[10px] font-semibold uppercase leading-tight tracking-[0.12em] text-[#6B6560]">
-                      Spreuken / Technieken
-                    </span>
-                    <span className="block font-mono text-[10px] italic text-[#8C847B]">
-                      Spells / Techniques
-                    </span>
-                  </div>
-                  <ul className="min-w-0 flex-1 divide-y divide-[#EBE6DF] rounded-sm border border-[#EBE6DF] bg-[#FAF9F7]">
-                    {selectedLinkedAbilities.map((ability) => {
-                      const typeLabel = getAbilityTypeLabel(ability);
-                      return (
-                        <li
-                          key={ability.id}
-                          className="flex flex-col justify-between gap-1 px-3.5 py-2.5 sm:flex-row sm:items-center sm:gap-4"
-                        >
-                          <div className="min-w-0">
-                            <p className="text-sm font-medium text-[#1C1917]">
-                              {ability.nameNl}{' '}
-                              <span className="font-mono text-xs font-normal text-[#800020] tabular-nums">
-                                ({ability.levelOrManaCost})
-                              </span>
-                            </p>
-                            {ability.nameEn && (
-                              <p className="text-xs italic text-[#6B6560]">
-                                {formatAbilityEnLabel(ability.nameEn)}
-                              </p>
-                            )}
-                          </div>
-                          <div className="shrink-0 sm:text-right">
-                            <p className="font-mono text-[10px] uppercase tracking-[0.1em] text-[#6B6560]">
-                              {typeLabel.nl}
-                            </p>
-                            <p className="font-mono text-[9px] italic text-[#8C847B]">
-                              {typeLabel.en}
-                            </p>
-                          </div>
-                        </li>
-                      );
-                    })}
-                  </ul>
-                </div>
-              )}
-            </div>
-
-            {/* Footer */}
-            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#EBE6DF] bg-[#FAF9F7] px-6 py-3">
-              <div className="flex flex-wrap items-center gap-1.5">
-                {isCommittee && (
-                  <button
-                    type="button"
-                    onClick={() => openEditModal(selectedSkill)}
-                    className="inline-flex items-center gap-1 rounded-sm border border-[#EBE6DF] bg-white px-2.5 py-1.5 text-xs font-medium text-[#6B6560] transition-colors hover:border-[#800020]/40 hover:text-[#800020]"
-                  >
-                    <Pencil className="h-3.5 w-3.5" />
-                    <span>Edit</span>
-                  </button>
-                )}
-                {isCommittee && (
-                  <button
-                    type="button"
-                    onClick={() => openDeleteModal(selectedSkill)}
-                    className="inline-flex items-center gap-1 rounded-sm border border-[#EBE6DF] bg-white px-2.5 py-1.5 text-xs font-medium text-[#6B6560] transition-colors hover:border-[#DC2626]/40 hover:text-[#DC2626]"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                    <span>Delete</span>
-                  </button>
-                )}
-                {selectedActiveProposal && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSelectedSkillId(null);
-                      onOpenProposal(selectedActiveProposal.id);
-                    }}
-                    className="inline-flex items-center gap-1 rounded-sm border border-[#D97706]/40 bg-[#D97706]/10 px-2.5 py-1.5 text-xs font-semibold text-[#B45309] transition-colors hover:bg-[#D97706]/20"
-                  >
-                    <span>
-                      Proposal (
-                      {selectedActiveProposal.status === 'Draft'
-                        ? 'Draft'
-                        : 'In Review'}
-                      )
-                    </span>
-                  </button>
-                )}
-              </div>
-              <button
-                type="button"
-                onClick={() => setSelectedSkillId(null)}
-                className="rounded-sm border border-[#EBE6DF] bg-white px-4 py-1.5 text-xs font-medium text-[#1C1917] transition-colors hover:border-[#800020]/40 hover:text-[#800020]"
-              >
-                Close
-              </button>
-            </div>
-          </div>
-        </div>
+      {/* Linked Mundane Craft Recipe Secondary Modal (max depth = 2) */}
+      {selectedSkill && linkedMundaneRecipe && (
+        <MundaneRecipeDetailModal
+          recipe={linkedMundaneRecipe}
+          matchedSkill={
+            MOCK_SKILLS.find((s) => s.id === linkedMundaneRecipe.skillId) ??
+            selectedSkill
+          }
+          isSecondary
+          parentSkillId={selectedSkill.id}
+          onClose={() => setLinkedMundaneRecipeId(null)}
+        />
       )}
 
       {/* New / Edit / Delete Skill Proposal Modal */}
@@ -1131,66 +1273,187 @@ export const SkillsSection: React.FC<SkillsSectionProps> = ({
 
               {proposalModal.mode !== 'delete' ? (
                 <>
-                  {/* Name NL / EN / Cost */}
-                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-12">
-                    <div className="space-y-1 sm:col-span-5">
-                      <label
-                        htmlFor="skill-prop-name-nl"
-                        className="block font-mono text-[10px] font-semibold uppercase tracking-[0.12em] text-[#6B6560]"
-                      >
-                        Name (NL)
-                      </label>
-                      <input
-                        id="skill-prop-name-nl"
-                        type="text"
-                        required
-                        value={formNameNl}
-                        onChange={(e) => {
-                          const val = e.target.value;
-                          setFormNameNl(val);
-                          if (proposalModal.mode === 'new' && !propCodeTouched) {
-                            setPropCode(buildNewSkillCode(val));
+                  {/* Two-part Name: Base Name + Optional Level + Optional Suffix + Cost */}
+                  <div className="space-y-3 rounded-sm border border-[#EBE6DF] bg-[#FAF9F7] p-3.5">
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-12">
+                      <div className="space-y-1 sm:col-span-5">
+                        <label
+                          htmlFor="skill-prop-name-nl"
+                          className="block font-mono text-[10px] font-semibold uppercase tracking-[0.12em] text-[#6B6560]"
+                        >
+                          Base Name (NL) <span className="text-[#800020]">*</span>
+                        </label>
+                        <input
+                          id="skill-prop-name-nl"
+                          type="text"
+                          required
+                          value={formBaseNameNl}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setFormBaseNameNl(val);
+                            if (proposalModal.mode === 'new' && !propCodeTouched) {
+                              setPropCode(
+                                buildNewSkillCode(
+                                  composeSkillName(
+                                    val,
+                                    formSkillLevel,
+                                    formSuffixNl
+                                  )
+                                )
+                              );
+                            }
+                          }}
+                          placeholder="bijv. Magiërsspreuken of Berserker"
+                          className="w-full rounded-sm border border-[#EBE6DF] bg-white px-3 py-2 text-sm text-[#1C1917] focus:border-[#800020] focus:outline-none"
+                        />
+                      </div>
+                      <div className="space-y-1 sm:col-span-5">
+                        <label
+                          htmlFor="skill-prop-name-en"
+                          className="block font-mono text-[10px] font-semibold uppercase tracking-[0.12em] text-[#6B6560]"
+                        >
+                          Base Name (EN)
+                        </label>
+                        <input
+                          id="skill-prop-name-en"
+                          type="text"
+                          value={formBaseNameEn}
+                          onChange={(e) => setFormBaseNameEn(e.target.value)}
+                          placeholder="e.g. Mage Spells or Berserker"
+                          className="w-full rounded-sm border border-[#EBE6DF] bg-white px-3 py-2 text-sm text-[#1C1917] focus:border-[#800020] focus:outline-none"
+                        />
+                      </div>
+                      <div className="space-y-1 sm:col-span-2">
+                        <label
+                          htmlFor="skill-prop-cost"
+                          className="block font-mono text-[10px] font-semibold uppercase tracking-[0.12em] text-[#6B6560]"
+                        >
+                          Cost (pt)
+                        </label>
+                        <input
+                          id="skill-prop-cost"
+                          type="number"
+                          min={0}
+                          max={20}
+                          required
+                          value={formCostPoints}
+                          onChange={(e) =>
+                            setFormCostPoints(
+                              Math.max(0, Math.min(20, Number(e.target.value) || 0))
+                            )
                           }
-                        }}
-                        className="w-full rounded-sm border border-[#EBE6DF] bg-white px-3 py-2 text-sm text-[#1C1917] focus:border-[#800020] focus:outline-none"
-                      />
+                          className="w-full rounded-sm border border-[#EBE6DF] bg-white px-3 py-2 font-mono text-sm text-[#1C1917] tabular-nums focus:border-[#800020] focus:outline-none"
+                        />
+                      </div>
                     </div>
-                    <div className="space-y-1 sm:col-span-5">
-                      <label
-                        htmlFor="skill-prop-name-en"
-                        className="block font-mono text-[10px] font-semibold uppercase tracking-[0.12em] text-[#6B6560]"
-                      >
-                        Name (EN)
-                      </label>
-                      <input
-                        id="skill-prop-name-en"
-                        type="text"
-                        value={formNameEn}
-                        onChange={(e) => setFormNameEn(e.target.value)}
-                        className="w-full rounded-sm border border-[#EBE6DF] bg-white px-3 py-2 text-sm text-[#1C1917] focus:border-[#800020] focus:outline-none"
-                      />
+
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-12">
+                      <div className="space-y-1 sm:col-span-4">
+                        <label
+                          htmlFor="skill-prop-level"
+                          className="block font-mono text-[10px] font-semibold uppercase tracking-[0.12em] text-[#6B6560]"
+                        >
+                          Level (Optional)
+                        </label>
+                        <select
+                          id="skill-prop-level"
+                          value={formSkillLevel}
+                          onChange={(e) => {
+                            const lvl = e.target.value as SkillLevel | '';
+                            setFormSkillLevel(lvl);
+                            if (proposalModal.mode === 'new' && !propCodeTouched) {
+                              setPropCode(
+                                buildNewSkillCode(
+                                  composeSkillName(
+                                    formBaseNameNl,
+                                    lvl,
+                                    formSuffixNl
+                                  )
+                                )
+                              );
+                            }
+                          }}
+                          className="w-full rounded-sm border border-[#EBE6DF] bg-white px-3 py-2 font-mono text-xs text-[#1C1917] focus:border-[#800020] focus:outline-none"
+                        >
+                          <option value="">No level</option>
+                          {allowedLevels.map((lvl) => (
+                            <option key={lvl} value={lvl}>
+                              Level {lvl}
+                              {lvl === 'D' ? ' (Max)' : ''}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div className="space-y-1 sm:col-span-4">
+                        <label
+                          htmlFor="skill-prop-suffix-nl"
+                          className="block font-mono text-[10px] font-semibold uppercase tracking-[0.12em] text-[#6B6560]"
+                        >
+                          Suffix NL (Optional)
+                        </label>
+                        <input
+                          id="skill-prop-suffix-nl"
+                          type="text"
+                          value={formSuffixNl}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setFormSuffixNl(val);
+                            if (proposalModal.mode === 'new' && !propCodeTouched) {
+                              setPropCode(
+                                buildNewSkillCode(
+                                  composeSkillName(
+                                    formBaseNameNl,
+                                    formSkillLevel,
+                                    val
+                                  )
+                                )
+                              );
+                            }
+                          }}
+                          placeholder="bijv. Wit (voor - Wit)"
+                          className="w-full rounded-sm border border-[#EBE6DF] bg-white px-3 py-2 text-xs text-[#1C1917] focus:border-[#800020] focus:outline-none"
+                        />
+                      </div>
+
+                      <div className="space-y-1 sm:col-span-4">
+                        <label
+                          htmlFor="skill-prop-suffix-en"
+                          className="block font-mono text-[10px] font-semibold uppercase tracking-[0.12em] text-[#6B6560]"
+                        >
+                          Suffix EN (Optional)
+                        </label>
+                        <input
+                          id="skill-prop-suffix-en"
+                          type="text"
+                          value={formSuffixEn}
+                          onChange={(e) => setFormSuffixEn(e.target.value)}
+                          placeholder="e.g. White (for - White)"
+                          className="w-full rounded-sm border border-[#EBE6DF] bg-white px-3 py-2 text-xs italic text-[#444444] focus:border-[#800020] focus:outline-none"
+                        />
+                      </div>
                     </div>
-                    <div className="space-y-1 sm:col-span-2">
-                      <label
-                        htmlFor="skill-prop-cost"
-                        className="block font-mono text-[10px] font-semibold uppercase tracking-[0.12em] text-[#6B6560]"
-                      >
-                        Cost (pt)
-                      </label>
-                      <input
-                        id="skill-prop-cost"
-                        type="number"
-                        min={0}
-                        max={20}
-                        required
-                        value={formCostPoints}
-                        onChange={(e) =>
-                          setFormCostPoints(
-                            Math.max(0, Math.min(20, Number(e.target.value) || 0))
-                          )
-                        }
-                        className="w-full rounded-sm border border-[#EBE6DF] bg-white px-3 py-2 font-mono text-sm text-[#1C1917] tabular-nums focus:border-[#800020] focus:outline-none"
-                      />
+
+                    <div className="flex flex-col gap-1 border-t border-[#EBE6DF] pt-2.5 sm:flex-row sm:items-center sm:justify-between">
+                      <p className="text-[11px] italic text-[#6B6560]">
+                        {isBasic
+                          ? 'Basic skills can have no level or Level A–B. Levels C and D are always Extra Skills.'
+                          : 'Maximum skill level is D. Levels C and D are always Extra Skills.'}
+                      </p>
+                      {composedFormNameNl && (
+                        <p className="font-mono text-[11px] text-[#1C1917]">
+                          Preview:{' '}
+                          <span className="font-semibold text-[#800020]">
+                            {composedFormNameNl}
+                          </span>
+                          {composedFormNameEn &&
+                            composedFormNameEn !== composedFormNameNl && (
+                              <span className="ml-1.5 italic text-[#6B6560]">
+                                ({formatAbilityEnLabel(composedFormNameEn)})
+                              </span>
+                            )}
+                        </p>
+                      )}
                     </div>
                   </div>
 
@@ -1414,7 +1677,7 @@ export const SkillsSection: React.FC<SkillsSectionProps> = ({
                             type="text"
                             value={formReqNl}
                             onChange={(e) => setFormReqNl(e.target.value)}
-                            placeholder="bijv. Wapengebruik I of Leiderschap I"
+                            placeholder="bijv. Magiërsspreuken B - Wit of Berserker A"
                             className="w-full rounded-sm border border-[#EBE6DF] bg-white px-2.5 py-1.5 text-xs text-[#1C1917] focus:border-[#800020] focus:outline-none"
                           />
                         </div>
@@ -1430,7 +1693,7 @@ export const SkillsSection: React.FC<SkillsSectionProps> = ({
                             type="text"
                             value={formReqEn}
                             onChange={(e) => setFormReqEn(e.target.value)}
-                            placeholder="e.g. Weapon Use I or Leadership I"
+                            placeholder="e.g. Mage Spells B - White or Berserker A"
                             className="w-full rounded-sm border border-[#EBE6DF] bg-white px-2.5 py-1.5 text-xs italic text-[#444444] focus:border-[#800020] focus:outline-none"
                           />
                         </div>

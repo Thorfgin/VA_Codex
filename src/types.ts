@@ -439,7 +439,7 @@ export interface GameSignal {
 export interface HerbInfo {
   name: string;
   rarity: 'Common' | 'Scarce' | 'Rare';
-  primaryBook: string;
+  primarySkill: string;
   replacesInspirationAt: number | null;
   loreNl: string;
   loreEn: string;
@@ -447,7 +447,8 @@ export interface HerbInfo {
 
 export interface AlchemyRecipe {
   id: string;
-  book: 'Genezende Dranken' | 'Kruiden Elixers' | 'Magische Elixers' | 'Hallucinerende Elixers' | 'Giffen';
+  skillId: string;
+  skill: 'Genezende Dranken' | 'Kruiden Elixers' | 'Magische Elixers' | 'Hallucinerende Elixers' | 'Giffen';
   tier: 'A' | 'B' | 'C';
   name: string;
   inspiration: number;
@@ -461,11 +462,14 @@ export interface CraftingMaterial {
   inspirationCost: number;
   imbueCap: number;
   requiredSkill: string;
+  skillId?: string;
 }
 
 export interface MundaneCraftRecipe {
+  id: string;
   name: string;
   requiredSkill: string;
+  skillId: string;
   cost: string;
   effectNl: string;
   effectEn: string;
