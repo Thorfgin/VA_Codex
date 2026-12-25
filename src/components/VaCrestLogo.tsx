@@ -1,4 +1,5 @@
 import React from 'react';
+import vaCrestLogo from '../assets/images/va-crest-logo.png';
 
 interface VaCrestLogoProps {
   size?: number;
@@ -12,7 +13,7 @@ interface VaCrestLogoProps {
 export const VaCrestLogo: React.FC<VaCrestLogoProps> = ({ size = 40, className = '' }) => {
   return (
     <img
-      src="/assets/images/va-crest-logo.png"
+      src={vaCrestLogo}
       alt="Vortex Adventures Crest"
       width={size}
       height={size}

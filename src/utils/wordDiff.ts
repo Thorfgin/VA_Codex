@@ -141,16 +141,14 @@ export function computeWordDiff(
   return { tokens, addedWords, removedWords };
 }
 
-const HERB_BOOK_EN: Record<string, string> = {
+const HERB_SKILL_EN: Record<string, string> = {
   'Genezende Dranken': 'Healing Potions',
   'Kruiden Elixers': 'Herbal Elixirs',
   'Magische Elixers': 'Magical Elixirs',
   'Hallucinerende Elixers': 'Hallucinogenic Elixirs',
   Giffen: 'Poisons',
-  'Meerdere boeken': 'Multiple books',
-  'Genezende & Kruiden C': 'Healing & Herbal C',
-  'Giffen C / Kruiden C': 'Poisons C / Herbal C',
-  'Magische & Hallucinerende': 'Magical & Hallucinogenic',
+  'Meerdere vaardigheden': 'Multiple skills',
+  'Meerdere boeken': 'Multiple skills',
 };
 
 export function isDeletionProposal(item: Pick<RulesetItem, 'code' | 'tags'>): boolean {
@@ -237,11 +235,11 @@ export function resolveProposalBaseline(
     if (herb) {
       if (isDel || item.contentNl.startsWith('Zeldzaamheid:')) {
         return {
-          beforeNl: `Zeldzaamheid: ${herb.rarity}\nPrimair boek: ${herb.primaryBook}\nInspiratie-ruil: ${
+          beforeNl: `Zeldzaamheid: ${herb.rarity}\nPrimaire vaardigheid: ${herb.primarySkill}\nInspiratie-ruil: ${
             herb.replacesInspirationAt ? `${herb.replacesInspirationAt}:1` : 'Niet ruilbaar'
           }\n\n${herb.loreNl}`,
-          beforeEn: `Rarity: ${herb.rarity}\nPrimary book: ${
-            HERB_BOOK_EN[herb.primaryBook] ?? herb.primaryBook
+          beforeEn: `Rarity: ${herb.rarity}\nPrimary skill: ${
+            HERB_SKILL_EN[herb.primarySkill] ?? herb.primarySkill
           }\nInspiration swap: ${
             herb.replacesInspirationAt ? `${herb.replacesInspirationAt}:1` : 'Not swappable'
           }\n\n${herb.loreEn}`,
@@ -264,12 +262,21 @@ export function resolveProposalBaseline(
           item.tags.some((t) => t.toLowerCase() === r.name.toLowerCase())
       ) ?? null;
     if (rec) {
-      if (isDel || item.contentNl.startsWith('Boek:')) {
+      if (
+        isDel ||
+        item.contentNl.startsWith('Vaardigheid:') ||
+        item.contentNl.startsWith('Boek:')
+      ) {
+        const linkedSkill = MOCK_SKILLS.find((s) => s.id === rec.skillId);
+        const skillLabelNl = linkedSkill ? linkedSkill.nameNl : `${rec.skill} ${rec.tier}`;
+        const skillLabelEn = linkedSkill
+          ? linkedSkill.nameEn.toLowerCase().replace(/\b\w/g, (c) => c.toUpperCase())
+          : `${HERB_SKILL_EN[rec.skill] ?? rec.skill} ${rec.tier}`;
         return {
-          beforeNl: `Boek: ${rec.book} · Tier ${rec.tier}\nInspiratie: ${rec.inspiration}\nKruiden: ${
+          beforeNl: `Vaardigheid: ${skillLabelNl}\nInspiratie: ${rec.inspiration}\nKruiden: ${
             rec.herbs.length > 0 ? rec.herbs.join(', ') : 'Geen'
           }\n\n${rec.effectNl}`,
-          beforeEn: `Book: ${HERB_BOOK_EN[rec.book] ?? rec.book} · Tier ${rec.tier}\nInspiration: ${
+          beforeEn: `Skill: ${skillLabelEn}\nInspiration: ${
             rec.inspiration
           }\nHerbs: ${rec.herbs.length > 0 ? rec.herbs.join(', ') : 'None'}\n\n${rec.effectEn}`,
         };

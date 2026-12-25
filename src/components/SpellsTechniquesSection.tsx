@@ -1,16 +1,43 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { ChevronRight, Pencil, Plus, RotateCcw, Search, Sparkles, Swords, Trash2, X } from 'lucide-react';
-import {
-  SPELL_DEFINITIONS,
-  SpellTypeEntry,
-} from '../data/spellTypes';
+import { SpellTypeEntry } from '../data/spellTypes';
 import { RuleCategory, RulesetItem, User } from '../types';
 import { MOCK_SKILLS, SkillEntry } from '../data/skills';
+import {
+  DefinitionModalState,
+  SkillDetailModal,
+  SpellTechniqueDetailModal,
+  findDurationDefinition,
+  findRangeDefinition,
+  findSpellType,
+  formatSkillEnLabel,
+  getSpellDurationOptions,
+  getSpellRangeOptions,
+  getSpellTypeOptions,
+} from './RuleDetailModals';
 
 export type AbilityKind = 'spells' | 'techniques';
 export type AbilityTier = 'basic' | 'extra';
-export type SpellLevelTier = 'A' | 'B' | 'C' | 'D';
-export const SPELL_LEVEL_TIERS: SpellLevelTier[] = ['A', 'B', 'C', 'D'];
+export type AbilityLevel = 1 | 2 | 3 | 4;
+export const ABILITY_LEVELS: AbilityLevel[] = [1, 2, 3, 4];
+
+export function getAllowedAbilityLevels(_tier: AbilityTier): AbilityLevel[] {
+  return ABILITY_LEVELS;
+}
+
+export function resolveAbilityManaCost(
+  level: AbilityLevel,
+  customCost?: number
+): number {
+  if (
+    typeof customCost === 'number' &&
+    Number.isFinite(customCost) &&
+    customCost >= 0
+  ) {
+    return Math.round(customCost);
+  }
+  return level === 4 ? 5 : level;
+}
 
 export interface SpellTechniqueEntry {
   id: string;
@@ -19,7 +46,8 @@ export interface SpellTechniqueEntry {
   skillId: string;
   nameNl: string;
   nameEn: string;
-  levelOrManaCost: SpellLevelTier;
+  level: AbilityLevel;
+  manaCost: number;
   incantationPart1: string;
   incantationPart2: string;
   descriptionNl: string;
@@ -49,15 +77,16 @@ export const MOCK_SPELL_TECHNIQUES: SpellTechniqueEntry[] = [
     kind: 'spells',
     tier: 'basic',
     skillId: 'mock-basic-1',
-    nameNl: 'Vuurbal',
-    nameEn: 'FIREBALL',
-    levelOrManaCost: 'B',
-    incantationPart1: 'Bij de vonk van het oervuur',
-    incantationPart2: 'ontbrand voor mijn ogen',
+    nameNl: 'Lichtflits',
+    nameEn: 'LIGHT FLASH',
+    level: 1,
+    manaCost: 1,
+    incantationPart1: 'Bij de eerste straal van het ochtendlicht',
+    incantationPart2: 'verblind en verdrijf de duisternis',
     descriptionNl:
-      'Voorbeeldomschrijving voor een basisspreuk. Hier komt de volledige speltekst te staan, inclusief het effect, de toegepaste calls en eventuele beperkingen.',
+      'Voorbeeld van een niveau 1 basisspreuk gekoppeld aan Magiërsspreuken A - Wit. Spreuken van niveau 1 kosten altijd 1 mana.',
     descriptionEn:
-      'Sample description for a basic spell. The full English rules text, effects, applicable calls, and any limitations will appear here.',
+      'Sample Level 1 basic spell linked to Mage Spells A - White. Level 1 spells always cost 1 mana.',
     spellTypes: ['Direct'],
     rangeDefId: 'def-spell-range-5-meter',
     rangeNl: '5 meter',
@@ -67,19 +96,66 @@ export const MOCK_SPELL_TECHNIQUES: SpellTechniqueEntry[] = [
     durationEn: 'Instant',
   },
   {
+    id: 'mock-spell-basic-2',
+    kind: 'spells',
+    tier: 'basic',
+    skillId: 'mock-basic-4',
+    nameNl: 'Zonneschild',
+    nameEn: 'SUN SHIELD',
+    level: 2,
+    manaCost: 2,
+    incantationPart1: 'Omring mij met zuivere stralen',
+    incantationPart2: 'weersta de slagen van het kwaad',
+    descriptionNl:
+      'Voorbeeld van een niveau 2 basisspreuk gekoppeld aan Magiërsspreuken B - Wit. Spreuken van niveau 2 kosten altijd 2 mana.',
+    descriptionEn:
+      'Sample Level 2 basic spell linked to Mage Spells B - White. Level 2 spells always cost 2 mana.',
+    spellTypes: ['Enchantment'],
+    rangeDefId: 'def-spell-range-aanraking',
+    rangeNl: 'Aanraking',
+    rangeEn: 'Touch',
+    durationDefId: 'def-spell-duration-fixed-or-use',
+    durationNl: '5 minuten',
+    durationEn: '5 minutes',
+  },
+  {
     id: 'mock-spell-extra-1',
     kind: 'spells',
     tier: 'extra',
     skillId: 'mock-extra-1',
-    nameNl: 'Stem van Gehoorzaamheid',
-    nameEn: 'VOICE OF OBEDIENCE',
-    levelOrManaCost: 'D',
-    incantationPart1: 'Hoor mijn wil en buig uw geest',
-    incantationPart2: 'volg dit bevel zonder verzet',
+    nameNl: 'Zuiverend Licht',
+    nameEn: 'PURIFYING LIGHT',
+    level: 3,
+    manaCost: 3,
+    incantationPart1: 'Bij de kracht van de hoogste vlam',
+    incantationPart2: 'breek iedere vloek en smet',
     descriptionNl:
-      'Voorbeeldomschrijving voor een extra spreuk. Extra spreuken bevatten doorgaans zwaardere of gespecialiseerde effecten voor ervaren magiërs.',
+      'Voorbeeld van een niveau 3 extra spreuk gekoppeld aan Magiërsspreuken C - Wit. Spreuken van niveau 3 kosten altijd 3 mana.',
     descriptionEn:
-      'Sample description for an extra spell. Extra spells typically provide stronger or specialized effects for experienced spellcasters.',
+      'Sample Level 3 extra spell linked to Mage Spells C - White. Level 3 spells always cost 3 mana.',
+    spellTypes: ['Direct'],
+    rangeDefId: 'def-spell-range-5-meter',
+    rangeNl: '5 meter',
+    rangeEn: '5 metres',
+    durationDefId: 'def-spell-duration-direct',
+    durationNl: 'Direct',
+    durationEn: 'Instant',
+  },
+  {
+    id: 'mock-spell-extra-2',
+    kind: 'spells',
+    tier: 'extra',
+    skillId: 'mock-extra-2',
+    nameNl: 'Hemels Oordeel',
+    nameEn: 'HEAVENLY JUDGMENT',
+    level: 4,
+    manaCost: 5,
+    incantationPart1: 'Hoor mijn wil in het zuivere licht',
+    incantationPart2: 'onderga het oordeel zonder verzet',
+    descriptionNl:
+      'Voorbeeld van een niveau 4 extra spreuk uit een D-vaardigheid. Niveau 4 spreuken hebben een variabele manakost (zoals 3, 5 of 10 mana) zoals door de commissie gebalanceerd.',
+    descriptionEn:
+      'Sample Level 4 extra spell from a Level D skill. Level 4 spells have variable mana costs (such as 3, 5, or 10 mana) balanced by the committee.',
     spellTypes: ['Enchantment', 'Geestbeïnvloedend'],
     rangeDefId: 'def-spell-range-5-meter',
     rangeNl: '5 meter',
@@ -89,19 +165,43 @@ export const MOCK_SPELL_TECHNIQUES: SpellTechniqueEntry[] = [
     durationEn: '10 minutes',
   },
   {
+    id: 'mock-spell-extra-3',
+    kind: 'spells',
+    tier: 'extra',
+    skillId: 'mock-extra-2',
+    nameNl: 'Herrijzenis',
+    nameEn: 'RESURRECTION',
+    level: 4,
+    manaCost: 10,
+    incantationPart1: 'Keer terug uit de schaduw der doden',
+    incantationPart2: 'adem opnieuw door dit witte licht',
+    descriptionNl:
+      'Voorbeeld van een zware niveau 4 spreuk (10 mana) uit een D-vaardigheid. De commissie bepaalt per niveau 4 spreuk de passende manakost.',
+    descriptionEn:
+      'Sample high-cost Level 4 spell (10 mana) from a Level D skill. The committee sets the balanced mana cost for each Level 4 spell.',
+    spellTypes: ['Direct'],
+    rangeDefId: 'def-spell-range-aanraking',
+    rangeNl: 'Aanraking',
+    rangeEn: 'Touch',
+    durationDefId: 'def-spell-duration-direct',
+    durationNl: 'Direct',
+    durationEn: 'Instant',
+  },
+  {
     id: 'mock-tech-basic-1',
     kind: 'techniques',
     tier: 'basic',
-    skillId: 'mock-basic-1',
+    skillId: 'mock-basic-2',
     nameNl: 'Ontwapenende Slag',
     nameEn: 'DISARMING STRIKE',
-    levelOrManaCost: 'A',
+    level: 1,
+    manaCost: 1,
     incantationPart1: 'Met vaste greep',
     incantationPart2: 'breek ik uw verweer',
     descriptionNl:
-      'Voorbeeldomschrijving voor een basistechniek. Hier komt de volledige werking van de techniek te staan, inclusief vereiste handelingen en eventuele calls.',
+      'Voorbeeld van een niveau 1 basistechniek gekoppeld aan Berserker A. Technieken van niveau 1 kosten 1 mana.',
     descriptionEn:
-      'Sample description for a basic technique. The full mechanics of the technique, required actions, and applicable calls will appear here.',
+      'Sample Level 1 basic technique linked to Berserker A. Level 1 techniques cost 1 mana.',
     spellTypes: ['Direct'],
     rangeDefId: 'def-spell-range-aanraking',
     rangeNl: 'Aanraking / wapen',
@@ -114,16 +214,17 @@ export const MOCK_SPELL_TECHNIQUES: SpellTechniqueEntry[] = [
     id: 'mock-tech-extra-1',
     kind: 'techniques',
     tier: 'extra',
-    skillId: 'mock-extra-1',
+    skillId: 'mock-extra-3',
     nameNl: 'Dreigende Aanwezigheid',
     nameEn: 'MENACING PRESENCE',
-    levelOrManaCost: 'C',
+    level: 3,
+    manaCost: 3,
     incantationPart1: 'Vrees de schaduw van mijn staal',
     incantationPart2: 'wijk terug voor mijn blik',
     descriptionNl:
-      'Voorbeeldomschrijving voor een extra techniek. Extra technieken bieden geavanceerde tactische of fysieke voordelen op het veld.',
+      'Voorbeeld van een niveau 3 extra techniek gekoppeld aan Berserker C. Technieken van niveau 3 kosten 3 mana.',
     descriptionEn:
-      'Sample description for an extra technique. Extra techniques offer advanced tactical or physical advantages on the field.',
+      'Sample Level 3 extra technique linked to Berserker C. Level 3 techniques cost 3 mana.',
     spellTypes: ['Concentratie', 'Geestbeïnvloedend'],
     rangeDefId: 'def-spell-range-5-meter',
     rangeNl: '5 meter',
@@ -138,96 +239,6 @@ function findSkillById(skillId: string): SkillEntry | null {
   return MOCK_SKILLS.find((skill) => skill.id === skillId) ?? null;
 }
 
-function formatSkillEnLabel(skill: Pick<SkillEntry, 'nameEn'>): string {
-  return skill.nameEn
-    .toLowerCase()
-    .replace(/\b\w/g, (ch) => ch.toUpperCase())
-    .replace(/\bIi\b/g, 'II')
-    .replace(/\bIii\b/g, 'III');
-}
-
-function getSpellTypeOptions(): SpellTypeEntry[] {
-  return SPELL_DEFINITIONS.filter((d) => d.ruleCategory === 'Spell Type');
-}
-
-function getSpellRangeOptions(): SpellTypeEntry[] {
-  return SPELL_DEFINITIONS.filter((d) => d.ruleCategory === 'Spell Range');
-}
-
-function getSpellDurationOptions(): SpellTypeEntry[] {
-  return SPELL_DEFINITIONS.filter((d) => d.ruleCategory === 'Spell Duration');
-}
-
-function findSpellType(name: string): SpellTypeEntry | null {
-  const lower = name.trim().toLowerCase();
-  return (
-    getSpellTypeOptions().find(
-      (st) =>
-        st.name.toLowerCase() === lower ||
-        (st.nameEn && st.nameEn.toLowerCase() === lower)
-    ) ?? null
-  );
-}
-
-function findRangeDefinition(entry: SpellTechniqueEntry): SpellTypeEntry | null {
-  const options = getSpellRangeOptions();
-  if (entry.rangeDefId) {
-    const byId = options.find((d) => d.id === entry.rangeDefId);
-    if (byId) return byId;
-  }
-  const lowerNl = entry.rangeNl.trim().toLowerCase();
-  const lowerEn = entry.rangeEn.trim().toLowerCase();
-  return (
-    options.find(
-      (d) =>
-        d.name.toLowerCase() === lowerNl ||
-        (d.nameEn && d.nameEn.toLowerCase() === lowerEn)
-    ) ??
-    options.find(
-      (d) =>
-        lowerNl.includes(d.name.toLowerCase()) ||
-        (d.nameEn && lowerEn.includes(d.nameEn.toLowerCase()))
-    ) ??
-    null
-  );
-}
-
-function findDurationDefinition(
-  entry: SpellTechniqueEntry
-): SpellTypeEntry | null {
-  const options = getSpellDurationOptions();
-  if (entry.durationDefId) {
-    const byId = options.find((d) => d.id === entry.durationDefId);
-    if (byId) return byId;
-  }
-  const lowerNl = entry.durationNl.trim().toLowerCase();
-  const lowerEn = entry.durationEn.trim().toLowerCase();
-  const exact = options.find(
-    (d) =>
-      d.name.toLowerCase() === lowerNl ||
-      (d.nameEn && d.nameEn.toLowerCase() === lowerEn)
-  );
-  if (exact) return exact;
-  if (lowerNl.includes('direct') || lowerEn.includes('instant')) {
-    return options.find((d) => d.id === 'def-spell-duration-direct') ?? null;
-  }
-  if (lowerNl.includes('concentrat') || lowerEn.includes('concentrat')) {
-    return (
-      options.find((d) => d.id === 'def-spell-duration-concentratie') ?? null
-    );
-  }
-  if (
-    /(second|minuut|minuten|minute|uur|uren|hour|zonsop|zonsonder|sunrise|sunset|slag|strike|vaste duur|tot gebruik)/.test(
-      `${lowerNl} ${lowerEn}`
-    )
-  ) {
-    return (
-      options.find((d) => d.id === 'def-spell-duration-fixed-or-use') ?? null
-    );
-  }
-  return null;
-}
-
 export function formatSpellTechniqueBaseline(
   entry: SpellTechniqueEntry
 ): { nl: string; en: string } {
@@ -236,8 +247,9 @@ export function formatSpellTechniqueBaseline(
   const durationDef = findDurationDefinition(entry);
 
   const nl = [
-    `Naam: ${entry.nameNl} (${entry.levelOrManaCost})`,
-    `Level / Mana: ${entry.levelOrManaCost}`,
+    `Naam: ${entry.nameNl} (Lvl ${entry.level} · ${entry.manaCost} mana)`,
+    `Level: ${entry.level}`,
+    `Mana: ${entry.manaCost} mana`,
     `Vaardigheid: ${skill ? skill.nameNl : entry.skillId}`,
     `Incantatie: ${entry.incantationPart1}, ${entry.incantationPart2}`,
     `Omschrijving: ${entry.descriptionNl}`,
@@ -247,8 +259,9 @@ export function formatSpellTechniqueBaseline(
   ].join('\n');
 
   const en = [
-    `Name: ${entry.nameEn} (${entry.levelOrManaCost})`,
-    `Level / Mana: ${entry.levelOrManaCost}`,
+    `Name: ${entry.nameEn} (Lvl ${entry.level} · ${entry.manaCost} mana)`,
+    `Level: ${entry.level}`,
+    `Mana: ${entry.manaCost} mana`,
     `Skill: ${skill ? formatSkillEnLabel(skill) : entry.skillId}`,
     `Incantation: ${entry.incantationPart1}, ${entry.incantationPart2}`,
     `Description: ${entry.descriptionEn}`,
@@ -258,11 +271,6 @@ export function formatSpellTechniqueBaseline(
   ].join('\n');
 
   return { nl, en };
-}
-
-interface DefinitionModalState {
-  entry: SpellTypeEntry;
-  sourceLabel: string;
 }
 
 interface ProposalModalState {
@@ -300,6 +308,7 @@ export const SpellsTechniquesSection: React.FC<SpellsTechniquesSectionProps> = (
   onOpenProposal,
 }) => {
   const [selectedEntryId, setSelectedEntryId] = useState<string | null>(null);
+  const [linkedSkillId, setLinkedSkillId] = useState<string | null>(null);
   const [selectedDefinition, setSelectedDefinition] =
     useState<DefinitionModalState | null>(null);
   const [proposalModal, setProposalModal] =
@@ -320,6 +329,7 @@ export const SpellsTechniquesSection: React.FC<SpellsTechniquesSectionProps> = (
     setTypeFilter('All');
     setRangeFilter('All');
     setDurationFilter('All');
+    setLinkedSkillId(null);
   }, [kind, tier]);
 
   // Proposal form fields
@@ -327,7 +337,9 @@ export const SpellsTechniquesSection: React.FC<SpellsTechniquesSectionProps> = (
   const [propCodeTouched, setPropCodeTouched] = useState(false);
   const [formNameNl, setFormNameNl] = useState('');
   const [formNameEn, setFormNameEn] = useState('');
-  const [formLevel, setFormLevel] = useState<SpellLevelTier>('A');
+  const [formLevel, setFormLevel] = useState<AbilityLevel>(1);
+  const [formManaCost, setFormManaCost] = useState<number>(1);
+  const [manaCostTouched, setManaCostTouched] = useState(false);
   const [formSkillId, setFormSkillId] = useState('');
   const [formIncant1, setFormIncant1] = useState('');
   const [formIncant2, setFormIncant2] = useState('');
@@ -357,13 +369,15 @@ export const SpellsTechniquesSection: React.FC<SpellsTechniquesSectionProps> = (
   );
 
   useEffect(() => {
-    if (!selectedDefinition && !proposalModal && !selectedEntryId) return;
+    if (!selectedDefinition && !proposalModal && !linkedSkillId && !selectedEntryId) return;
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         if (selectedDefinition) {
           setSelectedDefinition(null);
         } else if (proposalModal) {
           setProposalModal(null);
+        } else if (linkedSkillId) {
+          setLinkedSkillId(null);
         } else {
           setSelectedEntryId(null);
         }
@@ -371,7 +385,7 @@ export const SpellsTechniquesSection: React.FC<SpellsTechniquesSectionProps> = (
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [selectedDefinition, proposalModal, selectedEntryId]);
+  }, [selectedDefinition, proposalModal, linkedSkillId, selectedEntryId]);
 
   const isSpell = kind === 'spells';
   const isBasic = tier === 'basic';
@@ -404,6 +418,16 @@ export const SpellsTechniquesSection: React.FC<SpellsTechniquesSectionProps> = (
     return slug ? `${prefix}-${slug}` : `${prefix}-ITEM`;
   };
 
+  const allowedLevels = getAllowedAbilityLevels(tier);
+
+  const handleFormLevelChange = (rawLevel: number) => {
+    const clamped = Math.max(1, Math.min(4, Math.round(rawLevel) || 1)) as AbilityLevel;
+    setFormLevel(clamped);
+    if (!manaCostTouched) {
+      setFormManaCost(clamped === 4 ? 5 : clamped);
+    }
+  };
+
   const openNewModal = () => {
     const defaultType = spellTypeOptions[0]?.name ?? 'Direct';
     const defaultRange =
@@ -412,12 +436,15 @@ export const SpellsTechniquesSection: React.FC<SpellsTechniquesSectionProps> = (
     const defaultDuration =
       durationOptions.find((d) => d.id === 'def-spell-duration-direct') ??
       durationOptions[0];
+    const defaultLevel: AbilityLevel = isBasic ? 1 : 3;
 
     setPropCode(buildNewCode(''));
     setPropCodeTouched(false);
     setFormNameNl('');
     setFormNameEn('');
-    setFormLevel('A');
+    setFormLevel(defaultLevel);
+    setFormManaCost(resolveAbilityManaCost(defaultLevel));
+    setManaCostTouched(false);
     setFormSkillId('');
     setFormIncant1('');
     setFormIncant2('');
@@ -446,7 +473,9 @@ export const SpellsTechniquesSection: React.FC<SpellsTechniquesSectionProps> = (
     setPropCodeTouched(true);
     setFormNameNl(entry.nameNl);
     setFormNameEn(entry.nameEn);
-    setFormLevel(entry.levelOrManaCost);
+    setFormLevel(entry.level);
+    setFormManaCost(resolveAbilityManaCost(entry.level, entry.manaCost));
+    setManaCostTouched(true);
     setFormSkillId(entry.skillId || '');
     setFormIncant1(entry.incantationPart1);
     setFormIncant2(entry.incantationPart2);
@@ -571,9 +600,12 @@ export const SpellsTechniquesSection: React.FC<SpellsTechniquesSectionProps> = (
     const finalDurationEn =
       formDurationEn.trim() || chosenDuration?.nameEn || finalDurationNl;
 
+    const finalManaCost = resolveAbilityManaCost(formLevel, formManaCost);
+
     const contentNl = [
-      `Naam: ${formNameNl.trim()} (${formLevel})`,
-      `Level / Mana: ${formLevel}`,
+      `Naam: ${formNameNl.trim()} (Lvl ${formLevel} · ${finalManaCost} mana)`,
+      `Level: ${formLevel}`,
+      `Mana: ${finalManaCost} mana`,
       `Vaardigheid: ${chosenSkill.nameNl}`,
       `Incantatie: ${formIncant1.trim()}, ${formIncant2.trim()}`,
       `Omschrijving: ${formDescNl.trim()}`,
@@ -583,8 +615,9 @@ export const SpellsTechniquesSection: React.FC<SpellsTechniquesSectionProps> = (
     ].join('\n');
 
     const contentEn = [
-      `Name: ${formNameEn.trim() || formNameNl.trim()} (${formLevel})`,
-      `Level / Mana: ${formLevel}`,
+      `Name: ${formNameEn.trim() || formNameNl.trim()} (Lvl ${formLevel} · ${finalManaCost} mana)`,
+      `Level: ${formLevel}`,
+      `Mana: ${finalManaCost} mana`,
       `Skill: ${formatSkillEnLabel(chosenSkill)}`,
       `Incantation: ${formIncant1.trim()}, ${formIncant2.trim()}`,
       `Description: ${formDescEn.trim() || formDescNl.trim()}`,
@@ -673,10 +706,10 @@ export const SpellsTechniquesSection: React.FC<SpellsTechniquesSectionProps> = (
       {/* Search & Filter Bar */}
       {(() => {
         const searchLower = searchQuery.trim().toLowerCase();
-        const levelChoices = SPELL_LEVEL_TIERS;
+        const levelChoices = allowedLevels;
 
         const filteredEntries = entries.filter((entry) => {
-          if (levelFilter !== 'All' && entry.levelOrManaCost !== levelFilter) {
+          if (levelFilter !== 'All' && String(entry.level) !== levelFilter) {
             return false;
           }
           if (skillFilter !== 'All' && entry.skillId !== skillFilter) {
@@ -707,6 +740,8 @@ export const SpellsTechniquesSection: React.FC<SpellsTechniquesSectionProps> = (
           return (
             entry.nameNl.toLowerCase().includes(searchLower) ||
             entry.nameEn.toLowerCase().includes(searchLower) ||
+            `level ${entry.level}`.includes(searchLower) ||
+            `${entry.manaCost} mana`.includes(searchLower) ||
             entry.incantationPart1.toLowerCase().includes(searchLower) ||
             entry.incantationPart2.toLowerCase().includes(searchLower) ||
             entry.descriptionNl.toLowerCase().includes(searchLower) ||
@@ -759,6 +794,10 @@ export const SpellsTechniquesSection: React.FC<SpellsTechniquesSectionProps> = (
         const selectedEntry = selectedEntryId
           ? entries.find((entry) => entry.id === selectedEntryId) ?? null
           : null;
+        const linkedSkill = linkedSkillId ? findSkillById(linkedSkillId) : null;
+        const linkedSkillAbilities = linkedSkill
+          ? MOCK_SPELL_TECHNIQUES.filter((e) => e.skillId === linkedSkill.id)
+          : [];
 
         return (
           <>
@@ -817,8 +856,9 @@ export const SpellsTechniquesSection: React.FC<SpellsTechniquesSectionProps> = (
                 >
                   <option value="All">All levels</option>
                   {levelChoices.map((lvl) => (
-                    <option key={lvl} value={lvl}>
-                      Level {lvl}{lvl === 'D' ? ' (Highest)' : ''}
+                    <option key={lvl} value={String(lvl)}>
+                      Level {lvl} (
+                      {lvl === 4 ? 'Variable mana · Skill D' : `${lvl} mana`})
                     </option>
                   ))}
                 </select>
@@ -905,6 +945,9 @@ export const SpellsTechniquesSection: React.FC<SpellsTechniquesSectionProps> = (
                       <th className="px-3 py-2 text-center font-semibold">
                         Lvl
                       </th>
+                      <th className="px-3 py-2 text-center font-semibold">
+                        Mana
+                      </th>
                       <th className="px-3 py-2 font-semibold">
                         Skill (NL / EN)
                       </th>
@@ -924,7 +967,7 @@ export const SpellsTechniquesSection: React.FC<SpellsTechniquesSectionProps> = (
                     {filteredEntries.length === 0 ? (
                       <tr>
                         <td
-                          colSpan={showActionsCol ? 8 : 7}
+                          colSpan={showActionsCol ? 9 : 8}
                           className="px-6 py-10 text-center text-xs text-[#6B6560]"
                         >
                           No {isSpell ? 'spells' : 'techniques'} match the current filters.
@@ -963,7 +1006,15 @@ export const SpellsTechniquesSection: React.FC<SpellsTechniquesSectionProps> = (
                             )}
                           </td>
                           <td className="whitespace-nowrap px-3 py-2.5 text-center font-mono text-xs font-semibold text-[#800020] tabular-nums">
-                            {entry.levelOrManaCost}
+                            {entry.level}
+                          </td>
+                          <td className="whitespace-nowrap px-3 py-2.5 text-center font-mono text-xs tabular-nums">
+                            <span className="font-semibold text-[#1C1917]">
+                              {entry.manaCost}
+                            </span>
+                            <span className="ml-1 text-[10px] text-[#8C847B]">
+                              mana
+                            </span>
                           </td>
                           <td className="px-3 py-2.5 text-xs leading-snug">
                             <p className="font-medium text-[#1C1917]">
@@ -1139,314 +1190,48 @@ export const SpellsTechniquesSection: React.FC<SpellsTechniquesSectionProps> = (
             )}
 
             {/* Spell / Technique Detail Modal */}
-            {selectedEntry && (() => {
-              const matchedSkill = findSkillById(selectedEntry.skillId);
-              const matchedRange = findRangeDefinition(selectedEntry);
-              const matchedDuration = findDurationDefinition(selectedEntry);
-              const activeProposal = proposalMap.get(selectedEntry.id) ?? null;
+            {selectedEntry && (
+              <SpellTechniqueDetailModal
+                entry={selectedEntry}
+                matchedSkill={findSkillById(selectedEntry.skillId)}
+                onClose={() => {
+                  setLinkedSkillId(null);
+                  setSelectedEntryId(null);
+                }}
+                onSelectSkill={(skill) => setLinkedSkillId(skill.id)}
+                onSelectDefinition={setSelectedDefinition}
+                isCommittee={isCommittee}
+                onEdit={() => openEditModal(selectedEntry)}
+                onDelete={() => openDeleteModal(selectedEntry)}
+                activeProposal={proposalMap.get(selectedEntry.id) ?? null}
+                onOpenProposal={(ruleId) => {
+                  setLinkedSkillId(null);
+                  setSelectedEntryId(null);
+                  onOpenProposal(ruleId);
+                }}
+              />
+            )}
 
-              return (
-                <div
-                  className="fixed inset-0 z-50 flex items-center justify-center bg-[#1C1917]/50 p-4 backdrop-blur-[1px]"
-                  onClick={() => setSelectedEntryId(null)}
-                >
-                  <div
-                    role="dialog"
-                    aria-modal="true"
-                    aria-labelledby="spell-detail-modal-title"
-                    className="flex max-h-[85vh] w-full max-w-2xl flex-col overflow-hidden rounded-sm border border-[#EBE6DF] bg-white shadow-xl"
-                    onClick={(e) => e.stopPropagation()}
-                  >
-                    {/* Header */}
-                    <div className="flex items-start justify-between gap-4 border-b border-[#EBE6DF] bg-[#FAF9F7] px-6 py-4">
-                      <div className="min-w-0 space-y-0.5">
-                        <p className="font-mono text-[10px] uppercase tracking-[0.14em] text-[#800020]">
-                          Spells &amp; Techniques · {title}
-                        </p>
-                        <h3
-                          id="spell-detail-modal-title"
-                          className="font-serif text-2xl font-semibold text-[#1C1917]"
-                        >
-                          {selectedEntry.nameNl}{' '}
-                          <span className="font-mono text-base font-normal text-[#800020]">
-                            ({selectedEntry.levelOrManaCost})
-                          </span>
-                        </h3>
-                        <p className="font-mono text-xs uppercase tracking-[0.12em] text-[#6B6560]">
-                          ({selectedEntry.nameEn})
-                        </p>
-                      </div>
-                      <div className="flex shrink-0 items-start gap-3">
-                        <div className="text-right">
-                          <p className="font-serif text-2xl font-semibold leading-none text-[#800020] tabular-nums">
-                            {selectedEntry.levelOrManaCost}
-                          </p>
-                          <p className="mt-0.5 font-mono text-[10px] uppercase tracking-[0.12em] text-[#6B6560]">
-                            level / mana
-                          </p>
-                          <p className="font-mono text-[9px] italic text-[#8C847B]">
-                            level / mana cost
-                          </p>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => setSelectedEntryId(null)}
-                          aria-label="Close entry details"
-                          className="rounded-sm border border-[#EBE6DF] bg-white p-1.5 text-[#6B6560] transition-colors hover:border-[#800020]/40 hover:text-[#1C1917]"
-                        >
-                          <X className="h-4 w-4" />
-                        </button>
-                      </div>
-                    </div>
-
-                    {/* Body */}
-                    <div className="space-y-4 overflow-y-auto px-6 py-5">
-                      <div className="flex flex-col gap-1.5 sm:flex-row sm:items-start sm:gap-4">
-                        <div className="w-32 shrink-0">
-                          <span className="block font-mono text-[10px] font-semibold uppercase tracking-[0.14em] text-[#6B6560]">
-                            Vaardigheid
-                          </span>
-                          <span className="block font-mono text-[10px] italic text-[#8C847B]">
-                            Skill
-                          </span>
-                        </div>
-                        <div className="min-w-0 flex-1 space-y-0.5">
-                          <p className="text-sm font-medium text-[#1C1917]">
-                            {matchedSkill ? matchedSkill.nameNl : selectedEntry.skillId}
-                          </p>
-                          {matchedSkill?.nameEn && (
-                            <p className="text-xs italic text-[#6B6560]">
-                              {formatSkillEnLabel(matchedSkill)}
-                            </p>
-                          )}
-                        </div>
-                      </div>
-
-                      <div className="flex flex-col gap-1.5 border-t border-[#EBE6DF] pt-4 sm:flex-row sm:items-start sm:gap-4">
-                        <div className="w-32 shrink-0">
-                          <span className="block font-mono text-[10px] font-semibold uppercase tracking-[0.14em] text-[#6B6560]">
-                            Incantatie
-                          </span>
-                          <span className="block font-mono text-[10px] italic text-[#8C847B]">
-                            Incantation
-                          </span>
-                        </div>
-                        <p className="min-w-0 flex-1 font-serif text-lg italic leading-snug text-[#1C1917]">
-                          {selectedEntry.incantationPart1},{' '}
-                          <span className="text-[#444444]">
-                            {selectedEntry.incantationPart2}
-                          </span>
-                        </p>
-                      </div>
-
-                      <div className="flex flex-col gap-1.5 border-t border-[#EBE6DF] pt-4 sm:flex-row sm:items-start sm:gap-4">
-                        <div className="w-32 shrink-0">
-                          <span className="block font-mono text-[10px] font-semibold uppercase tracking-[0.14em] text-[#6B6560]">
-                            Omschrijving
-                          </span>
-                          <span className="block font-mono text-[10px] italic text-[#8C847B]">
-                            Description
-                          </span>
-                        </div>
-                        <div className="min-w-0 flex-1 space-y-1.5">
-                          <p className="text-sm leading-relaxed text-[#444444]">
-                            {selectedEntry.descriptionNl}
-                          </p>
-                          {selectedEntry.descriptionEn && (
-                            <p className="text-xs italic leading-relaxed text-[#6B6560]">
-                              {selectedEntry.descriptionEn}
-                            </p>
-                          )}
-                        </div>
-                      </div>
-
-                      <dl className="grid grid-cols-1 gap-px overflow-hidden rounded-sm border border-[#EBE6DF] bg-[#EBE6DF] sm:grid-cols-3">
-                        <div className="bg-[#FAF9F7] px-4 py-3">
-                          <dt>
-                            <span className="block font-mono text-[10px] font-semibold uppercase tracking-[0.12em] text-[#6B6560]">
-                              Type
-                            </span>
-                            <span className="block font-mono text-[9px] italic text-[#8C847B]">
-                              Type
-                            </span>
-                          </dt>
-                          <dd className="mt-1.5 flex flex-col items-start gap-1">
-                            {selectedEntry.spellTypes.map((typeName) => {
-                              const matched = findSpellType(typeName);
-                              if (!matched) {
-                                return (
-                                  <span
-                                    key={typeName}
-                                    className="text-xs font-medium text-[#1C1917]"
-                                  >
-                                    {typeName}
-                                  </span>
-                                );
-                              }
-                              return (
-                                <button
-                                  key={typeName}
-                                  type="button"
-                                  onClick={() =>
-                                    setSelectedDefinition({
-                                      entry: matched,
-                                      sourceLabel: `Definitions · ${matched.ruleCategory}`,
-                                    })
-                                  }
-                                  className="text-left"
-                                >
-                                  <span className="block text-xs font-medium text-[#800020] underline decoration-[#800020]/30 underline-offset-2 hover:decoration-[#800020]">
-                                    {matched.name}
-                                  </span>
-                                  {matched.nameEn && matched.nameEn !== matched.name && (
-                                    <span className="block text-[11px] italic text-[#6B6560]">
-                                      {matched.nameEn}
-                                    </span>
-                                  )}
-                                </button>
-                              );
-                            })}
-                          </dd>
-                        </div>
-
-                        <div className="bg-[#FAF9F7] px-4 py-3">
-                          <dt>
-                            <span className="block font-mono text-[10px] font-semibold uppercase tracking-[0.12em] text-[#6B6560]">
-                              Afstand
-                            </span>
-                            <span className="block font-mono text-[9px] italic text-[#8C847B]">
-                              Range
-                            </span>
-                          </dt>
-                          <dd className="mt-1.5">
-                            {matchedRange ? (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setSelectedDefinition({
-                                    entry: matchedRange,
-                                    sourceLabel: `Definitions · ${matchedRange.ruleCategory}`,
-                                  })
-                                }
-                                className="text-left"
-                              >
-                                <span className="block text-xs font-medium text-[#800020] underline decoration-[#800020]/30 underline-offset-2 hover:decoration-[#800020]">
-                                  {selectedEntry.rangeNl}
-                                </span>
-                                <span className="block text-[11px] italic text-[#6B6560]">
-                                  {selectedEntry.rangeEn}
-                                </span>
-                              </button>
-                            ) : (
-                              <div>
-                                <span className="block text-xs font-medium text-[#1C1917]">
-                                  {selectedEntry.rangeNl}
-                                </span>
-                                <span className="block text-[11px] italic text-[#6B6560]">
-                                  {selectedEntry.rangeEn}
-                                </span>
-                              </div>
-                            )}
-                          </dd>
-                        </div>
-
-                        <div className="bg-[#FAF9F7] px-4 py-3">
-                          <dt>
-                            <span className="block font-mono text-[10px] font-semibold uppercase tracking-[0.12em] text-[#6B6560]">
-                              Duur
-                            </span>
-                            <span className="block font-mono text-[9px] italic text-[#8C847B]">
-                              Duration
-                            </span>
-                          </dt>
-                          <dd className="mt-1.5">
-                            {matchedDuration ? (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setSelectedDefinition({
-                                    entry: matchedDuration,
-                                    sourceLabel: `Definitions · ${matchedDuration.ruleCategory}`,
-                                  })
-                                }
-                                className="text-left"
-                              >
-                                <span className="block text-xs font-medium text-[#800020] underline decoration-[#800020]/30 underline-offset-2 hover:decoration-[#800020]">
-                                  {selectedEntry.durationNl}
-                                </span>
-                                <span className="block text-[11px] italic text-[#6B6560]">
-                                  {selectedEntry.durationEn}
-                                </span>
-                              </button>
-                            ) : (
-                              <div>
-                                <span className="block text-xs font-medium text-[#1C1917]">
-                                  {selectedEntry.durationNl}
-                                </span>
-                                <span className="block text-[11px] italic text-[#6B6560]">
-                                  {selectedEntry.durationEn}
-                                </span>
-                              </div>
-                            )}
-                          </dd>
-                        </div>
-                      </dl>
-                    </div>
-
-                    {/* Footer */}
-                    <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#EBE6DF] bg-[#FAF9F7] px-6 py-3">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        {isCommittee && (
-                          <button
-                            type="button"
-                            onClick={() => openEditModal(selectedEntry)}
-                            className="inline-flex items-center gap-1 rounded-sm border border-[#EBE6DF] bg-white px-2.5 py-1.5 text-xs font-medium text-[#6B6560] transition-colors hover:border-[#800020]/40 hover:text-[#800020]"
-                          >
-                            <Pencil className="h-3.5 w-3.5" />
-                            <span>Edit</span>
-                          </button>
-                        )}
-                        {isCommittee && (
-                          <button
-                            type="button"
-                            onClick={() => openDeleteModal(selectedEntry)}
-                            className="inline-flex items-center gap-1 rounded-sm border border-[#EBE6DF] bg-white px-2.5 py-1.5 text-xs font-medium text-[#6B6560] transition-colors hover:border-[#DC2626]/40 hover:text-[#DC2626]"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                            <span>Delete</span>
-                          </button>
-                        )}
-                        {activeProposal && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setSelectedEntryId(null);
-                              onOpenProposal(activeProposal.id);
-                            }}
-                            className="inline-flex items-center gap-1 rounded-sm border border-[#D97706]/40 bg-[#D97706]/10 px-2.5 py-1.5 text-xs font-semibold text-[#B45309] transition-colors hover:bg-[#D97706]/20"
-                          >
-                            <span>
-                              Proposal (
-                              {activeProposal.status === 'Draft'
-                                ? 'Draft'
-                                : 'In Review'}
-                              )
-                            </span>
-                          </button>
-                        )}
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => setSelectedEntryId(null)}
-                        className="rounded-sm border border-[#EBE6DF] bg-white px-4 py-1.5 text-xs font-medium text-[#1C1917] transition-colors hover:border-[#800020]/40 hover:text-[#800020]"
-                      >
-                        Close
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              );
-            })()}
+            {/* Linked Skill Secondary Modal (max depth = 2) */}
+            {selectedEntry && linkedSkill && (
+              <SkillDetailModal
+                skill={linkedSkill}
+                linkedAbilities={linkedSkillAbilities}
+                isSecondary
+                parentAbilityId={selectedEntry.id}
+                canSelectAbility={(ability) =>
+                  ability.id === selectedEntry.id ||
+                  (ability.kind === kind && ability.tier === tier)
+                }
+                onSelectAbility={(ability) => {
+                  setLinkedSkillId(null);
+                  if (ability.kind === kind && ability.tier === tier) {
+                    setSelectedEntryId(ability.id);
+                  }
+                }}
+                onClose={() => setLinkedSkillId(null)}
+              />
+            )}
           </>
         );
       })()}
@@ -1602,68 +1387,98 @@ export const SpellsTechniquesSection: React.FC<SpellsTechniquesSectionProps> = (
 
               {proposalModal.mode !== 'delete' ? (
                 <>
-                  {/* Name NL / EN / Level */}
-                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-12">
-                    <div className="space-y-1 sm:col-span-5">
-                      <label
-                        htmlFor="spell-prop-name-nl"
-                        className="block font-mono text-[10px] font-semibold uppercase tracking-[0.12em] text-[#6B6560]"
-                      >
-                        Name (NL)
-                      </label>
-                      <input
-                        id="spell-prop-name-nl"
-                        type="text"
-                        required
-                        value={formNameNl}
-                        onChange={(e) => {
-                          const val = e.target.value;
-                          setFormNameNl(val);
-                          if (proposalModal.mode === 'new' && !propCodeTouched) {
-                            setPropCode(buildNewCode(val));
+                  {/* Name NL / EN / Level / Mana */}
+                  <div className="space-y-2">
+                    <div className="grid grid-cols-1 gap-4 sm:grid-cols-12">
+                      <div className="space-y-1 sm:col-span-4">
+                        <label
+                          htmlFor="spell-prop-name-nl"
+                          className="block font-mono text-[10px] font-semibold uppercase tracking-[0.12em] text-[#6B6560]"
+                        >
+                          Name (NL)
+                        </label>
+                        <input
+                          id="spell-prop-name-nl"
+                          type="text"
+                          required
+                          value={formNameNl}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setFormNameNl(val);
+                            if (proposalModal.mode === 'new' && !propCodeTouched) {
+                              setPropCode(buildNewCode(val));
+                            }
+                          }}
+                          className="w-full rounded-sm border border-[#EBE6DF] bg-white px-3 py-2 text-sm text-[#1C1917] focus:border-[#800020] focus:outline-none"
+                        />
+                      </div>
+                      <div className="space-y-1 sm:col-span-4">
+                        <label
+                          htmlFor="spell-prop-name-en"
+                          className="block font-mono text-[10px] font-semibold uppercase tracking-[0.12em] text-[#6B6560]"
+                        >
+                          Name (EN)
+                        </label>
+                        <input
+                          id="spell-prop-name-en"
+                          type="text"
+                          value={formNameEn}
+                          onChange={(e) => setFormNameEn(e.target.value)}
+                          className="w-full rounded-sm border border-[#EBE6DF] bg-white px-3 py-2 text-sm text-[#1C1917] focus:border-[#800020] focus:outline-none"
+                        />
+                      </div>
+                      <div className="space-y-1 sm:col-span-2">
+                        <label
+                          htmlFor="spell-prop-level"
+                          className="block font-mono text-[10px] font-semibold uppercase tracking-[0.12em] text-[#6B6560]"
+                        >
+                          Level
+                        </label>
+                        <input
+                          id="spell-prop-level"
+                          type="number"
+                          min={1}
+                          max={4}
+                          required
+                          value={formLevel}
+                          onChange={(e) =>
+                            handleFormLevelChange(Number(e.target.value))
                           }
-                        }}
-                        className="w-full rounded-sm border border-[#EBE6DF] bg-white px-3 py-2 text-sm text-[#1C1917] focus:border-[#800020] focus:outline-none"
-                      />
+                          className="w-full rounded-sm border border-[#EBE6DF] bg-white px-3 py-2 font-mono text-sm font-semibold text-[#1C1917] tabular-nums focus:border-[#800020] focus:outline-none"
+                        />
+                      </div>
+                      <div className="space-y-1 sm:col-span-2">
+                        <label
+                          htmlFor="spell-prop-mana"
+                          className="block font-mono text-[10px] font-semibold uppercase tracking-[0.12em] text-[#6B6560]"
+                        >
+                          Mana Cost
+                        </label>
+                        <input
+                          id="spell-prop-mana"
+                          type="number"
+                          min={0}
+                          max={30}
+                          required
+                          value={formManaCost}
+                          onChange={(e) => {
+                            setManaCostTouched(true);
+                            setFormManaCost(
+                              Math.max(
+                                0,
+                                Math.min(30, Number(e.target.value) || 0)
+                              )
+                            );
+                          }}
+                          className="w-full rounded-sm border border-[#EBE6DF] bg-white px-3 py-2 font-mono text-sm font-semibold text-[#800020] tabular-nums focus:border-[#800020] focus:outline-none"
+                        />
+                      </div>
                     </div>
-                    <div className="space-y-1 sm:col-span-5">
-                      <label
-                        htmlFor="spell-prop-name-en"
-                        className="block font-mono text-[10px] font-semibold uppercase tracking-[0.12em] text-[#6B6560]"
-                      >
-                        Name (EN)
-                      </label>
-                      <input
-                        id="spell-prop-name-en"
-                        type="text"
-                        value={formNameEn}
-                        onChange={(e) => setFormNameEn(e.target.value)}
-                        className="w-full rounded-sm border border-[#EBE6DF] bg-white px-3 py-2 text-sm text-[#1C1917] focus:border-[#800020] focus:outline-none"
-                      />
-                    </div>
-                    <div className="space-y-1 sm:col-span-2">
-                      <label
-                        htmlFor="spell-prop-level"
-                        className="block font-mono text-[10px] font-semibold uppercase tracking-[0.12em] text-[#6B6560]"
-                      >
-                        Level / Mana
-                      </label>
-                      <select
-                        id="spell-prop-level"
-                        required
-                        value={formLevel}
-                        onChange={(e) =>
-                          setFormLevel(e.target.value as SpellLevelTier)
-                        }
-                        className="w-full rounded-sm border border-[#EBE6DF] bg-white px-3 py-2 font-mono text-sm text-[#1C1917] focus:border-[#800020] focus:outline-none"
-                      >
-                        {SPELL_LEVEL_TIERS.map((lvl) => (
-                          <option key={lvl} value={lvl}>
-                            {lvl}{lvl === 'D' ? ' (Highest)' : ''}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
+                    <p className="text-[11px] italic text-[#6B6560]">
+                      {formLevel === 4
+                        ? 'Level 4 abilities (from Level D Extra Skills) have a variable mana cost balanced by the committee (e.g. 3, 5, or 10).'
+                        : 'Levels 1–3 normally cost 1–3 mana by rule, and can be adjusted at any time.'}
+                    </p>
                   </div>
 
                   {/* Granting Skill (Required) */}
@@ -1937,8 +1752,9 @@ export const SpellsTechniquesSection: React.FC<SpellsTechniquesSectionProps> = (
                   {proposalModal.target && (
                     <div className="rounded-sm border border-[#DC2626]/25 bg-[#FAF9F7] px-4 py-3 text-xs leading-relaxed text-[#444444]">
                       <p className="font-semibold text-[#1C1917]">
-                        {proposalModal.target.nameNl} (
-                        {proposalModal.target.levelOrManaCost}) —{' '}
+                        {proposalModal.target.nameNl} (Lvl{' '}
+                        {proposalModal.target.level} ·{' '}
+                        {proposalModal.target.manaCost} mana) —{' '}
                         <span className="font-normal text-[#6B6560]">
                           {findSkillById(proposalModal.target.skillId)?.nameNl ??
                             proposalModal.target.skillId}{' '}

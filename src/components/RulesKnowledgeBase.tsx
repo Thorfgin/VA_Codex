@@ -40,8 +40,19 @@ import {
 } from '../data/spellTypes';
 import {
   SKILL_DEFINITIONS,
+  MOCK_SKILLS,
+  AlchemyTrackName,
   buildSkillDefinitionCode,
+  getAlchemySkillId,
 } from '../data/skills';
+import { MOCK_SPELL_TECHNIQUES } from './SpellsTechniquesSection';
+import {
+  MaterialDetailModal,
+  MundaneRecipeDetailModal,
+  RecipeDetailModal,
+  SkillDetailModal,
+  formatSkillEnLabel,
+} from './RuleDetailModals';
 import {
   ItemRevision,
   RuleCategory,
@@ -71,6 +82,8 @@ import {
   findLinkedMaterialsForRuleItem,
   formatMaterialProposalContent,
   formatMundaneProposalContent,
+  parseCraftInsp,
+  parseCraftMaterials,
 } from '../utils/craftingMaterials';
 import {
   ImbueTypeOption,
@@ -260,11 +273,22 @@ const ARMOUR_SKILL_LABELS: Record<ArmourTier, string> = {
   D: 'Harnas IV (Armour IV)',
 };
 
-const CASTING_LIMITS: number[][] = [
-  [3, 5, 7, 8], // Level 1
-  [2, 3, 5, 7], // Level 2
-  [0, 1, 2, 3], // Level 3
-  [0, 0, 0, 1], // Level 4+
+type SpellLimitCell = '4+' | '3' | '2' | '1' | '0' | '-';
+
+const ARMOUR_CASTING_COLUMNS = ['Normal', '1x AC', '2x AC', '3x AC'] as const;
+
+const ARMOUR_CASTING_MATRIX: Array<{
+  ap: number;
+  label: string;
+  limits: [SpellLimitCell, SpellLimitCell, SpellLimitCell, SpellLimitCell];
+}> = [
+  { ap: 0, label: '0 AP', limits: ['4+', '4+', '4+', '4+'] },
+  { ap: 1, label: '1 AP', limits: ['2', '3', '3', '4+'] },
+  { ap: 2, label: '2 AP', limits: ['2', '2', '3', '3'] },
+  { ap: 3, label: '3 AP', limits: ['1', '2', '2', '3'] },
+  { ap: 4, label: '4 AP', limits: ['0', '1', '2', '2'] },
+  { ap: 5, label: '5 AP', limits: ['-', '1', '2', '2'] },
+  { ap: 6, label: '6 AP', limits: ['-', '0', '1', '2'] },
 ];
 
 const CORE_HERBS = ['Catnip', 'Bobost', "Allysa's bane", "Noden's veil", 'Spiderleaf'];
@@ -283,17 +307,15 @@ function recipeUsesHerb(recipeHerbs: string[], herbName: string): boolean {
 }
 
 const BOOK_EN_MAP: Record<string, string> = {
-  // Alchemy books
+  // Alchemy skills / tracks
   'Genezende Dranken': 'Healing Potions',
   'Kruiden Elixers': 'Herbal Elixirs',
-  'Magische Elixers': 'Magical Elixirs',
+  'Magische Elixers': 'Magical Elixers',
   'Hallucinerende Elixers': 'Hallucinogenic Elixirs',
   Giffen: 'Poisons',
-  // Herb primary book summaries
-  'Meerdere boeken': 'Multiple books',
-  'Genezende & Kruiden C': 'Healing & Herbal C',
-  'Giffen C / Kruiden C': 'Poisons C / Herbal C',
-  'Magische & Hallucinerende': 'Magical & Hallucinogenic',
+  // Herb primary skill summaries
+  'Meerdere vaardigheden': 'Multiple skills',
+  'Meerdere boeken': 'Multiple skills',
   // Crafting books / skills
   Meestersmid: 'Master Smith',
   Houtbewerker: 'Woodworker',
@@ -333,23 +355,6 @@ function parseCraftBook(requiredSkill: string): string {
 function parseCraftTier(requiredSkill: string): string {
   const match = requiredSkill.match(/\b([ABC](?:\s*\/\s*[ABC])*)$/);
   return match ? match[1].replace(/\s+/g, '') : '—';
-}
-
-function parseCraftInsp(cost: string): string {
-  const pureInspMatch = cost.match(/^(\d+(?:\*[a-z])?)\s*insp(?:\s*(\([^)]+\)))?$/i);
-  if (pureInspMatch) {
-    return pureInspMatch[2] ? `${pureInspMatch[1]} ${pureInspMatch[2]}` : pureInspMatch[1];
-  }
-  const redMatch = cost.match(/reduceerbaar met\s+(\d+(?:\/\d+)*)\s*insp/i);
-  if (redMatch) return `-${redMatch[1]}`;
-  return '—';
-}
-
-function parseCraftMaterials(cost: string): string {
-  if (/^\d+(?:\*[a-z])?\s*insp(?:\s*\([^)]+\))?$/i.test(cost.trim())) {
-    return '—';
-  }
-  return cost.replace(/\s*\(reduceerbaar met [^)]+\)/i, '').trim();
 }
 
 function findSpecificRuleItem(
@@ -609,36 +614,40 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
   };
 
   // Alchemy Filter & 3:1 Herb Swap Calculator
+  const [alchemySearch, setAlchemySearch] = useState('');
   const [alchemyBook, setAlchemyBook] = useState<'All' | string>('All');
   const [alchemyTier, setAlchemyTier] = useState<'All' | 'A' | 'B' | 'C'>('All');
   const [selectedCoreHerb, setSelectedCoreHerb] = useState<string>(CORE_HERBS[0]);
   const [herbCount, setHerbCount] = useState(6);
   const [inspToConvert, setInspToConvert] = useState(1);
   const [selectedHerbName, setSelectedHerbName] = useState<string | null>(null);
+  const [selectedRecipeId, setSelectedRecipeId] = useState<string | null>(null);
+  const [linkedRecipeSkillId, setLinkedRecipeSkillId] = useState<string | null>(null);
 
   // Dedicated Alchemy & Herbs Proposal Modal state (New Herb / New Concoction Recipe)
-  const ALCHEMY_BOOK_OPTIONS = [
+  const ALCHEMY_SKILL_OPTIONS = [
     'Genezende Dranken',
     'Kruiden Elixers',
     'Magische Elixers',
     'Hallucinerende Elixers',
     'Giffen',
   ] as const;
-  const HERB_PRIMARY_BOOK_OPTIONS = [
-    ...ALCHEMY_BOOK_OPTIONS,
-    'Meerdere boeken',
-    'Genezende & Kruiden C',
-    'Giffen C / Kruiden C',
-    'Magische & Hallucinerende',
+  const HERB_PRIMARY_SKILL_OPTIONS = [
+    'Genezende Dranken',
+    'Kruiden Elixers',
+    'Magische Elixers',
+    'Hallucinerende Elixers',
+    'Giffen',
+    'Meerdere vaardigheden',
   ] as const;
-  const PRIMARY_HERB_BY_BOOK: Record<string, string> = {
+  const PRIMARY_HERB_BY_SKILL: Record<string, string> = {
     'Genezende Dranken': 'Catnip',
     'Kruiden Elixers': 'Bobost',
     'Magische Elixers': "Allysa's bane",
     'Hallucinerende Elixers': "Noden's veil",
     Giffen: 'Spiderleaf',
   };
-  const RARE_HERB_BY_BOOK: Record<string, string[]> = {
+  const RARE_HERB_BY_SKILL: Record<string, string[]> = {
     'Genezende Dranken': ["Nimpf's blossom"],
     'Kruiden Elixers': ["Nimpf's blossom", "Bael'sammon's rose"],
     'Magische Elixers': ["Oracle's tongue"],
@@ -657,7 +666,7 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
   const [newHerbCode, setNewHerbCode] = useState('');
   const [newHerbCodeTouched, setNewHerbCodeTouched] = useState(false);
   const [newHerbRarity, setNewHerbRarity] = useState<'Common' | 'Scarce' | 'Rare'>('Common');
-  const [newHerbPrimaryBook, setNewHerbPrimaryBook] = useState<string>(ALCHEMY_BOOK_OPTIONS[0]);
+  const [newHerbPrimaryBook, setNewHerbPrimaryBook] = useState<string>(HERB_PRIMARY_SKILL_OPTIONS[0]);
   const [newHerbSwapThreshold, setNewHerbSwapThreshold] = useState<string>('3');
   const [newHerbSwapOverride, setNewHerbSwapOverride] = useState(false);
   const [newHerbLoreNl, setNewHerbLoreNl] = useState('');
@@ -667,7 +676,7 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
   const [newAlcName, setNewAlcName] = useState('');
   const [newAlcCode, setNewAlcCode] = useState('');
   const [newAlcCodeTouched, setNewAlcCodeTouched] = useState(false);
-  const [newAlcBook, setNewAlcBook] = useState<string>(ALCHEMY_BOOK_OPTIONS[0]);
+  const [newAlcBook, setNewAlcBook] = useState<string>(ALCHEMY_SKILL_OPTIONS[0]);
   const [newAlcTier, setNewAlcTier] = useState<'A' | 'B' | 'C'>('A');
   const [newAlcInsp, setNewAlcInsp] = useState('1');
   const [newAlcHerbs, setNewAlcHerbs] = useState<Array<{ name: string; qty: number }>>([]);
@@ -694,16 +703,16 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
     rarity === 'Common' ? '3' : '';
 
   const openNewHerbModal = () => {
-    const defaultBook =
+    const defaultSkill =
       alchemyBook !== 'All' &&
-      ALCHEMY_BOOK_OPTIONS.includes(alchemyBook as (typeof ALCHEMY_BOOK_OPTIONS)[number])
+      ALCHEMY_SKILL_OPTIONS.includes(alchemyBook as (typeof ALCHEMY_SKILL_OPTIONS)[number])
         ? alchemyBook
-        : ALCHEMY_BOOK_OPTIONS[0];
+        : HERB_PRIMARY_SKILL_OPTIONS[0];
     setNewHerbName('');
     setNewHerbCode('VA-HERB-NEW-CUSTOM');
     setNewHerbCodeTouched(false);
     setNewHerbRarity('Common');
-    setNewHerbPrimaryBook(defaultBook);
+    setNewHerbPrimaryBook(defaultSkill);
     setNewHerbSwapThreshold('3');
     setNewHerbSwapOverride(false);
     setNewHerbLoreNl('');
@@ -719,7 +728,7 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
     setNewHerbCode(buildEditHerbCode(herb.name));
     setNewHerbCodeTouched(true);
     setNewHerbRarity(herb.rarity);
-    setNewHerbPrimaryBook(herb.primaryBook);
+    setNewHerbPrimaryBook(herb.primarySkill);
     setNewHerbSwapThreshold(currentSwap);
     setNewHerbSwapOverride(currentSwap !== defaultSwap);
     setNewHerbLoreNl(herb.loreNl);
@@ -742,17 +751,17 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
       .filter((h) => Boolean(h.name));
 
   const openNewConcoctionModal = () => {
-    const defaultBook =
+    const defaultSkill =
       alchemyBook !== 'All' &&
-      ALCHEMY_BOOK_OPTIONS.includes(alchemyBook as (typeof ALCHEMY_BOOK_OPTIONS)[number])
+      ALCHEMY_SKILL_OPTIONS.includes(alchemyBook as (typeof ALCHEMY_SKILL_OPTIONS)[number])
         ? alchemyBook
-        : ALCHEMY_BOOK_OPTIONS[0];
+        : ALCHEMY_SKILL_OPTIONS[0];
     const defaultTier = alchemyTier !== 'All' ? alchemyTier : 'A';
-    const primaryHerb = PRIMARY_HERB_BY_BOOK[defaultBook] ?? HERBS_DATA[0].name;
+    const primaryHerb = PRIMARY_HERB_BY_SKILL[defaultSkill] ?? HERBS_DATA[0].name;
     setNewAlcName('');
     setNewAlcCode('VA-ALC-NEW-RECIPE');
     setNewAlcCodeTouched(false);
-    setNewAlcBook(defaultBook);
+    setNewAlcBook(defaultSkill);
     setNewAlcTier(defaultTier);
     setNewAlcInsp('1');
     setNewAlcHerbs([{ name: primaryHerb, qty: 1 }]);
@@ -765,11 +774,11 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
   };
 
   const openEditConcoctionModal = (rec: (typeof ALCHEMY_RECIPES)[number]) => {
-    const primaryHerb = PRIMARY_HERB_BY_BOOK[rec.book] ?? HERBS_DATA[0].name;
+    const primaryHerb = PRIMARY_HERB_BY_SKILL[rec.skill] ?? HERBS_DATA[0].name;
     setNewAlcName(rec.name);
     setNewAlcCode(buildEditAlcCode(rec.name));
     setNewAlcCodeTouched(true);
-    setNewAlcBook(rec.book);
+    setNewAlcBook(rec.skill);
     setNewAlcTier(rec.tier);
     setNewAlcInsp(String(rec.inspiration));
     setNewAlcHerbs(parseRecipeHerbs(rec.herbs));
@@ -815,10 +824,10 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
         newHerbSwapThreshold.trim() && Number(newHerbSwapThreshold) > 0
           ? Math.floor(Number(newHerbSwapThreshold))
           : null;
-      const contentNl = `Zeldzaamheid: ${newHerbRarity}\nPrimair boek: ${newHerbPrimaryBook}\nInspiratie-ruil: ${
+      const contentNl = `Zeldzaamheid: ${newHerbRarity}\nPrimaire vaardigheid: ${newHerbPrimaryBook}\nInspiratie-ruil: ${
         swapNum ? `${swapNum}:1` : 'Niet ruilbaar'
       }\n\n${cleanLoreNl}`;
-      const contentEn = `Rarity: ${newHerbRarity}\nPrimary book: ${getBookEn(
+      const contentEn = `Rarity: ${newHerbRarity}\nPrimary skill: ${getBookEn(
         newHerbPrimaryBook
       )}\nInspiration swap: ${
         swapNum ? `${swapNum}:1` : 'Not swappable'
@@ -857,10 +866,21 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
     if (!cleanName || !cleanEffectNl) return;
     const inspCost = Math.max(0, Math.floor(Number(newAlcInsp) || 0));
     const herbStrings = newAlcHerbs.map((h) => `${h.qty} ${h.name}`);
-    const contentNl = `Boek: ${newAlcBook} · Tier ${newAlcTier}\nInspiratie: ${inspCost}\nKruiden: ${
+    const linkedSkillId = getAlchemySkillId(
+      newAlcBook as AlchemyTrackName,
+      newAlcTier
+    );
+    const linkedSkill = MOCK_SKILLS.find((s) => s.id === linkedSkillId);
+    const skillLabelNl = linkedSkill
+      ? linkedSkill.nameNl
+      : `${newAlcBook} ${newAlcTier}`;
+    const skillLabelEn = linkedSkill
+      ? formatSkillEnLabel(linkedSkill)
+      : `${getBookEn(newAlcBook)} ${newAlcTier}`;
+    const contentNl = `Vaardigheid: ${skillLabelNl}\nInspiratie: ${inspCost}\nKruiden: ${
       herbStrings.length > 0 ? herbStrings.join(', ') : 'Geen'
     }\n\n${cleanEffectNl}`;
-    const contentEn = `Book: ${getBookEn(newAlcBook)} · Tier ${newAlcTier}\nInspiration: ${inspCost}\nHerbs: ${
+    const contentEn = `Skill: ${skillLabelEn}\nInspiration: ${inspCost}\nHerbs: ${
       herbStrings.length > 0 ? herbStrings.join(', ') : 'None'
     }\n\n${newAlcEffectEn.trim() || cleanEffectNl}`;
     onCreateItem({
@@ -872,7 +892,7 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
       titleNl: alchemyModal.isNew ? `Nieuw Recept: ${cleanName}` : cleanName,
       titleEn: alchemyModal.isNew ? `New Concoction Recipe: ${cleanName}` : cleanName,
       category: 'Alchemie',
-      sourceBook: `${newAlcBook} (${newAlcTier})`,
+      sourceBook: skillLabelNl,
       version: 'V07-Draft',
       contentNl,
       contentEn,
@@ -881,6 +901,7 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
           ...(alchemyModal.targetName ? [alchemyModal.targetName] : []),
           cleanName,
           'Concoction Recipes',
+          skillLabelNl,
           newAlcBook,
           'Alchemie',
           ...(alchemyModal.isNew ? ['New Concoction Recipe'] : []),
@@ -896,6 +917,10 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
   const [materialBook, setMaterialBook] = useState<'All' | string>('All');
   const [materialTier, setMaterialTier] = useState<'All' | 'A' | 'B' | 'C'>('All');
   const [selectedMaterialName, setSelectedMaterialName] = useState<string | null>(null);
+  const [linkedMaterialSkillId, setLinkedMaterialSkillId] = useState<string | null>(null);
+  const [selectedMundaneRecipeId, setSelectedMundaneRecipeId] = useState<string | null>(null);
+  const [linkedMundaneSkillId, setLinkedMundaneSkillId] = useState<string | null>(null);
+  const [craftRecipeSearch, setCraftRecipeSearch] = useState('');
   const [craftRecipeBook, setCraftRecipeBook] = useState<'All' | string>('All');
   const [craftRecipeTier, setCraftRecipeTier] = useState<'All' | 'A' | 'B' | 'C'>('All');
   const [masterCraftItems, setMasterCraftItems] = useState<Record<string, number>>({});
@@ -914,7 +939,7 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
     const base = HERBS_DATA.map((h) => ({
       name: h.name,
       rarity: h.rarity as string,
-      primaryBook: h.primaryBook,
+      primarySkill: h.primarySkill,
       replacesInspirationAt: h.replacesInspirationAt,
       isPending: false,
     }));
@@ -928,11 +953,11 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
       .map((item) => {
         const cleanName = item.titleNl.replace(/^Nieuw Kruid:\s*/i, '').trim();
         const rarityMatch = item.contentNl.match(/^Zeldzaamheid:\s*(.+)$/m);
-        const bookMatch = item.contentNl.match(/^Primair boek:\s*(.+)$/m);
+        const skillMatch = item.contentNl.match(/^(?:Primaire vaardigheid|Primair boek):\s*(.+)$/m);
         return {
           name: cleanName,
           rarity: rarityMatch ? rarityMatch[1].trim() : 'Proposed',
-          primaryBook: bookMatch ? bookMatch[1].trim() : item.sourceBook,
+          primarySkill: skillMatch ? skillMatch[1].trim() : item.sourceBook,
           replacesInspirationAt: null as number | null,
           isPending: true,
         };
@@ -947,14 +972,14 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
       !q ||
       h.name.toLowerCase().includes(q) ||
       h.rarity.toLowerCase().includes(q) ||
-      h.primaryBook.toLowerCase().includes(q);
+      h.primarySkill.toLowerCase().includes(q);
     const filtered = allAvailableHerbs.filter(matchesSearch);
-    const primaryName = PRIMARY_HERB_BY_BOOK[newAlcBook];
-    const rareNames = RARE_HERB_BY_BOOK[newAlcBook] ?? [];
+    const primaryName = PRIMARY_HERB_BY_SKILL[newAlcBook];
+    const rareNames = RARE_HERB_BY_SKILL[newAlcBook] ?? [];
 
     const isSuggested = (h: (typeof allAvailableHerbs)[number]) =>
       h.name === primaryName ||
-      h.primaryBook === newAlcBook ||
+      h.primarySkill === newAlcBook ||
       (newAlcTier === 'C' && rareNames.includes(h.name)) ||
       (h.rarity === 'Scarce' && newAlcTier !== 'A');
 
@@ -1547,6 +1572,18 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
     [selectedHerb, recipesByHerb]
   );
 
+  const selectedRecipe = useMemo(
+    () => ALCHEMY_RECIPES.find((r) => r.id === selectedRecipeId) ?? null,
+    [selectedRecipeId]
+  );
+  const linkedRecipeSkill = useMemo(
+    () =>
+      linkedRecipeSkillId
+        ? MOCK_SKILLS.find((s) => s.id === linkedRecipeSkillId) ?? null
+        : null,
+    [linkedRecipeSkillId]
+  );
+
   useEffect(() => {
     if (!selectedHerbName) return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -1557,6 +1594,22 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [selectedHerbName]);
+
+  useEffect(() => {
+    if (!selectedRecipeId && !linkedRecipeSkillId) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (alchemyModal || proposingTarget) return;
+        if (linkedRecipeSkillId) {
+          setLinkedRecipeSkillId(null);
+        } else {
+          setSelectedRecipeId(null);
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [selectedRecipeId, linkedRecipeSkillId, alchemyModal, proposingTarget]);
 
   const craftBooks = useMemo(() => {
     const names = Array.from(new Set(MUNDANE_CRAFT_RECIPES.map((r) => parseCraftBook(r.requiredSkill))));
@@ -1691,18 +1744,50 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
   };
 
   const filteredCraftRecipes = useMemo(() => {
+    const q = craftRecipeSearch.trim().toLowerCase();
     return MUNDANE_CRAFT_RECIPES.filter((rec) => {
       const book = parseCraftBook(rec.requiredSkill);
       const tier = parseCraftTier(rec.requiredSkill);
       if (craftRecipeBook !== 'All' && book !== craftRecipeBook) return false;
       if (craftRecipeTier !== 'All' && !tier.split('/').includes(craftRecipeTier)) return false;
-      return true;
+      if (!q) return true;
+      return (
+        rec.name.toLowerCase().includes(q) ||
+        rec.requiredSkill.toLowerCase().includes(q) ||
+        getSkillEn(rec.requiredSkill).toLowerCase().includes(q) ||
+        book.toLowerCase().includes(q) ||
+        getBookEn(book).toLowerCase().includes(q) ||
+        rec.cost.toLowerCase().includes(q) ||
+        rec.effectNl.toLowerCase().includes(q) ||
+        rec.effectEn.toLowerCase().includes(q)
+      );
     });
-  }, [craftRecipeBook, craftRecipeTier]);
+  }, [craftRecipeSearch, craftRecipeBook, craftRecipeTier]);
 
   const selectedMaterial = useMemo(
     () => CRAFTING_MATERIALS.find((m) => m.name === selectedMaterialName) ?? null,
     [selectedMaterialName]
+  );
+
+  const linkedMaterialSkill = useMemo(
+    () =>
+      linkedMaterialSkillId
+        ? MOCK_SKILLS.find((s) => s.id === linkedMaterialSkillId) ?? null
+        : null,
+    [linkedMaterialSkillId]
+  );
+
+  const selectedMundaneRecipe = useMemo(
+    () => MUNDANE_CRAFT_RECIPES.find((r) => r.id === selectedMundaneRecipeId) ?? null,
+    [selectedMundaneRecipeId]
+  );
+
+  const linkedMundaneSkill = useMemo(
+    () =>
+      linkedMundaneSkillId
+        ? MOCK_SKILLS.find((s) => s.id === linkedMundaneSkillId) ?? null
+        : null,
+    [linkedMundaneSkillId]
   );
 
   const selectedMaterialRecipes = useMemo(
@@ -1819,19 +1904,54 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
   }, [isCommitteeUser, inspectableItems]);
 
   useEffect(() => {
-    if (!selectedMaterialName && !selectedImbueName && !craftingModal && !imbueModal && !alchemyModal) return;
+    if (
+      !selectedMaterialName &&
+      !linkedMaterialSkillId &&
+      !selectedMundaneRecipeId &&
+      !linkedMundaneSkillId &&
+      !selectedImbueName &&
+      !craftingModal &&
+      !imbueModal &&
+      !alchemyModal
+    ) {
+      return;
+    }
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        setSelectedMaterialName(null);
-        setSelectedImbueName(null);
-        setCraftingModal(null);
-        setImbueModal(null);
-        setAlchemyModal(null);
+        if (craftingModal) {
+          setCraftingModal(null);
+        } else if (imbueModal) {
+          setImbueModal(null);
+        } else if (alchemyModal) {
+          setAlchemyModal(null);
+        } else if (proposingTarget) {
+          return;
+        } else if (linkedMaterialSkillId) {
+          setLinkedMaterialSkillId(null);
+        } else if (linkedMundaneSkillId) {
+          setLinkedMundaneSkillId(null);
+        } else if (selectedMaterialName) {
+          setSelectedMaterialName(null);
+        } else if (selectedMundaneRecipeId) {
+          setSelectedMundaneRecipeId(null);
+        } else if (selectedImbueName) {
+          setSelectedImbueName(null);
+        }
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [selectedMaterialName, selectedImbueName, craftingModal, imbueModal, alchemyModal]);
+  }, [
+    selectedMaterialName,
+    linkedMaterialSkillId,
+    selectedMundaneRecipeId,
+    linkedMundaneSkillId,
+    selectedImbueName,
+    craftingModal,
+    imbueModal,
+    alchemyModal,
+    proposingTarget,
+  ]);
 
   const filteredCalls = useMemo(() => {
     const q = callSearch.trim().toLowerCase();
@@ -1851,12 +1971,21 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
   }, [items]);
 
   const filteredRecipes = useMemo(() => {
+    const q = alchemySearch.trim().toLowerCase();
     return ALCHEMY_RECIPES.filter((r) => {
-      if (alchemyBook !== 'All' && r.book !== alchemyBook) return false;
+      if (alchemyBook !== 'All' && r.skill !== alchemyBook) return false;
       if (alchemyTier !== 'All' && r.tier !== alchemyTier) return false;
-      return true;
+      if (!q) return true;
+      return (
+        r.name.toLowerCase().includes(q) ||
+        r.skill.toLowerCase().includes(q) ||
+        getBookEn(r.skill).toLowerCase().includes(q) ||
+        r.herbs.some((h) => h.toLowerCase().includes(q)) ||
+        r.effectNl.toLowerCase().includes(q) ||
+        r.effectEn.toLowerCase().includes(q)
+      );
     });
-  }, [alchemyBook, alchemyTier]);
+  }, [alchemySearch, alchemyBook, alchemyTier]);
 
   // Armour calculations
   const rawAp =
@@ -1868,6 +1997,13 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
   const effectiveExtraAp = Math.min(bonusAp, 3, basePhysicalAp);
   const totalAp = Math.min(11, basePhysicalAp + effectiveExtraAp);
   const paladinAllowance = paladinRank === 0 ? 0 : 4 + (paladinRank - 1) * 2;
+  const matchedCastingRow =
+    ARMOUR_CASTING_MATRIX.find((row) => row.ap === basePhysicalAp) ?? null;
+  const standardMaxSpellLimit: SpellLimitCell = matchedCastingRow
+    ? matchedCastingRow.limits[armourCastingRank]
+    : '-';
+  const paladinOverridesCasting =
+    paladinRank > 0 && basePhysicalAp <= paladinAllowance;
 
   const activeGroup =
     SUB_TAB_GROUPS.find((group) =>
@@ -2879,55 +3015,165 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
 
             {/* Casting matrix */}
             <div className="overflow-x-auto rounded-sm border border-[#EBE6DF] bg-white p-6">
-              <h3 className="font-serif text-xl font-semibold text-[#1C1917]">
-                Spell Casting in Armour Limits
-              </h3>
-              <table className="mt-4 w-full text-left text-xs">
+              <div className="flex flex-wrap items-baseline justify-between gap-2">
+                <div>
+                  <h3 className="font-serif text-xl font-semibold text-[#1C1917]">
+                    Maximaal niveau spreuken dat je kan gebruiken:
+                  </h3>
+                  <p className="mt-0.5 text-xs text-[#6B6560]">
+                    Maximum spell level based on Physical AP and AC (Armour Casting).
+                  </p>
+                </div>
+                <span className="rounded-sm border border-[#EBE6DF] bg-[#FAF9F7] px-2.5 py-1 font-mono text-[11px] font-medium text-[#800020] tabular-nums">
+                  {basePhysicalAp} AP · {ARMOUR_CASTING_COLUMNS[armourCastingRank]}
+                </span>
+              </div>
+
+              <table className="mt-4 w-full border-collapse text-left text-xs">
                 <thead>
-                  <tr className="border-b border-[#EBE6DF] text-[#6B6560]">
-                    <th className="py-2 pr-4 font-medium">Spell Level</th>
-                    <th className="px-3 py-2 font-medium">0× Skill</th>
-                    <th className="px-3 py-2 font-medium">1× Skill</th>
-                    <th className="px-3 py-2 font-medium">2× Skill</th>
-                    <th className="px-3 py-2 font-medium">3× Skill</th>
-                    <th className="py-2 pl-3 font-medium">Your Fit</th>
+                  <tr>
+                    <th className="border border-[#D6CFC7] bg-[#FAF9F7] px-3 py-2.5 font-mono text-[11px] font-semibold uppercase tracking-wider text-[#6B6560]">
+                      AP
+                    </th>
+                    {ARMOUR_CASTING_COLUMNS.map((colLabel, colIdx) => {
+                      const isSelectedCol = colIdx === armourCastingRank;
+                      return (
+                        <th
+                          key={colLabel}
+                          className={`border border-[#D6CFC7] px-3 py-2.5 font-semibold transition-colors ${
+                            isSelectedCol
+                              ? 'bg-[#800020]/15 text-[#800020]'
+                              : 'bg-[#FAF9F7] text-[#1C1917]'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-1.5">
+                            <span>{colLabel}</span>
+                            {isSelectedCol && (
+                              <span className="rounded-sm bg-[#800020] px-1.5 py-0.5 font-mono text-[9px] font-semibold uppercase tracking-wider text-white">
+                                Selected
+                              </span>
+                            )}
+                          </div>
+                        </th>
+                      );
+                    })}
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-[#EBE6DF] font-mono tabular-nums">
-                  {CASTING_LIMITS.map((row, idx) => {
-                    const maxAllowed = Math.max(row[armourCastingRank], paladinAllowance);
-                    const allowed = basePhysicalAp <= maxAllowed;
+                <tbody className="font-mono tabular-nums">
+                  {ARMOUR_CASTING_MATRIX.map((row) => {
+                    const isSelectedRow = row.ap === basePhysicalAp;
+                    const isPaladinCovered =
+                      paladinRank > 0 && row.ap <= paladinAllowance;
                     return (
-                      <tr key={idx}>
-                        <td className="py-2.5 pr-4 font-sans font-medium text-[#1C1917]">
-                          {idx < 3 ? `Level ${idx + 1}` : 'Level 4+'}
-                        </td>
-                        {row.map((val, col) => (
-                          <td
-                            key={col}
-                            className={`px-3 py-2.5 ${
-                              col === armourCastingRank ? 'bg-[#800020]/5 font-semibold text-[#800020]' : 'text-[#444444]'
-                            }`}
-                          >
-                            {val} AP
-                          </td>
-                        ))}
-                        <td className="py-2.5 pl-3 font-sans">
-                          <span
-                            className={`inline-block rounded-sm border px-2 py-0.5 text-[10px] font-medium ${
-                              allowed
-                                ? 'border-[#16A34A]/30 bg-[#16A34A]/5 text-[#15803D]'
-                                : 'border-[#DC2626]/30 bg-[#DC2626]/5 text-[#B91C1C]'
-                            }`}
-                          >
-                            {allowed ? 'Allowed' : 'Too heavy'}
-                          </span>
-                        </td>
+                      <tr key={row.ap}>
+                        <th
+                          scope="row"
+                          className={`border border-[#D6CFC7] px-3 py-2.5 text-left font-sans font-semibold transition-colors ${
+                            isSelectedRow
+                              ? 'bg-[#800020]/15 text-[#800020]'
+                              : 'bg-[#FAF9F7]/60 text-[#1C1917]'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span>{row.label}</span>
+                            <div className="flex items-center gap-1">
+                              {isPaladinCovered && (
+                                <span
+                                  title={`Covered by Paladijn Rank ${paladinRank} (up to ${paladinAllowance} AP)`}
+                                  className={`rounded-sm border px-1.5 py-0.5 font-mono text-[9px] font-semibold uppercase ${
+                                    isSelectedRow
+                                      ? 'border-[#15803D]/40 bg-[#16A34A]/15 text-[#15803D]'
+                                      : 'border-[#16A34A]/25 bg-[#16A34A]/5 text-[#15803D]/80'
+                                  }`}
+                                >
+                                  Pal.
+                                </span>
+                              )}
+                              {isSelectedRow && (
+                                <span className="rounded-sm bg-[#800020] px-1.5 py-0.5 font-mono text-[9px] font-semibold uppercase text-white">
+                                  You
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        </th>
+                        {row.limits.map((val, colIdx) => {
+                          const isSelectedCol = colIdx === armourCastingRank;
+                          const isIntersection = isSelectedRow && isSelectedCol;
+                          return (
+                            <td
+                              key={colIdx}
+                              className={`border border-[#D6CFC7] px-3 py-2.5 text-sm transition-colors ${
+                                isIntersection
+                                  ? 'bg-[#800020] font-bold text-white ring-2 ring-inset ring-[#650016]'
+                                  : isSelectedRow || isSelectedCol
+                                  ? 'bg-[#800020]/[0.07] font-semibold text-[#800020]'
+                                  : 'bg-white text-[#1C1917]'
+                              }`}
+                            >
+                              <div className="flex items-center justify-between gap-1.5">
+                                <span>{val}</span>
+                                {isIntersection &&
+                                  paladinOverridesCasting &&
+                                  val !== '4+' && (
+                                    <span className="rounded-sm bg-white/20 px-1.5 py-0.5 font-sans text-[10px] font-semibold text-white">
+                                      4+ Paladijn
+                                    </span>
+                                  )}
+                              </div>
+                            </td>
+                          );
+                        })}
                       </tr>
                     );
                   })}
                 </tbody>
               </table>
+
+              {/* Active Selection Breakdown */}
+              <div className="mt-4 flex flex-col gap-2 rounded-sm border border-[#EBE6DF] bg-[#FAF9F7] px-4 py-3 text-xs sm:flex-row sm:items-center sm:justify-between">
+                <div className="space-y-0.5">
+                  <p className="font-mono text-[10px] font-semibold uppercase tracking-wider text-[#6B6560]">
+                    Active Selection
+                  </p>
+                  <p className="text-[#1C1917]">
+                    {matchedCastingRow ? (
+                      <>
+                        Row <strong className="text-[#800020]">{matchedCastingRow.label}</strong>{' '}
+                        × Column{' '}
+                        <strong className="text-[#800020]">
+                          {ARMOUR_CASTING_COLUMNS[armourCastingRank]}
+                        </strong>{' '}
+                        → Max standard spell level:{' '}
+                        <strong className="font-mono text-[#800020]">
+                          {standardMaxSpellLimit === '-'
+                            ? '- (Cannot cast)'
+                            : `Level ${standardMaxSpellLimit}`}
+                        </strong>
+                      </>
+                    ) : (
+                      <>
+                        Physical AP (<strong className="font-mono text-[#800020]">{basePhysicalAp} AP</strong>) exceeds the 0–6 AP table → Standard casting:{' '}
+                        <strong className="font-mono text-[#800020]">- (Cannot cast)</strong>
+                      </>
+                    )}
+                  </p>
+                </div>
+
+                {paladinRank > 0 && (
+                  <span
+                    className={`inline-flex shrink-0 items-center rounded-sm border px-2.5 py-1 text-[11px] font-medium ${
+                      paladinOverridesCasting
+                        ? 'border-[#16A34A]/30 bg-[#16A34A]/10 text-[#15803D]'
+                        : 'border-[#DC2626]/30 bg-[#DC2626]/5 text-[#B91C1C]'
+                    }`}
+                  >
+                    {paladinOverridesCasting
+                      ? `Paladijn ${paladinRank}× active (≤ ${paladinAllowance} AP): 4+ Healing & Paladin`
+                      : `Paladijn ${paladinRank}× limit (${paladinAllowance} AP) exceeded`}
+                  </span>
+                )}
+              </div>
             </div>
           </div>
 
@@ -2958,6 +3204,12 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
 
               <div className="mt-5 space-y-2.5 text-sm">
                 <div className="flex justify-between">
+                  <span className="text-[#6B6560]">Max Spell Level ({ARMOUR_CASTING_COLUMNS[armourCastingRank]})</span>
+                  <span className="font-mono font-semibold text-[#800020] tabular-nums">
+                    {standardMaxSpellLimit === '-' ? '—' : `Lvl ${standardMaxSpellLimit}`}
+                  </span>
+                </div>
+                <div className="flex justify-between">
                   <span className="text-[#6B6560]">Hard Caps</span>
                   <span className="font-mono text-[#1C1917] tabular-nums">9 HP / 11 AP</span>
                 </div>
@@ -2970,7 +3222,9 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
                 <div className="flex justify-between">
                   <span className="text-[#6B6560]">Paladijn Threshold</span>
                   <span className="font-mono text-[#1C1917] tabular-nums">
-                    {paladinAllowance > 0 ? `${paladinAllowance} AP` : '—'}
+                    {paladinAllowance > 0
+                      ? `${paladinAllowance} AP (${paladinOverridesCasting ? 'Active' : 'Exceeded'})`
+                      : '—'}
                   </span>
                 </div>
               </div>
@@ -3357,7 +3611,7 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
                       <tr className="border-b border-[#EBE6DF] bg-[#FAF9F7] font-mono text-[10px] uppercase tracking-wider text-[#6B6560]">
                         <th className="py-2 pl-4 pr-3 font-semibold">Herb</th>
                         <th className="px-3 py-2 font-semibold">Rarity</th>
-                        <th className="px-3 py-2 font-semibold">Primary Book</th>
+                        <th className="px-3 py-2 font-semibold">Primary Skill</th>
                         <th className="px-3 py-2 font-semibold">Swap Rule</th>
                         <th className="px-3 py-2 font-semibold">Recipes</th>
                         {showHerbActions && <th className="px-3 py-2 font-semibold">Actions</th>}
@@ -3398,9 +3652,9 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
                               </span>
                             </td>
                             <td className="whitespace-nowrap px-3 py-2 text-xs">
-                              <p className="text-[#444444]">{herb.primaryBook}</p>
+                              <p className="text-[#444444]">{herb.primarySkill}</p>
                               <p className="text-[11px] italic text-[#6B6560]">
-                                {getBookEn(herb.primaryBook)}
+                                {getBookEn(herb.primarySkill)}
                               </p>
                             </td>
                             <td className="whitespace-nowrap px-3 py-2 font-mono text-[11px] text-[#6B6560] tabular-nums">
@@ -3446,11 +3700,11 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
                                         setPropTitleNl(`Verwijderingsvoorstel: ${herb.name}`);
                                         setPropTitleEn(`Removal proposal: ${herb.name}`);
                                         setPropContentNl(
-                                          `Voorstel om kruid "${herb.name}" (${herb.rarity}, ${herb.primaryBook}) te verwijderen.\n\nHuidige tekst:\n${herb.loreNl}`
+                                          `Voorstel om kruid "${herb.name}" (${herb.rarity}, ${herb.primarySkill}) te verwijderen.\n\nHuidige tekst:\n${herb.loreNl}`
                                         );
                                         setPropContentEn(
                                           `Proposal to remove herb "${herb.name}" (${herb.rarity}, ${getBookEn(
-                                            herb.primaryBook
+                                            herb.primarySkill
                                           )}).\n\nCurrent text:\n${herb.loreEn}`
                                         );
                                         setPropTags(
@@ -3504,44 +3758,70 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
                 );
               });
             return (
-              <div className="space-y-4">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <h2 className="font-serif text-2xl font-semibold text-[#1C1917]">
-                    Concoction Recipes
-                  </h2>
-                  <div className="flex flex-wrap items-center gap-2">
+              <div className="space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h2 className="font-serif text-2xl font-semibold text-[#1C1917]">
+                      Concoction Recipes
+                    </h2>
+                    <span className="text-xs text-[#6B6560]">
+                      Select any recipe to view full details and its linked Skill.
+                    </span>
+                  </div>
+                  {canPropose && (
+                    <button
+                      type="button"
+                      onClick={openNewConcoctionModal}
+                      className="inline-flex items-center gap-1.5 rounded-sm bg-[#800020] px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-[#66001A]"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      <span>Propose new Concoction</span>
+                    </button>
+                  )}
+                </div>
+
+                {/* Concoction Recipes Search & Filter Bar */}
+                <div className="grid grid-cols-1 gap-2.5 rounded-sm border border-[#EBE6DF] bg-[#FAF9F7] p-3 md:grid-cols-12">
+                  <div className="relative md:col-span-6">
+                    <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#A8A29E]" />
+                    <input
+                      type="text"
+                      value={alchemySearch}
+                      onChange={(e) => setAlchemySearch(e.target.value)}
+                      placeholder="Search recipes, herbs, or skill..."
+                      aria-label="Search concoction recipes"
+                      className="w-full rounded-sm border border-[#EBE6DF] bg-white py-1.5 pl-8 pr-3 text-sm text-[#1C1917] placeholder:text-[#A8A29E] focus:border-[#800020] focus:outline-none"
+                    />
+                  </div>
+
+                  <div className="md:col-span-4">
                     <select
                       value={alchemyBook}
                       onChange={(e) => setAlchemyBook(e.target.value)}
-                      className="rounded-sm border border-[#EBE6DF] bg-white px-3 py-1.5 text-xs text-[#1C1917]"
+                      aria-label="Filter by alchemy skill"
+                      className="w-full rounded-sm border border-[#EBE6DF] bg-white px-2.5 py-1.5 text-sm text-[#1C1917] focus:border-[#800020] focus:outline-none"
                     >
-                      <option value="All">All books</option>
+                      <option value="All">All skills</option>
                       <option value="Genezende Dranken">Genezende Dranken</option>
                       <option value="Kruiden Elixers">Kruiden Elixers</option>
                       <option value="Magische Elixers">Magische Elixers</option>
                       <option value="Hallucinerende Elixers">Hallucinerende Elixers</option>
                       <option value="Giffen">Giffen</option>
                     </select>
+                  </div>
+
+                  <div className="md:col-span-2">
                     <select
                       value={alchemyTier}
                       onChange={(e) => setAlchemyTier(e.target.value as typeof alchemyTier)}
-                      className="rounded-sm border border-[#EBE6DF] bg-white px-3 py-1.5 text-xs text-[#1C1917]"
+                      aria-label="Filter by tier"
+                      className="w-full rounded-sm border border-[#EBE6DF] bg-white px-2.5 py-1.5 text-sm text-[#1C1917] focus:border-[#800020] focus:outline-none"
                     >
                       <option value="All">All tiers</option>
-                      <option value="A">Tier A</option>
-                      <option value="B">Tier B</option>
-                      <option value="C">Tier C</option>
+                      <option value="A">Tier A (Basic)</option>
+                      <option value="B">Tier B (Basic)</option>
+                      <option value="C">Tier C (Extra)</option>
                     </select>
-                    {canPropose && (
-                      <button
-                        type="button"
-                        onClick={openNewConcoctionModal}
-                        className="inline-flex items-center gap-1.5 rounded-sm bg-[#800020] px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-[#66001A]"
-                      >
-                        <Plus className="h-3.5 w-3.5" />
-                        <span>Propose new Concoction</span>
-                      </button>
-                    )}
                   </div>
                 </div>
 
@@ -3550,32 +3830,59 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
                     <thead>
                       <tr className="border-b border-[#EBE6DF] bg-[#FAF9F7] text-[#6B6560]">
                         <th className="px-4 py-2.5 font-medium">Name</th>
-                        <th className="px-4 py-2.5 font-medium">Book / Tier (NL / EN)</th>
+                        <th className="px-4 py-2.5 font-medium">Skill (NL / EN)</th>
                         <th className="px-4 py-2.5 font-medium">Insp.</th>
                         <th className="px-4 py-2.5 font-medium">Herbs</th>
                         <th className="px-4 py-2.5 font-medium">Effect (NL / EN)</th>
                         {showRecipeActions && <th className="px-4 py-2.5 font-medium">Actions</th>}
+                        <th className="w-8 py-2.5 pr-3" aria-label="Open recipe details" />
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[#EBE6DF]">
-                      {filteredRecipes.map((rec) => {
+                      {filteredRecipes.length === 0 ? (
+                        <tr>
+                          <td
+                            colSpan={showRecipeActions ? 7 : 6}
+                            className="px-4 py-8 text-center text-xs text-[#6B6560]"
+                          >
+                            No concoction recipes match your search or filters.
+                          </td>
+                        </tr>
+                      ) : (
+                        filteredRecipes.map((rec) => {
+                        const matchedSkill =
+                          MOCK_SKILLS.find((s) => s.id === rec.skillId) ?? null;
                         const specificRule = findSpecificRuleItem(rec.name, inspectableItems);
                         const hasProposal =
                           specificRule &&
                           (specificRule.status === 'Under Review' ||
                             specificRule.status === 'Draft');
                         return (
-                          <tr key={rec.id}>
-                            <td className="px-4 py-2.5 font-semibold text-[#1C1917]">
+                          <tr
+                            key={rec.id}
+                            onClick={() => setSelectedRecipeId(rec.id)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' || e.key === ' ') {
+                                e.preventDefault();
+                                setSelectedRecipeId(rec.id);
+                              }
+                            }}
+                            tabIndex={0}
+                            role="button"
+                            aria-label={`View details for ${rec.name}`}
+                            className="group cursor-pointer transition-colors hover:bg-[#FAF9F7] focus:bg-[#FAF9F7] focus:outline-none"
+                          >
+                            <td className="px-4 py-2.5 font-semibold text-[#1C1917] group-hover:text-[#800020]">
                               {rec.name}
                             </td>
                             <td className="whitespace-nowrap px-4 py-2.5">
-                              <p className="text-[#444444]">
-                                {rec.book} · <span className="font-mono">{rec.tier}</span>
+                              <p className="font-medium text-[#1C1917]">
+                                {matchedSkill ? matchedSkill.nameNl : rec.skill}
                               </p>
                               <p className="mt-0.5 italic text-[#6B6560]">
-                                {getBookEn(rec.book)} ·{' '}
-                                <span className="font-mono">{rec.tier}</span>
+                                {matchedSkill
+                                  ? formatSkillEnLabel(matchedSkill)
+                                  : `${getBookEn(rec.skill)} ${rec.tier}`}
                               </p>
                             </td>
                             <td className="px-4 py-2.5 font-mono tabular-nums text-[#800020]">
@@ -3589,7 +3896,10 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
                               <p className="mt-0.5 italic text-[#6B6560]">{rec.effectEn}</p>
                             </td>
                             {showRecipeActions && (
-                              <td className="whitespace-nowrap px-4 py-2.5 text-xs">
+                              <td
+                                className="whitespace-nowrap px-4 py-2.5 text-xs"
+                                onClick={(e) => e.stopPropagation()}
+                              >
                                 <div className="flex items-center gap-1.5">
                                   {isCommittee && (
                                     <button
@@ -3606,13 +3916,19 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
                                     <button
                                       type="button"
                                       onClick={() => {
+                                        const delSkillName = matchedSkill
+                                          ? matchedSkill.nameNl
+                                          : `${rec.skill} ${rec.tier}`;
+                                        const delSkillNameEn = matchedSkill
+                                          ? formatSkillEnLabel(matchedSkill)
+                                          : `${getBookEn(rec.skill)} ${rec.tier}`;
                                         setProposingTarget({
                                           name: `${rec.name} Removal`,
                                           descriptionNl: rec.effectNl,
                                           descriptionEn: rec.effectEn,
                                           sourceType: 'RuleDeletion',
                                           category: 'Alchemie',
-                                          sourceBook: `${rec.book} (${rec.tier})`,
+                                          sourceBook: delSkillName,
                                         });
                                         setPropCode(
                                           `VA-ALC-${rec.name.replace(/[^A-Za-z0-9]/g, '').toUpperCase().slice(0, 8)}-DEL`
@@ -3620,12 +3936,10 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
                                         setPropTitleNl(`Verwijderingsvoorstel: ${rec.name}`);
                                         setPropTitleEn(`Removal proposal: ${rec.name}`);
                                         setPropContentNl(
-                                          `Voorstel om alchemierecept "${rec.name}" (${rec.book} · Tier ${rec.tier}) te verwijderen.\n\nHuidige tekst:\n${rec.effectNl}`
+                                          `Voorstel om alchemierecept "${rec.name}" (${delSkillName}) te verwijderen.\n\nHuidige tekst:\n${rec.effectNl}`
                                         );
                                         setPropContentEn(
-                                          `Proposal to remove alchemy recipe "${rec.name}" (${getBookEn(
-                                            rec.book
-                                          )} · Tier ${rec.tier}).\n\nCurrent text:\n${rec.effectEn}`
+                                          `Proposal to remove alchemy recipe "${rec.name}" (${delSkillNameEn}).\n\nCurrent text:\n${rec.effectEn}`
                                         );
                                         setPropTags(
                                           `${rec.name}, Concoction Recipes, Removal Proposal, Alchemie`
@@ -3652,9 +3966,13 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
                                 </div>
                               </td>
                             )}
+                            <td className="py-2.5 pr-3 text-right text-[#A8A29E] group-hover:text-[#800020]">
+                              <ChevronRight className="ml-auto h-4 w-4" />
+                            </td>
                           </tr>
                         );
-                      })}
+                      })
+                      )}
                     </tbody>
                   </table>
                 </div>
@@ -3678,7 +3996,7 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
                   Select materials to calculate total Imbue Cap and Inspiration cost (rounded up).
                   {lockedCraftBook
                     ? ` Locked to ${lockedCraftBook} (${getBookEn(lockedCraftBook)}) — all tiers & universal options available.`
-                    : ' Picking a book material locks further picks to that book (any tier) plus universal options.'}
+                    : ' Picking a skill material locks further picks to that skill (any tier) plus universal options.'}
                 </p>
               </div>
               {masterCraftEntries.length > 0 && (
@@ -3714,7 +4032,7 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
                       const en = getMaterialNameEn(mat.name);
                       const label = en ? `${mat.name} (${en})` : mat.name;
                       const bookLabel = isUniversalMaterial(mat.requiredSkill)
-                        ? 'Any book'
+                        ? 'Any crafting skill'
                         : `${book} ${tier}`;
                       return (
                         <option key={mat.name} value={mat.name}>
@@ -3792,7 +4110,7 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
                   <thead>
                     <tr className="border-b border-[#EBE6DF] bg-[#FAF9F7] font-mono text-[10px] uppercase tracking-wider text-[#6B6560]">
                       <th className="py-2 pl-3.5 pr-2 font-semibold">Selected Material</th>
-                      <th className="px-2.5 py-2 font-semibold">Book / Tier (NL / EN)</th>
+                      <th className="px-2.5 py-2 font-semibold">Primary Skill</th>
                       <th className="px-2.5 py-2 font-semibold">Qty</th>
                       <th className="px-2.5 py-2 font-semibold">Insp.</th>
                       <th className="px-2.5 py-2 font-semibold">Cap</th>
@@ -3801,8 +4119,9 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
                   </thead>
                   <tbody className="divide-y divide-[#EBE6DF]">
                     {masterCraftEntries.map(({ material, qty }) => {
-                      const book = parseCraftBook(material.requiredSkill);
-                      const tier = parseCraftTier(material.requiredSkill);
+                      const matchedSkill = material.skillId
+                        ? MOCK_SKILLS.find((s) => s.id === material.skillId) ?? null
+                        : null;
                       const nameEn = getMaterialNameEn(material.name);
                       return (
                         <tr key={material.name}>
@@ -3813,11 +4132,13 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
                             )}
                           </td>
                           <td className="whitespace-nowrap px-2.5 py-2">
-                            <p className="text-[#444444]">
-                              {book} · <span className="font-mono">{tier}</span>
+                            <p className="font-medium text-[#1C1917]">
+                              {matchedSkill ? matchedSkill.nameNl : material.requiredSkill}
                             </p>
                             <p className="text-[11px] italic text-[#6B6560]">
-                              {getBookEn(book)} · <span className="font-mono">{tier}</span>
+                              {matchedSkill
+                                ? formatSkillEnLabel(matchedSkill)
+                                : getSkillEn(material.requiredSkill)}
                             </p>
                           </td>
                           <td className="whitespace-nowrap px-2.5 py-2">
@@ -3921,10 +4242,10 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
                     <select
                       value={materialBook}
                       onChange={(e) => setMaterialBook(e.target.value)}
-                      aria-label="Filter materials by book"
+                      aria-label="Filter materials by skill"
                       className="w-full rounded-sm border border-[#EBE6DF] bg-white px-2.5 py-1.5 text-sm text-[#1C1917] focus:border-[#800020] focus:outline-none"
                     >
-                      <option value="All">All books</option>
+                      <option value="All">All skills</option>
                       {materialBooks.map((b) => (
                         <option key={b} value={b}>
                           {b}
@@ -3958,7 +4279,7 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
                       <thead>
                         <tr className="border-b border-[#EBE6DF] bg-[#FAF9F7] font-mono text-[10px] uppercase tracking-wider text-[#6B6560]">
                           <th className="py-2 pl-4 pr-3 font-semibold">Material</th>
-                          <th className="px-3 py-2 font-semibold">Book / Tier (NL / EN)</th>
+                          <th className="px-3 py-2 font-semibold">Primary Skill</th>
                           <th className="px-3 py-2 font-semibold">Insp / unit</th>
                           <th className="px-3 py-2 font-semibold">Cap / unit</th>
                           <th className="px-3 py-2 font-semibold">Recipes</th>
@@ -3970,8 +4291,9 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
                       </thead>
                       <tbody className="divide-y divide-[#EBE6DF]">
                         {filteredCraftMaterials.map((mat) => {
-                          const book = parseCraftBook(mat.requiredSkill);
-                          const tier = parseCraftTier(mat.requiredSkill);
+                          const matchedSkill = mat.skillId
+                            ? MOCK_SKILLS.find((s) => s.id === mat.skillId) ?? null
+                            : null;
                           const recipeCount = recipesByMaterial[mat.name]?.length ?? 0;
                           const specificRule = findSpecificRuleItem(mat.name, inspectableItems);
                           const hasProposal =
@@ -4004,11 +4326,13 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
                                 )}
                               </td>
                               <td className="whitespace-nowrap px-3 py-2 text-xs">
-                                <p className="text-[#444444]">
-                                  {book} · <span className="font-mono">{tier}</span>
+                                <p className="font-medium text-[#1C1917]">
+                                  {matchedSkill ? matchedSkill.nameNl : mat.requiredSkill}
                                 </p>
                                 <p className="text-[11px] italic text-[#6B6560]">
-                                  {getBookEn(book)} · <span className="font-mono">{tier}</span>
+                                  {matchedSkill
+                                    ? formatSkillEnLabel(matchedSkill)
+                                    : getSkillEn(mat.requiredSkill)}
                                 </p>
                               </td>
                               <td className="whitespace-nowrap px-3 py-2 font-mono text-xs text-[#444444] tabular-nums">
@@ -4162,8 +4486,8 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
                 );
               });
             return (
-              <div className="space-y-4">
-                <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <h2 className="font-serif text-2xl font-semibold text-[#1C1917]">
                       Mundane Item Crafting
@@ -4172,42 +4496,16 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
                       Normale voorwerpen gemaakt met ambachtsvaardigheden (geen meesterwerk systeem).
                     </p>
                   </div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <select
-                      value={craftRecipeBook}
-                      onChange={(e) => setCraftRecipeBook(e.target.value)}
-                      aria-label="Filter mundane item crafting recipes by book"
-                      className="rounded-sm border border-[#EBE6DF] bg-white px-3 py-1.5 text-xs text-[#1C1917]"
+                  {canPropose && (
+                    <button
+                      type="button"
+                      onClick={openNewMundaneModal}
+                      className="inline-flex items-center gap-1.5 rounded-sm bg-[#800020] px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-[#66001A]"
                     >
-                      <option value="All">All books</option>
-                      {craftBooks.map((b) => (
-                        <option key={b} value={b}>
-                          {b}
-                        </option>
-                      ))}
-                    </select>
-                    <select
-                      value={craftRecipeTier}
-                      onChange={(e) => setCraftRecipeTier(e.target.value as typeof craftRecipeTier)}
-                      aria-label="Filter crafting recipes by tier"
-                      className="rounded-sm border border-[#EBE6DF] bg-white px-3 py-1.5 text-xs text-[#1C1917]"
-                    >
-                      <option value="All">All tiers</option>
-                      <option value="A">Tier A</option>
-                      <option value="B">Tier B</option>
-                      <option value="C">Tier C</option>
-                    </select>
-                    {canPropose && (
-                      <button
-                        type="button"
-                        onClick={openNewMundaneModal}
-                        className="inline-flex items-center gap-1.5 rounded-sm bg-[#800020] px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-[#66001A]"
-                      >
-                        <Plus className="h-3.5 w-3.5" />
-                        <span>Propose new Mundane Item</span>
-                      </button>
-                    )}
-                  </div>
+                      <Plus className="h-3.5 w-3.5" />
+                      <span>Propose new Mundane Item</span>
+                    </button>
+                  )}
                 </div>
 
                 {/* Loresheet Notes Box */}
@@ -4223,25 +4521,71 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
                   </p>
                 </div>
 
+                {/* Mundane Item Search & Filter Bar */}
+                <div className="grid grid-cols-1 gap-2.5 rounded-sm border border-[#EBE6DF] bg-[#FAF9F7] p-3 md:grid-cols-12">
+                  <div className="relative md:col-span-6">
+                    <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#A8A29E]" />
+                    <input
+                      type="text"
+                      value={craftRecipeSearch}
+                      onChange={(e) => setCraftRecipeSearch(e.target.value)}
+                      placeholder="Search items, materials, or skill..."
+                      aria-label="Search mundane item crafting recipes"
+                      className="w-full rounded-sm border border-[#EBE6DF] bg-white py-1.5 pl-8 pr-3 text-sm text-[#1C1917] placeholder:text-[#A8A29E] focus:border-[#800020] focus:outline-none"
+                    />
+                  </div>
+
+                  <div className="md:col-span-4">
+                    <select
+                      value={craftRecipeBook}
+                      onChange={(e) => setCraftRecipeBook(e.target.value)}
+                      aria-label="Filter mundane item crafting recipes by skill"
+                      className="w-full rounded-sm border border-[#EBE6DF] bg-white px-2.5 py-1.5 text-sm text-[#1C1917] focus:border-[#800020] focus:outline-none"
+                    >
+                      <option value="All">All skills</option>
+                      {craftBooks.map((b) => (
+                        <option key={b} value={b}>
+                          {b}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="md:col-span-2">
+                    <select
+                      value={craftRecipeTier}
+                      onChange={(e) => setCraftRecipeTier(e.target.value as typeof craftRecipeTier)}
+                      aria-label="Filter crafting recipes by tier"
+                      className="w-full rounded-sm border border-[#EBE6DF] bg-white px-2.5 py-1.5 text-sm text-[#1C1917] focus:border-[#800020] focus:outline-none"
+                    >
+                      <option value="All">All tiers</option>
+                      <option value="A">Tier A</option>
+                      <option value="B">Tier B</option>
+                      <option value="C">Tier C</option>
+                    </select>
+                  </div>
+                </div>
+
                 <div className="overflow-x-auto rounded-sm border border-[#EBE6DF] bg-white">
                   <table className="w-full text-left text-xs">
                     <thead>
                       <tr className="border-b border-[#EBE6DF] bg-[#FAF9F7] text-[#6B6560]">
                         <th className="px-4 py-2.5 font-medium">Name</th>
-                        <th className="px-4 py-2.5 font-medium">Book / Tier (NL / EN)</th>
+                        <th className="px-4 py-2.5 font-medium">Skill (NL / EN)</th>
                         <th className="px-4 py-2.5 font-medium">Insp.</th>
                         <th className="px-4 py-2.5 font-medium">Materials</th>
                         <th className="px-4 py-2.5 font-medium">Effect (NL / EN)</th>
                         {showCraftRecipeActions && (
                           <th className="px-4 py-2.5 font-medium">Actions</th>
                         )}
+                        <th className="w-8 py-2.5 pr-3" aria-label="Open recipe details" />
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[#EBE6DF]">
                       {filteredCraftRecipes.length === 0 ? (
                         <tr>
                           <td
-                            colSpan={showCraftRecipeActions ? 6 : 5}
+                            colSpan={showCraftRecipeActions ? 7 : 6}
                             className="px-4 py-8 text-center text-xs text-[#6B6560]"
                           >
                             No crafting recipes match your selected filters.
@@ -4249,8 +4593,9 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
                         </tr>
                       ) : (
                         filteredCraftRecipes.map((rec) => {
-                          const book = parseCraftBook(rec.requiredSkill);
-                          const tier = parseCraftTier(rec.requiredSkill);
+                          const matchedSkill = rec.skillId
+                            ? MOCK_SKILLS.find((s) => s.id === rec.skillId) ?? null
+                            : null;
                           const specificRule = findSpecificRuleItem(
                             rec.name,
                             inspectableItems,
@@ -4261,16 +4606,31 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
                             (specificRule.status === 'Under Review' ||
                               specificRule.status === 'Draft');
                           return (
-                            <tr key={`${rec.name}-${rec.requiredSkill}-${rec.cost}`}>
-                              <td className="px-4 py-2.5 font-semibold text-[#1C1917]">
+                            <tr
+                              key={rec.id}
+                              onClick={() => setSelectedMundaneRecipeId(rec.id)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter' || e.key === ' ') {
+                                  e.preventDefault();
+                                  setSelectedMundaneRecipeId(rec.id);
+                                }
+                              }}
+                              tabIndex={0}
+                              role="button"
+                              aria-label={`View details for ${rec.name}`}
+                              className="group cursor-pointer transition-colors hover:bg-[#FAF9F7] focus:bg-[#FAF9F7] focus:outline-none"
+                            >
+                              <td className="px-4 py-2.5 font-semibold text-[#1C1917] group-hover:text-[#800020]">
                                 {rec.name}
                               </td>
                               <td className="whitespace-nowrap px-4 py-2.5">
-                                <p className="text-[#444444]">
-                                  {book} · <span className="font-mono">{tier}</span>
+                                <p className="font-medium text-[#1C1917]">
+                                  {matchedSkill ? matchedSkill.nameNl : rec.requiredSkill}
                                 </p>
                                 <p className="mt-0.5 italic text-[#6B6560]">
-                                  {getBookEn(book)} · <span className="font-mono">{tier}</span>
+                                  {matchedSkill
+                                    ? formatSkillEnLabel(matchedSkill)
+                                    : getSkillEn(rec.requiredSkill)}
                                 </p>
                               </td>
                               <td className="whitespace-nowrap px-4 py-2.5 font-mono text-[#800020] tabular-nums">
@@ -4286,7 +4646,10 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
                                 </p>
                               </td>
                               {showCraftRecipeActions && (
-                                <td className="whitespace-nowrap px-4 py-2.5 text-xs">
+                                <td
+                                  className="whitespace-nowrap px-4 py-2.5 text-xs"
+                                  onClick={(e) => e.stopPropagation()}
+                                >
                                   <div className="flex items-center gap-1.5">
                                     {isCommittee && (
                                       <button
@@ -4370,6 +4733,9 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
                                   </div>
                                 </td>
                               )}
+                              <td className="py-2.5 pr-3 text-right text-[#A8A29E] group-hover:text-[#800020]">
+                                <ChevronRight className="ml-auto h-4 w-4" />
+                              </td>
                             </tr>
                           );
                         })
@@ -4475,17 +4841,17 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
                 </div>
               ) : (
                 <div className="overflow-x-auto rounded-sm border border-[#EBE6DF] bg-white">
-                  <table className="w-full min-w-[680px] border-collapse text-left text-sm">
+                  <table className="w-full min-w-[720px] border-collapse text-left text-sm">
                     <thead>
                       <tr className="border-b border-[#EBE6DF] bg-[#FAF9F7] font-mono text-[10px] uppercase tracking-wider text-[#6B6560]">
-                        <th className="py-2 pl-4 pr-3 font-semibold">Inscription (NL / EN)</th>
-                        <th className="px-3 py-2 font-semibold">Type</th>
-                        <th className="px-3 py-2 font-semibold">Cost</th>
-                        <th className="px-3 py-2 font-semibold">Requirements (NL / EN)</th>
+                        <th className="w-[200px] max-w-[200px] py-2 pl-4 pr-3 font-semibold">Inscription (NL / EN)</th>
+                        <th className="w-16 px-2.5 py-2 font-semibold">Type</th>
+                        <th className="w-[105px] max-w-[115px] px-2.5 py-2 font-semibold">Cost</th>
+                        <th className="min-w-[260px] px-3 py-2 font-semibold">Requirements (NL / EN)</th>
                         {showStandardImbueActions && (
-                          <th className="px-3 py-2 font-semibold">Actions</th>
+                          <th className="w-1 whitespace-nowrap px-2.5 py-2 font-semibold">Actions</th>
                         )}
-                        <th className="w-8 py-2 pr-3" aria-label="Open inscription details" />
+                        <th className="w-7 py-2 pr-3" aria-label="Open inscription details" />
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[#EBE6DF]">
@@ -4515,25 +4881,27 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
                             aria-label={`View details for ${ins.name}`}
                             className="group cursor-pointer transition-colors hover:bg-[#FAF9F7] focus:bg-[#FAF9F7] focus:outline-none"
                           >
-                            <td className="whitespace-nowrap py-2 pl-4 pr-3">
-                              <p className="font-medium text-[#1C1917] group-hover:text-[#800020]">
+                            <td className="w-[200px] max-w-[200px] py-2 pl-4 pr-3 align-top">
+                              <p className="font-medium leading-snug text-[#1C1917] group-hover:text-[#800020]">
                                 {ins.name}
                               </p>
-                              <p className="text-[11px] italic text-[#6B6560]">{ins.nameEn}</p>
+                              <p className="mt-0.5 text-[11px] italic leading-snug text-[#6B6560]">
+                                {ins.nameEn}
+                              </p>
                             </td>
-                            <td className="whitespace-nowrap px-3 py-2 text-xs text-[#444444]">
+                            <td className="w-16 whitespace-nowrap px-2.5 py-2 align-top text-xs text-[#444444]">
                               {ins.type}
                             </td>
-                            <td className="whitespace-nowrap px-3 py-2 font-mono text-xs text-[#800020] tabular-nums">
+                            <td className="w-[105px] max-w-[115px] px-2.5 py-2 align-top font-mono text-xs leading-snug text-[#800020] tabular-nums">
                               {ins.costText}
                             </td>
-                            <td className="max-w-sm px-3 py-2 text-xs leading-relaxed">
+                            <td className="min-w-[260px] px-3 py-2 align-top text-xs leading-relaxed">
                               <p className="text-[#444444]">{ins.requirementsNl}</p>
                               <p className="mt-0.5 italic text-[#6B6560]">{ins.requirementsEn}</p>
                             </td>
                             {showStandardImbueActions && (
                               <td
-                                className="whitespace-nowrap px-3 py-2 text-xs"
+                                className="w-1 whitespace-nowrap px-2.5 py-2 align-top text-xs"
                                 onClick={(e) => e.stopPropagation()}
                               >
                                 <div className="flex items-center gap-1.5">
@@ -4655,17 +5023,17 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
               </div>
 
               <div className="overflow-x-auto rounded-sm border border-[#EBE6DF] bg-white">
-                <table className="w-full min-w-[680px] border-collapse text-left text-sm">
+                <table className="w-full min-w-[720px] border-collapse text-left text-sm">
                   <thead>
                     <tr className="border-b border-[#EBE6DF] bg-[#FAF9F7] font-mono text-[10px] uppercase tracking-wider text-[#6B6560]">
-                      <th className="py-2 pl-4 pr-3 font-semibold">Inscription (NL / EN)</th>
-                      <th className="px-3 py-2 font-semibold">Type</th>
-                      <th className="px-3 py-2 font-semibold">Cost</th>
-                      <th className="px-3 py-2 font-semibold">Requirements (NL / EN)</th>
+                      <th className="w-[200px] max-w-[200px] py-2 pl-4 pr-3 font-semibold">Inscription (NL / EN)</th>
+                      <th className="w-16 px-2.5 py-2 font-semibold">Type</th>
+                      <th className="w-[105px] max-w-[115px] px-2.5 py-2 font-semibold">Cost</th>
+                      <th className="min-w-[260px] px-3 py-2 font-semibold">Requirements (NL / EN)</th>
                       {showCustomImbueActions && (
-                        <th className="px-3 py-2 font-semibold">Actions</th>
+                        <th className="w-1 whitespace-nowrap px-2.5 py-2 font-semibold">Actions</th>
                       )}
-                      <th className="w-8 py-2 pr-3" aria-label="Open inscription details" />
+                      <th className="w-7 py-2 pr-3" aria-label="Open inscription details" />
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[#EBE6DF]">
@@ -4705,25 +5073,27 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
                             aria-label={`View details for ${ins.name}`}
                             className="group cursor-pointer transition-colors hover:bg-[#FAF9F7] focus:bg-[#FAF9F7] focus:outline-none"
                           >
-                            <td className="whitespace-nowrap py-2 pl-4 pr-3">
-                              <p className="font-medium text-[#1C1917] group-hover:text-[#800020]">
+                            <td className="w-[200px] max-w-[200px] py-2 pl-4 pr-3 align-top">
+                              <p className="font-medium leading-snug text-[#1C1917] group-hover:text-[#800020]">
                                 {ins.name}
                               </p>
-                              <p className="text-[11px] italic text-[#6B6560]">{ins.nameEn}</p>
+                              <p className="mt-0.5 text-[11px] italic leading-snug text-[#6B6560]">
+                                {ins.nameEn}
+                              </p>
                             </td>
-                            <td className="whitespace-nowrap px-3 py-2 text-xs text-[#444444]">
+                            <td className="w-16 whitespace-nowrap px-2.5 py-2 align-top text-xs text-[#444444]">
                               {ins.type}
                             </td>
-                            <td className="whitespace-nowrap px-3 py-2 font-mono text-xs text-[#800020] tabular-nums">
+                            <td className="w-[105px] max-w-[115px] px-2.5 py-2 align-top font-mono text-xs leading-snug text-[#800020] tabular-nums">
                               {ins.costText}
                             </td>
-                            <td className="max-w-sm px-3 py-2 text-xs leading-relaxed">
+                            <td className="min-w-[260px] px-3 py-2 align-top text-xs leading-relaxed">
                               <p className="text-[#444444]">{ins.requirementsNl}</p>
                               <p className="mt-0.5 italic text-[#6B6560]">{ins.requirementsEn}</p>
                             </td>
                             {showCustomImbueActions && (
                               <td
-                                className="whitespace-nowrap px-3 py-2 text-xs"
+                                className="w-1 whitespace-nowrap px-2.5 py-2 align-top text-xs"
                                 onClick={(e) => e.stopPropagation()}
                               >
                                 <div className="flex items-center gap-1.5">
@@ -5514,7 +5884,15 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
       )}
 
       {/* Herb Detail Modal */}
-      {selectedHerb && (
+      {selectedHerb && (() => {
+        const isCommittee = currentUser.roles.includes('Committee');
+        const specificRule = findSpecificRuleItem(selectedHerb.name, inspectableItems);
+        const activeProposal =
+          specificRule &&
+          (specificRule.status === 'Under Review' || specificRule.status === 'Draft')
+            ? specificRule
+            : null;
+        return (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-[#1C1917]/50 p-4 backdrop-blur-[1px]"
           onClick={() => setSelectedHerbName(null)}
@@ -5536,7 +5914,7 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
                     {selectedHerb.rarity}
                   </span>
                   <span className="text-[#EBE6DF]">·</span>
-                  <span className="text-[#6B6560]">{selectedHerb.primaryBook}</span>
+                  <span className="text-[#6B6560]">{selectedHerb.primarySkill}</span>
                   {selectedHerb.replacesInspirationAt && (
                     <>
                       <span className="text-[#EBE6DF]">·</span>
@@ -5582,10 +5960,10 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
                   <p className="mt-0.5 font-medium text-[#1C1917]">{selectedHerb.rarity}</p>
                 </div>
                 <div>
-                  <p className="font-mono text-[10px] uppercase text-[#6B6560]">Primary Book</p>
-                  <p className="mt-0.5 font-medium text-[#1C1917]">{selectedHerb.primaryBook}</p>
+                  <p className="font-mono text-[10px] uppercase text-[#6B6560]">Primary Skill</p>
+                  <p className="mt-0.5 font-medium text-[#1C1917]">{selectedHerb.primarySkill}</p>
                   <p className="text-[11px] italic text-[#6B6560]">
-                    {getBookEn(selectedHerb.primaryBook)}
+                    {getBookEn(selectedHerb.primarySkill)}
                   </p>
                 </div>
                 <div>
@@ -5614,25 +5992,29 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
                       <thead>
                         <tr className="border-b border-[#EBE6DF] bg-[#FAF9F7] font-mono text-[10px] uppercase tracking-wider text-[#6B6560]">
                           <th className="py-2 pl-3.5 pr-2 font-semibold">Recipe</th>
-                          <th className="px-2.5 py-2 font-semibold">Book / Tier (NL / EN)</th>
+                          <th className="px-2.5 py-2 font-semibold">Skill (NL / EN)</th>
                           <th className="px-2.5 py-2 font-semibold">Insp.</th>
                           <th className="px-2.5 py-2 font-semibold">Herbs</th>
                           <th className="py-2 pl-2.5 pr-3.5 font-semibold">Effect (NL / EN)</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-[#EBE6DF]">
-                        {selectedHerbRecipes.map((rec) => (
+                        {selectedHerbRecipes.map((rec) => {
+                          const matchedSkill =
+                            MOCK_SKILLS.find((s) => s.id === rec.skillId) ?? null;
+                          return (
                           <tr key={rec.id}>
                             <td className="whitespace-nowrap py-2.5 pl-3.5 pr-2 font-semibold text-[#1C1917]">
                               {rec.name}
                             </td>
                             <td className="whitespace-nowrap px-2.5 py-2.5">
                               <p className="text-[#444444]">
-                                {rec.book} · <span className="font-mono">{rec.tier}</span>
+                                {matchedSkill ? matchedSkill.nameNl : rec.skill}
                               </p>
                               <p className="mt-0.5 italic text-[#6B6560]">
-                                {getBookEn(rec.book)} ·{' '}
-                                <span className="font-mono">{rec.tier}</span>
+                                {matchedSkill
+                                  ? formatSkillEnLabel(matchedSkill)
+                                  : `${getBookEn(rec.skill)} ${rec.tier}`}
                               </p>
                             </td>
                             <td className="whitespace-nowrap px-2.5 py-2.5 font-mono text-[#800020] tabular-nums">
@@ -5662,157 +6044,6 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
                               <p className="mt-0.5 italic text-[#6B6560]">{rec.effectEn}</p>
                             </td>
                           </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                )}
-              </div>
-            </div>
-
-            {/* Modal Footer */}
-            <div className="flex justify-end border-t border-[#EBE6DF] bg-[#FAF9F7] px-6 py-3.5">
-              <button
-                type="button"
-                onClick={() => setSelectedHerbName(null)}
-                className="rounded-sm border border-[#EBE6DF] bg-white px-4 py-1.5 text-xs font-medium text-[#1C1917] hover:border-[#800020]/50"
-              >
-                Close
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Material Detail Modal */}
-      {selectedMaterial && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-[#1C1917]/50 p-4 backdrop-blur-[1px]"
-          onClick={() => setSelectedMaterialName(null)}
-        >
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="material-modal-title"
-            className="flex max-h-[88vh] w-full max-w-3xl flex-col overflow-hidden rounded-sm border border-[#EBE6DF] bg-white shadow-xl"
-            onClick={(e) => e.stopPropagation()}
-          >
-            {/* Modal Header */}
-            <div className="flex items-start justify-between gap-4 border-b border-[#EBE6DF] bg-[#FAF9F7] px-6 py-4">
-              <div className="space-y-1">
-                <div className="flex flex-wrap items-center gap-2 text-[11px]">
-                  <span className="text-[#6B6560]">
-                    {parseCraftBook(selectedMaterial.requiredSkill)}
-                    {parseCraftTier(selectedMaterial.requiredSkill) !== '—' && (
-                      <>
-                        {' · '}
-                        <span className="font-mono">
-                          {parseCraftTier(selectedMaterial.requiredSkill)}
-                        </span>
-                      </>
-                    )}
-                  </span>
-                  <span className="text-[#EBE6DF]">·</span>
-                  <span className="font-mono font-semibold text-[#800020] tabular-nums">
-                    +{selectedMaterial.imbueCap} Cap / unit
-                  </span>
-                </div>
-                <h2
-                  id="material-modal-title"
-                  className="font-serif text-2xl font-bold text-[#1C1917]"
-                >
-                  {selectedMaterial.name}
-                </h2>
-              </div>
-              <button
-                type="button"
-                onClick={() => setSelectedMaterialName(null)}
-                aria-label="Close modal"
-                className="rounded-sm border border-transparent p-1.5 text-[#6B6560] transition-colors hover:border-[#EBE6DF] hover:bg-white hover:text-[#1C1917]"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-
-            {/* Modal Body */}
-            <div className="flex-1 space-y-5 overflow-y-auto px-6 py-5">
-              {/* Metadata Grid */}
-              <div className="grid grid-cols-1 gap-3 rounded-sm border border-[#EBE6DF] bg-[#FAF9F7] p-3.5 text-xs sm:grid-cols-3">
-                <div>
-                  <p className="font-mono text-[10px] uppercase text-[#6B6560]">Required Skill</p>
-                  <p className="mt-0.5 font-medium text-[#1C1917]">
-                    {selectedMaterial.requiredSkill}
-                  </p>
-                  <p className="text-[11px] italic text-[#6B6560]">
-                    {getSkillEn(selectedMaterial.requiredSkill)}
-                  </p>
-                </div>
-                <div>
-                  <p className="font-mono text-[10px] uppercase text-[#6B6560]">Insp / unit</p>
-                  <p className="mt-0.5 font-mono text-[#444444] tabular-nums">
-                    {selectedMaterial.inspirationCost}
-                  </p>
-                </div>
-                <div>
-                  <p className="font-mono text-[10px] uppercase text-[#6B6560]">Imbue Cap / unit</p>
-                  <p className="mt-0.5 font-mono text-[#800020] tabular-nums">
-                    +{selectedMaterial.imbueCap}
-                  </p>
-                </div>
-              </div>
-
-              {/* Known Recipes */}
-              <div className="space-y-2">
-                <p className="font-mono text-[10px] font-semibold uppercase tracking-wider text-[#6B6560]">
-                  Known Recipes for {selectedMaterial.name} ({selectedMaterialRecipes.length})
-                </p>
-
-                {selectedMaterialRecipes.length === 0 ? (
-                  <div className="rounded-sm border border-[#EBE6DF] bg-[#FAF9F7] px-4 py-6 text-center text-xs text-[#6B6560]">
-                    No mundane crafting recipes are listed for this material.
-                  </div>
-                ) : (
-                  <div className="overflow-x-auto rounded-sm border border-[#EBE6DF] bg-white">
-                    <table className="w-full min-w-[540px] border-collapse text-left text-xs">
-                      <thead>
-                        <tr className="border-b border-[#EBE6DF] bg-[#FAF9F7] font-mono text-[10px] uppercase tracking-wider text-[#6B6560]">
-                          <th className="py-2 pl-3.5 pr-2 font-semibold">Name</th>
-                          <th className="px-2.5 py-2 font-semibold">Book / Tier (NL / EN)</th>
-                          <th className="px-2.5 py-2 font-semibold">Insp.</th>
-                          <th className="px-2.5 py-2 font-semibold">Materials</th>
-                          <th className="py-2 pl-2.5 pr-3.5 font-semibold">Effect (NL / EN)</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-[#EBE6DF]">
-                        {selectedMaterialRecipes.map((rec) => {
-                          const book = parseCraftBook(rec.requiredSkill);
-                          const tier = parseCraftTier(rec.requiredSkill);
-                          return (
-                            <tr key={`${rec.name}-${rec.requiredSkill}-${rec.cost}`}>
-                              <td className="whitespace-nowrap py-2.5 pl-3.5 pr-2 font-semibold text-[#1C1917]">
-                                {rec.name}
-                              </td>
-                              <td className="whitespace-nowrap px-2.5 py-2.5">
-                                <p className="text-[#444444]">
-                                  {book} · <span className="font-mono">{tier}</span>
-                                </p>
-                                <p className="mt-0.5 italic text-[#6B6560]">
-                                  {getBookEn(book)} · <span className="font-mono">{tier}</span>
-                                </p>
-                              </td>
-                              <td className="whitespace-nowrap px-2.5 py-2.5 font-mono text-[#800020] tabular-nums">
-                                {parseCraftInsp(rec.cost)}
-                              </td>
-                              <td className="px-2.5 py-2.5 text-[#444444]">
-                                {parseCraftMaterials(rec.cost)}
-                              </td>
-                              <td className="py-2.5 pl-2.5 pr-3.5 leading-relaxed">
-                                <p className="whitespace-pre-line text-[#444444]">{rec.effectNl}</p>
-                                <p className="mt-0.5 whitespace-pre-line italic text-[#6B6560]">
-                                  {rec.effectEn}
-                                </p>
-                              </td>
-                            </tr>
                           );
                         })}
                       </tbody>
@@ -5820,61 +6051,465 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
                   </div>
                 )}
               </div>
-
-              {selectedMaterialProposedRecipes.length > 0 && (
-                <div className="space-y-2 border-t border-[#EBE6DF] pt-4">
-                  <p className="font-mono text-[10px] font-semibold uppercase tracking-wider text-[#800020]">
-                    Proposed Mundane Recipes Linking {selectedMaterial.name} (
-                    {selectedMaterialProposedRecipes.length})
-                  </p>
-                  <div className="divide-y divide-[#EBE6DF] rounded-sm border border-[#EBE6DF] bg-[#FAF9F7]">
-                    {selectedMaterialProposedRecipes.map((prop) => (
-                      <div
-                        key={prop.id}
-                        className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 text-xs"
-                      >
-                        <div className="min-w-0">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span className="font-mono font-semibold text-[#800020]">
-                              {prop.code}
-                            </span>
-                            <span className="font-medium text-[#1C1917]">{prop.titleNl}</span>
-                            <span className="rounded-sm border border-[#EBE6DF] bg-white px-1.5 py-0.5 text-[10px] font-medium text-[#6B6560]">
-                              {prop.status}
-                            </span>
-                          </div>
-                          <p className="mt-0.5 truncate text-[#6B6560]">{prop.sourceBook}</p>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setSelectedMaterialName(null);
-                            setSelectedRuleId(prop.id);
-                          }}
-                          className="inline-flex items-center gap-1 rounded-sm border border-[#D97706]/40 bg-[#D97706]/10 px-2.5 py-1 text-[10px] font-semibold text-[#B45309] hover:bg-[#D97706]/20"
-                        >
-                          <Megaphone className="h-3 w-3" />
-                          <span>Proposal</span>
-                        </button>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
             </div>
 
             {/* Modal Footer */}
-            <div className="flex justify-end border-t border-[#EBE6DF] bg-[#FAF9F7] px-6 py-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#EBE6DF] bg-[#FAF9F7] px-6 py-3.5">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {isCommittee && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const target = selectedHerb;
+                      setSelectedHerbName(null);
+                      openEditHerbModal(target);
+                    }}
+                    className="inline-flex items-center gap-1 rounded-sm border border-[#EBE6DF] bg-white px-2.5 py-1.5 text-xs font-medium text-[#6B6560] transition-colors hover:border-[#800020]/40 hover:text-[#800020]"
+                    title="Propose rule change"
+                  >
+                    <Pencil className="h-3.5 w-3.5" />
+                    <span>Edit</span>
+                  </button>
+                )}
+                {isCommittee && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const herb = selectedHerb;
+                      setSelectedHerbName(null);
+                      setProposingTarget({
+                        name: `${herb.name} Removal`,
+                        descriptionNl: herb.loreNl,
+                        descriptionEn: herb.loreEn,
+                        sourceType: 'RuleDeletion',
+                        category: 'Alchemie',
+                        sourceBook: 'Alchemie & Kruiden V07-Draft',
+                      });
+                      setPropCode(
+                        `VA-HERB-${herb.name.replace(/[^A-Za-z0-9]/g, '').toUpperCase().slice(0, 8)}-DEL`
+                      );
+                      setPropTitleNl(`Verwijderingsvoorstel: ${herb.name}`);
+                      setPropTitleEn(`Removal proposal: ${herb.name}`);
+                      setPropContentNl(
+                        `Voorstel om kruid "${herb.name}" (${herb.rarity}, ${herb.primarySkill}) te verwijderen.\n\nHuidige tekst:\n${herb.loreNl}`
+                      );
+                      setPropContentEn(
+                        `Proposal to remove herb "${herb.name}" (${herb.rarity}, ${getBookEn(
+                          herb.primarySkill
+                        )}).\n\nCurrent text:\n${herb.loreEn}`
+                      );
+                      setPropTags(
+                        `${herb.name}, Magical Herbs, Removal Proposal, Alchemie`
+                      );
+                    }}
+                    className="inline-flex items-center gap-1 rounded-sm border border-[#EBE6DF] bg-white px-2.5 py-1.5 text-xs font-medium text-[#6B6560] transition-colors hover:border-[#DC2626]/40 hover:text-[#DC2626]"
+                    title="Propose deletion"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    <span>Delete</span>
+                  </button>
+                )}
+                {activeProposal && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedHerbName(null);
+                      setSelectedRuleId(activeProposal.id);
+                    }}
+                    className="inline-flex items-center gap-1 rounded-sm border border-[#D97706]/40 bg-[#D97706]/10 px-2.5 py-1.5 text-xs font-semibold text-[#B45309] transition-colors hover:bg-[#D97706]/20"
+                  >
+                    <span>
+                      Proposal (
+                      {activeProposal.status === 'Draft' ? 'Draft' : 'In Review'})
+                    </span>
+                  </button>
+                )}
+              </div>
               <button
                 type="button"
-                onClick={() => setSelectedMaterialName(null)}
-                className="rounded-sm border border-[#EBE6DF] bg-white px-4 py-1.5 text-xs font-medium text-[#1C1917] hover:border-[#800020]/50"
+                onClick={() => setSelectedHerbName(null)}
+                className="rounded-sm border border-[#EBE6DF] bg-white px-4 py-1.5 text-xs font-medium text-[#1C1917] transition-colors hover:border-[#800020]/40 hover:text-[#800020]"
               >
                 Close
               </button>
             </div>
           </div>
         </div>
+        );
+      })()}
+
+      {/* Concoction Recipe Detail Modal */}
+      {selectedRecipe && (() => {
+        const matchedSkill =
+          MOCK_SKILLS.find((s) => s.id === selectedRecipe.skillId) ?? null;
+        const specificRule = findSpecificRuleItem(
+          selectedRecipe.name,
+          inspectableItems
+        );
+        const activeProposal =
+          specificRule &&
+          (specificRule.status === 'Under Review' ||
+            specificRule.status === 'Draft')
+            ? specificRule
+            : null;
+        const isCommittee = currentUser.roles.includes('Committee');
+        return (
+          <RecipeDetailModal
+            recipe={selectedRecipe}
+            matchedSkill={matchedSkill}
+            onClose={() => {
+              setLinkedRecipeSkillId(null);
+              setSelectedRecipeId(null);
+            }}
+            onSelectSkill={(skill) => setLinkedRecipeSkillId(skill.id)}
+            isCommittee={isCommittee}
+            onEdit={() => {
+              const target = selectedRecipe;
+              setLinkedRecipeSkillId(null);
+              setSelectedRecipeId(null);
+              openEditConcoctionModal(target);
+            }}
+            onDelete={() => {
+              const rec = selectedRecipe;
+              const delSkillName = matchedSkill
+                ? matchedSkill.nameNl
+                : `${rec.skill} ${rec.tier}`;
+              const delSkillNameEn = matchedSkill
+                ? formatSkillEnLabel(matchedSkill)
+                : `${getBookEn(rec.skill)} ${rec.tier}`;
+              setLinkedRecipeSkillId(null);
+              setSelectedRecipeId(null);
+              setProposingTarget({
+                name: `${rec.name} Removal`,
+                descriptionNl: rec.effectNl,
+                descriptionEn: rec.effectEn,
+                sourceType: 'RuleDeletion',
+                category: 'Alchemie',
+                sourceBook: delSkillName,
+              });
+              setPropCode(
+                `VA-ALC-${rec.name.replace(/[^A-Za-z0-9]/g, '').toUpperCase().slice(0, 8)}-DEL`
+              );
+              setPropTitleNl(`Verwijderingsvoorstel: ${rec.name}`);
+              setPropTitleEn(`Removal proposal: ${rec.name}`);
+              setPropContentNl(
+                `Voorstel om alchemierecept "${rec.name}" (${delSkillName}) te verwijderen.\n\nHuidige tekst:\n${rec.effectNl}`
+              );
+              setPropContentEn(
+                `Proposal to remove alchemy recipe "${rec.name}" (${delSkillNameEn}).\n\nCurrent text:\n${rec.effectEn}`
+              );
+              setPropTags(
+                `${rec.name}, Concoction Recipes, Removal Proposal, Alchemie`
+              );
+            }}
+            activeProposal={activeProposal}
+            onOpenProposal={(ruleId) => {
+              setLinkedRecipeSkillId(null);
+              setSelectedRecipeId(null);
+              setSelectedRuleId(ruleId);
+            }}
+          />
+        );
+      })()}
+
+      {/* Linked Skill Secondary Modal from Concoction Recipe (max depth = 2) */}
+      {selectedRecipe && linkedRecipeSkill && (
+        <SkillDetailModal
+          skill={linkedRecipeSkill}
+          linkedAbilities={MOCK_SPELL_TECHNIQUES.filter(
+            (e) => e.skillId === linkedRecipeSkill.id
+          )}
+          linkedRecipes={ALCHEMY_RECIPES.filter(
+            (r) => r.skillId === linkedRecipeSkill.id
+          )}
+          isSecondary
+          parentRecipeId={selectedRecipe.id}
+          onSelectRecipe={(rec) => {
+            setLinkedRecipeSkillId(null);
+            setSelectedRecipeId(rec.id);
+          }}
+          onClose={() => setLinkedRecipeSkillId(null)}
+        />
+      )}
+
+      {/* Material Detail Modal */}
+      {selectedMaterial && (() => {
+        const matchedSkill = selectedMaterial.skillId
+          ? MOCK_SKILLS.find((s) => s.id === selectedMaterial.skillId) ?? null
+          : null;
+        const specificRule = findSpecificRuleItem(
+          selectedMaterial.name,
+          inspectableItems
+        );
+        const activeProposal =
+          specificRule &&
+          (specificRule.status === 'Under Review' ||
+            specificRule.status === 'Draft')
+            ? specificRule
+            : null;
+        const isCommittee = currentUser.roles.includes('Committee');
+        return (
+          <MaterialDetailModal
+            material={selectedMaterial}
+            matchedSkill={matchedSkill}
+            recipes={selectedMaterialRecipes}
+            proposedRecipes={selectedMaterialProposedRecipes}
+            onClose={() => {
+              setLinkedMaterialSkillId(null);
+              setSelectedMaterialName(null);
+            }}
+            onSelectSkill={(skill) => setLinkedMaterialSkillId(skill.id)}
+            onSelectRecipe={(rec) => {
+              setLinkedMaterialSkillId(null);
+              setSelectedMaterialName(null);
+              setSelectedMundaneRecipeId(rec.id);
+            }}
+            isCommittee={isCommittee}
+            onEdit={() => {
+              const target = selectedMaterial;
+              setLinkedMaterialSkillId(null);
+              setSelectedMaterialName(null);
+              openEditMaterialModal(target);
+            }}
+            onDelete={() => {
+              const mat = selectedMaterial;
+              setLinkedMaterialSkillId(null);
+              setSelectedMaterialName(null);
+              const formatted = formatMaterialProposalContent({
+                name: mat.name,
+                nameEn: getMaterialNameEn(mat.name) ?? undefined,
+                requiredSkill: mat.requiredSkill,
+                inspirationCost: mat.inspirationCost,
+                imbueCap: mat.imbueCap,
+              });
+              const affected = findAffectedMundaneRecipesForMaterial(
+                mat.name,
+                items
+              );
+              const affectedBlockNl =
+                affected.length > 0
+                  ? `\n\nGekoppelde Mundane Items in gebruik (${affected.length}):\n${affected
+                      .map(
+                        (rec) =>
+                          `- ${rec.name} [${rec.code}] (${rec.requiredSkill} · ${rec.cost})${
+                            rec.source === 'proposal'
+                              ? ` [${rec.proposalStatus ?? 'Proposal'}]`
+                              : ''
+                          }`
+                      )
+                      .join('\n')}`
+                  : '\n\nGebruikscheck: geen Mundane Item recepten gebruiken deze grondstof momenteel.';
+              const affectedBlockEn =
+                affected.length > 0
+                  ? `\n\nLinked Mundane Items using this material (${affected.length}):\n${affected
+                      .map(
+                        (rec) =>
+                          `- ${rec.name} [${rec.code}] (${getSkillEn(
+                            rec.requiredSkill
+                          )} · ${rec.cost})${
+                            rec.source === 'proposal'
+                              ? ` [${rec.proposalStatus ?? 'Proposal'}]`
+                              : ''
+                          }`
+                      )
+                      .join('\n')}`
+                  : '\n\nIn-use check: no Mundane Item recipes currently reference this material.';
+              const affectedTags = Array.from(
+                new Set(affected.map((rec) => rec.name))
+              );
+              setProposingTarget({
+                name: `${mat.name} Removal`,
+                descriptionNl: formatted.contentNl,
+                descriptionEn: formatted.contentEn,
+                sourceType: 'RuleDeletion',
+                category: 'Ambacht & Imbues',
+                sourceBook: `Crafting Materials (${mat.requiredSkill})`,
+                materialName: mat.name,
+                affectedMundaneItems: affected,
+              });
+              setPropCode(`${buildMaterialCode(mat.name, false)}-DEL`);
+              setPropTitleNl(`Verwijderingsvoorstel: ${mat.name}`);
+              setPropTitleEn(`Removal proposal: ${mat.name}`);
+              setPropContentNl(
+                `Voorstel om grondstof "${mat.name}" (${mat.requiredSkill}) te verwijderen.${affectedBlockNl}`
+              );
+              setPropContentEn(
+                `Proposal to remove crafting material "${mat.name}" (${getSkillEn(
+                  mat.requiredSkill
+                )}).${affectedBlockEn}`
+              );
+              setPropTags(
+                [
+                  mat.name,
+                  'Crafting Materials',
+                  'Removal Proposal',
+                  'Ambacht & Imbues',
+                  ...affectedTags,
+                ].join(', ')
+              );
+            }}
+            activeProposal={activeProposal}
+            onOpenProposal={(ruleId) => {
+              setLinkedMaterialSkillId(null);
+              setSelectedMaterialName(null);
+              setSelectedRuleId(ruleId);
+            }}
+          />
+        );
+      })()}
+
+      {/* Linked Skill Secondary Modal from Crafting Material (max depth = 2) */}
+      {selectedMaterial && linkedMaterialSkill && (
+        <SkillDetailModal
+          skill={linkedMaterialSkill}
+          linkedAbilities={MOCK_SPELL_TECHNIQUES.filter(
+            (e) => e.skillId === linkedMaterialSkill.id
+          )}
+          linkedRecipes={ALCHEMY_RECIPES.filter(
+            (r) => r.skillId === linkedMaterialSkill.id
+          )}
+          linkedMaterials={CRAFTING_MATERIALS.filter(
+            (m) => m.skillId === linkedMaterialSkill.id
+          )}
+          linkedMundaneRecipes={MUNDANE_CRAFT_RECIPES.filter(
+            (r) => r.skillId === linkedMaterialSkill.id
+          )}
+          isSecondary
+          parentMaterialName={selectedMaterial.name}
+          onSelectMaterial={(mat) => {
+            setLinkedMaterialSkillId(null);
+            setSelectedMaterialName(mat.name);
+          }}
+          onSelectMundaneRecipe={(rec) => {
+            setLinkedMaterialSkillId(null);
+            setSelectedMaterialName(null);
+            setSelectedMundaneRecipeId(rec.id);
+          }}
+          onClose={() => setLinkedMaterialSkillId(null)}
+        />
+      )}
+
+      {/* Mundane Item Crafting Detail Modal */}
+      {selectedMundaneRecipe && (() => {
+        const matchedSkill = selectedMundaneRecipe.skillId
+          ? MOCK_SKILLS.find((s) => s.id === selectedMundaneRecipe.skillId) ??
+            null
+          : null;
+        const specificRule = findSpecificRuleItem(
+          selectedMundaneRecipe.name,
+          inspectableItems,
+          selectedMundaneRecipe.cost
+        );
+        const activeProposal =
+          specificRule &&
+          (specificRule.status === 'Under Review' ||
+            specificRule.status === 'Draft')
+            ? specificRule
+            : null;
+        const isCommittee = currentUser.roles.includes('Committee');
+        return (
+          <MundaneRecipeDetailModal
+            recipe={selectedMundaneRecipe}
+            matchedSkill={matchedSkill}
+            onClose={() => {
+              setLinkedMundaneSkillId(null);
+              setSelectedMundaneRecipeId(null);
+            }}
+            onSelectSkill={(skill) => setLinkedMundaneSkillId(skill.id)}
+            isCommittee={isCommittee}
+            onEdit={() => {
+              const target = selectedMundaneRecipe;
+              setLinkedMundaneSkillId(null);
+              setSelectedMundaneRecipeId(null);
+              openEditMundaneModal(target);
+            }}
+            onDelete={() => {
+              const rec = selectedMundaneRecipe;
+              setLinkedMundaneSkillId(null);
+              setSelectedMundaneRecipeId(null);
+              const linked = findLinkedMaterialsForRecipe(
+                rec.cost,
+                rec.requiredSkill
+              );
+              const formatted = formatMundaneProposalContent({
+                name: rec.name,
+                requiredSkill: rec.requiredSkill,
+                cost: rec.cost,
+                effectNl: rec.effectNl,
+                effectEn: rec.effectEn,
+                linkedMaterials: linked,
+              });
+              setProposingTarget({
+                name: `${rec.name} Removal`,
+                descriptionNl: rec.effectNl,
+                descriptionEn: rec.effectEn,
+                sourceType: 'RuleDeletion',
+                category: 'Ambacht & Imbues',
+                sourceBook: `Mundane Item Crafting (${rec.requiredSkill})`,
+              });
+              setPropCode(`${buildMundaneCode(rec.name, rec.cost, false)}-DEL`);
+              setPropTitleNl(`Verwijderingsvoorstel: ${rec.name}`);
+              setPropTitleEn(`Removal proposal: ${rec.name}`);
+              setPropContentNl(
+                `Voorstel om voorwerp "${rec.name}" (${rec.requiredSkill}, ${rec.cost}) te verwijderen.\n\nHuidige details:\n${formatted.contentNl}`
+              );
+              setPropContentEn(
+                `Proposal to remove mundane item "${rec.name}" (${getSkillEn(
+                  rec.requiredSkill
+                )}, ${rec.cost}).\n\nCurrent details:\n${formatted.contentEn}`
+              );
+              setPropTags(
+                Array.from(
+                  new Set([
+                    rec.name,
+                    `${rec.name} (${rec.cost})`,
+                    'Mundane Item Crafting',
+                    'Removal Proposal',
+                    'Ambacht & Imbues',
+                    ...linked.map((l) => l.material.name),
+                  ])
+                ).join(', ')
+              );
+            }}
+            activeProposal={activeProposal}
+            onOpenProposal={(ruleId) => {
+              setLinkedMundaneSkillId(null);
+              setSelectedMundaneRecipeId(null);
+              setSelectedRuleId(ruleId);
+            }}
+          />
+        );
+      })()}
+
+      {/* Linked Skill Secondary Modal from Mundane Item Crafting (max depth = 2) */}
+      {selectedMundaneRecipe && linkedMundaneSkill && (
+        <SkillDetailModal
+          skill={linkedMundaneSkill}
+          linkedAbilities={MOCK_SPELL_TECHNIQUES.filter(
+            (e) => e.skillId === linkedMundaneSkill.id
+          )}
+          linkedRecipes={ALCHEMY_RECIPES.filter(
+            (r) => r.skillId === linkedMundaneSkill.id
+          )}
+          linkedMaterials={CRAFTING_MATERIALS.filter(
+            (m) => m.skillId === linkedMundaneSkill.id
+          )}
+          linkedMundaneRecipes={MUNDANE_CRAFT_RECIPES.filter(
+            (r) => r.skillId === linkedMundaneSkill.id
+          )}
+          isSecondary
+          parentMundaneRecipeId={selectedMundaneRecipe.id}
+          onSelectMaterial={(mat) => {
+            setLinkedMundaneSkillId(null);
+            setSelectedMundaneRecipeId(null);
+            setSelectedMaterialName(mat.name);
+          }}
+          onSelectMundaneRecipe={(rec) => {
+            setLinkedMundaneSkillId(null);
+            setSelectedMundaneRecipeId(rec.id);
+          }}
+          onClose={() => setLinkedMundaneSkillId(null)}
+        />
       )}
 
       {/* Imbue Inscription Detail Modal */}
@@ -6840,7 +7475,7 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
                       htmlFor="new-herb-book"
                       className="mb-1 block text-xs font-medium text-[#444444]"
                     >
-                      Primary Book *
+                      Primary Skill *
                     </label>
                     <select
                       id="new-herb-book"
@@ -6848,9 +7483,9 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
                       onChange={(e) => setNewHerbPrimaryBook(e.target.value)}
                       className="w-full rounded-sm border border-[#EBE6DF] bg-white px-3 py-1.5 text-sm text-[#1C1917] focus:border-[#800020] focus:outline-none"
                     >
-                      {HERB_PRIMARY_BOOK_OPTIONS.map((book) => (
-                        <option key={book} value={book}>
-                          {book} ({getBookEn(book)})
+                      {HERB_PRIMARY_SKILL_OPTIONS.map((skillName) => (
+                        <option key={skillName} value={skillName}>
+                          {skillName} ({getBookEn(skillName)})
                         </option>
                       ))}
                     </select>
@@ -6998,7 +7633,7 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
                       htmlFor="new-alc-book"
                       className="mb-1 block text-xs font-medium text-[#444444]"
                     >
-                      Alchemy Book *
+                      Alchemy Skill *
                     </label>
                     <select
                       id="new-alc-book"
@@ -7006,14 +7641,14 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
                       onChange={(e) => {
                         const nextBook = e.target.value;
                         setNewAlcBook(nextBook);
-                        const primary = PRIMARY_HERB_BY_BOOK[nextBook];
+                        const primary = PRIMARY_HERB_BY_SKILL[nextBook];
                         if (primary) setNewAlcPickHerb(primary);
                       }}
                       className="w-full rounded-sm border border-[#EBE6DF] bg-white px-3 py-1.5 text-sm text-[#1C1917] focus:border-[#800020] focus:outline-none"
                     >
-                      {ALCHEMY_BOOK_OPTIONS.map((book) => (
-                        <option key={book} value={book}>
-                          {book} ({getBookEn(book)})
+                      {ALCHEMY_SKILL_OPTIONS.map((skillTrack) => (
+                        <option key={skillTrack} value={skillTrack}>
+                          {skillTrack} ({getBookEn(skillTrack)})
                         </option>
                       ))}
                     </select>
@@ -7084,7 +7719,7 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
                               !q ||
                               h.name.toLowerCase().includes(q) ||
                               h.rarity.toLowerCase().includes(q) ||
-                              h.primaryBook.toLowerCase().includes(q)
+                              h.primarySkill.toLowerCase().includes(q)
                           );
                           if (firstMatch) setNewAlcPickHerb(firstMatch.name);
                         }}

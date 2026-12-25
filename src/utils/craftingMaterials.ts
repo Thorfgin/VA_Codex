@@ -41,6 +41,23 @@ export function getCraftSkillEn(requiredSkill: string): string {
   return tier !== '—' ? `${bookEn} ${tier}` : bookEn;
 }
 
+export function parseCraftInsp(cost: string): string {
+  const pureInspMatch = cost.match(/^(\d+(?:\*[a-z])?)\s*insp(?:\s*(\([^)]+\)))?$/i);
+  if (pureInspMatch) {
+    return pureInspMatch[2] ? `${pureInspMatch[1]} ${pureInspMatch[2]}` : pureInspMatch[1];
+  }
+  const redMatch = cost.match(/reduceerbaar met\s+(\d+(?:\/\d+)*)\s*insp/i);
+  if (redMatch) return `-${redMatch[1]}`;
+  return '—';
+}
+
+export function parseCraftMaterials(cost: string): string {
+  if (/^\d+(?:\*[a-z])?\s*insp(?:\s*\([^)]+\))?$/i.test(cost.trim())) {
+    return '—';
+  }
+  return cost.replace(/\s*\(reduceerbaar met [^)]+\)/i, '').trim();
+}
+
 export function recipeUsesMaterial(cost: string, materialName: string): boolean {
   let cleaned = cost.toLowerCase();
   const target = materialName.toLowerCase();
