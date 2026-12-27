@@ -57,7 +57,7 @@ interface ProposalModalState {
 
 interface SkillsSectionProps {
   category: SkillCategoryType;
-  currentUser: User;
+  currentUser: User | null;
   canPropose: boolean;
   inspectableItems: RulesetItem[];
   onCreateItem: (draft: {
@@ -191,7 +191,7 @@ export const SkillsSection: React.FC<SkillsSectionProps> = ({
   ]);
 
   const isBasic = category === 'basic';
-  const isCommittee = currentUser.roles.includes('Committee');
+  const isCommittee = Boolean(currentUser?.roles.includes('Committee'));
   const title = isBasic ? 'Basic Skills' : 'Extra Skills';
   const subtitle = isBasic
     ? 'Foundation skills available to characters during creation and progression.'

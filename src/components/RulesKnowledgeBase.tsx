@@ -131,7 +131,7 @@ export type RulesSubTab =
 interface RulesKnowledgeBaseProps {
   items: RulesetItem[];
   revisions?: ItemRevision[];
-  currentUser: User;
+  currentUser: User | null;
   roleDefinitions?: RoleDefinition[];
   initialSubTab?: RulesSubTab;
   onOpenSuggest: () => void;
@@ -1821,7 +1821,7 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
     });
   }, [imbueSearch, imbueTypeFilter]);
 
-  const isCommitteeUser = currentUser.roles.includes('Committee');
+  const isCommitteeUser = Boolean(currentUser?.roles.includes('Committee'));
 
   const filteredCustomImbues = useMemo(() => {
     if (!isCommitteeUser) return [];
@@ -2273,7 +2273,7 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
           ? buildSpellDefinitionCode
           : buildSpellTypeCode;
 
-        const isCommittee = currentUser.roles.includes('Committee');
+        const isCommittee = Boolean(currentUser?.roles.includes('Committee'));
         const spellTypeProposalMap = new Map(
           entries.map((st) => {
             const editCode = codeBuilder(st.name, false, st.ruleCategory);
@@ -3300,7 +3300,7 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
               <tbody className="divide-y divide-[#EBE6DF]">
                 {filteredCalls.map((call) => {
                   const specificRule = findSpecificRuleItem(call.name, inspectableItems);
-                  const isCommittee = currentUser.roles.includes('Committee');
+                  const isCommittee = Boolean(currentUser?.roles.includes('Committee'));
                   const hasProposal = specificRule && (specificRule.status === 'Under Review' || specificRule.status === 'Draft');
                   return (
                     <tr key={call.name}>
@@ -3405,7 +3405,7 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
             <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
               {GAME_SIGNALS.map((sig) => {
                 const specificRule = findSpecificRuleItem(sig.name, inspectableItems);
-                const isCommittee = currentUser.roles.includes('Committee');
+                const isCommittee = Boolean(currentUser?.roles.includes('Committee'));
                 const hasProposal = specificRule && (specificRule.status === 'Under Review' || specificRule.status === 'Draft');
                 return (
                   <div key={sig.name} className="flex flex-col justify-between rounded-sm border border-[#EBE6DF] bg-white p-5">
@@ -3574,7 +3574,7 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
 
           {/* Compact Magical Herbs Table */}
           {(() => {
-            const isCommittee = currentUser.roles.includes('Committee');
+            const isCommittee = Boolean(currentUser?.roles.includes('Committee'));
             const showHerbActions =
               isCommittee ||
               HERBS_DATA.some((herb) => {
@@ -3747,7 +3747,7 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
 
           {/* Recipe Index */}
           {(() => {
-            const isCommittee = currentUser.roles.includes('Committee');
+            const isCommittee = Boolean(currentUser?.roles.includes('Committee'));
             const showRecipeActions =
               isCommittee ||
               filteredRecipes.some((rec) => {
@@ -4191,7 +4191,7 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
 
           {/* Compact Crafting Materials Table (mirrors Magical Herbs) */}
           {(() => {
-            const isCommittee = currentUser.roles.includes('Committee');
+            const isCommittee = Boolean(currentUser?.roles.includes('Committee'));
             const showMaterialActions =
               isCommittee ||
               filteredCraftMaterials.some((mat) => {
@@ -4475,7 +4475,7 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
 
           {/* Mundane Item Crafting Table (mirrors Concoction Recipes) */}
           {(() => {
-            const isCommittee = currentUser.roles.includes('Committee');
+            const isCommittee = Boolean(currentUser?.roles.includes('Committee'));
             const showCraftRecipeActions =
               isCommittee ||
               filteredCraftRecipes.some((rec) => {
@@ -4751,7 +4751,7 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
 
       {/* TAB 6: IMBUES */}
       {subTab === 'imbues' && (() => {
-        const isCommittee = currentUser.roles.includes('Committee');
+        const isCommittee = Boolean(currentUser?.roles.includes('Committee'));
         const showStandardImbueActions =
           isCommittee ||
           filteredImbues.some((ins) => {
@@ -5885,7 +5885,7 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
 
       {/* Herb Detail Modal */}
       {selectedHerb && (() => {
-        const isCommittee = currentUser.roles.includes('Committee');
+        const isCommittee = Boolean(currentUser?.roles.includes('Committee'));
         const specificRule = findSpecificRuleItem(selectedHerb.name, inspectableItems);
         const activeProposal =
           specificRule &&
@@ -6152,7 +6152,7 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
             specificRule.status === 'Draft')
             ? specificRule
             : null;
-        const isCommittee = currentUser.roles.includes('Committee');
+        const isCommittee = Boolean(currentUser?.roles.includes('Committee'));
         return (
           <RecipeDetailModal
             recipe={selectedRecipe}
@@ -6247,7 +6247,7 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
             specificRule.status === 'Draft')
             ? specificRule
             : null;
-        const isCommittee = currentUser.roles.includes('Committee');
+        const isCommittee = Boolean(currentUser?.roles.includes('Committee'));
         return (
           <MaterialDetailModal
             material={selectedMaterial}
@@ -6406,7 +6406,7 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
             specificRule.status === 'Draft')
             ? specificRule
             : null;
-        const isCommittee = currentUser.roles.includes('Committee');
+        const isCommittee = Boolean(currentUser?.roles.includes('Committee'));
         return (
           <MundaneRecipeDetailModal
             recipe={selectedMundaneRecipe}
@@ -6610,7 +6610,7 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
 
             <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#EBE6DF] bg-[#FAF9F7] px-6 py-3.5">
               <div className="flex flex-wrap items-center gap-2">
-                {currentUser.roles.includes('Committee') && (
+                {Boolean(currentUser?.roles.includes('Committee')) && (
                   <button
                     type="button"
                     onClick={() => {
@@ -6627,7 +6627,7 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
                     <span>Edit</span>
                   </button>
                 )}
-                {currentUser.roles.includes('Committee') && (
+                {Boolean(currentUser?.roles.includes('Committee')) && (
                   <button
                     type="button"
                     onClick={() => {

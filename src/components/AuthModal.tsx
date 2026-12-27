@@ -1,322 +1,130 @@
-import React, { useEffect, useState } from 'react';
-import { X, AlertCircle, CheckCircle2, ArrowRight } from 'lucide-react';
-import { User } from '../types';
+import React, { useEffect, useRef, useState } from 'react';
+import { AlertCircle, CheckCircle2, Clock, ShieldCheck, X } from 'lucide-react';
 import { VaCrestLogo } from './VaCrestLogo';
+
+export interface AuthProviderOption {
+  id: string;
+  label: string;
+  configured: boolean;
+}
+
+export interface PendingAuthNotice {
+  status: string;
+  email: string;
+  name: string;
+}
 
 interface AuthModalProps {
   isOpen: boolean;
-  fullGate?: boolean;
-  onClose?: () => void;
-  users: User[];
-  onSignIn: (user: User) => void;
-  onRegister: (name: string, email: string, plin?: string) => { ok: boolean; message: string };
+  onClose: () => void;
+  dbConfigured: boolean;
+  authProviders: AuthProviderOption[];
+  pendingNotice: PendingAuthNotice | null;
+  onClearNotice: () => void;
+  onAuthCompleted: () => Promise<void>;
+  onOpenLegal: (page: 'privacy' | 'terms') => void;
 }
-
-const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 export const AuthModal: React.FC<AuthModalProps> = ({
   isOpen,
-  fullGate = false,
   onClose,
-  users,
-  onSignIn,
-  onRegister,
+  dbConfigured,
+  authProviders,
+  pendingNotice,
+  onClearNotice,
+  onAuthCompleted,
+  onOpenLegal,
 }) => {
-  const [mode, setMode] = useState<'signin' | 'register'>('signin');
-  const [email, setEmail] = useState('');
-  const [name, setName] = useState('');
-  const [plin, setPlin] = useState('');
-  const [feedback, setFeedback] = useState<{ type: 'error' | 'success'; text: string } | null>(null);
+  const [connectingProvider, setConnectingProvider] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const popupRef = useRef<Window | null>(null);
+  const pollTimerRef = useRef<number | null>(null);
+
+  const stopPolling = () => {
+    if (pollTimerRef.current !== null) {
+      window.clearInterval(pollTimerRef.current);
+      pollTimerRef.current = null;
+    }
+  };
 
   useEffect(() => {
-    if (!isOpen || fullGate || !onClose) return;
+    if (!isOpen) return;
     const handleKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
     };
     window.addEventListener('keydown', handleKey);
     return () => window.removeEventListener('keydown', handleKey);
-  }, [isOpen, fullGate, onClose]);
+  }, [isOpen, onClose]);
+
+  useEffect(() => {
+    const handleMessage = async (event: MessageEvent) => {
+      if (event.origin !== window.location.origin) return;
+      if (!popupRef.current || event.source !== popupRef.current) return;
+
+      if (event.data?.type === 'OAUTH_AUTH_SUCCESS') {
+        stopPolling();
+        popupRef.current = null;
+        setConnectingProvider(null);
+        setError(null);
+        await onAuthCompleted();
+      } else if (event.data?.type === 'OAUTH_AUTH_ERROR') {
+        stopPolling();
+        popupRef.current = null;
+        setConnectingProvider(null);
+        setError(event.data.error || 'Authentication failed.');
+      }
+    };
+
+    window.addEventListener('message', handleMessage);
+    return () => {
+      window.removeEventListener('message', handleMessage);
+      stopPolling();
+    };
+  }, [onAuthCompleted]);
 
   if (!isOpen) return null;
 
-  const handleSignInSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    setFeedback(null);
-    const trimmed = email.trim().toLowerCase();
-    if (!EMAIL_PATTERN.test(trimmed)) {
-      setFeedback({ type: 'error', text: 'Enter a valid email address.' });
-      return;
-    }
-    const found = users.find((u) => u.email.toLowerCase() === trimmed);
-    if (!found) {
-      setFeedback({
-        type: 'error',
-        text: 'No account found for that email. Register a new account or select a demo persona below.',
-      });
-      return;
-    }
-    if (found.status === 'Pending') {
-      setFeedback({
-        type: 'error',
-        text: 'This registration is awaiting Moderator or Admin approval.',
-      });
-      return;
-    }
-    if (found.status === 'Denied') {
-      setFeedback({
-        type: 'error',
-        text: 'Access for this account has been denied by a Moderator.',
-      });
-      return;
-    }
-    if (found.status === 'Inactive') {
-      setFeedback({
-        type: 'error',
-        text: 'This account has been deactivated. Contact an Admin or Moderator to reactivate it.',
-      });
-      return;
-    }
-    onSignIn(found);
-    setEmail('');
-    if (onClose) onClose();
+  const googleProvider = authProviders.find((p) => p.id === 'google') ?? {
+    id: 'google',
+    label: 'Google',
+    configured: false,
   };
 
-  const handleRegisterSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    setFeedback(null);
-    const trimmedName = name.trim();
-    const trimmedEmail = email.trim().toLowerCase();
+  const handleConnect = async (providerId: string) => {
+    setError(null);
+    onClearNotice();
+    setConnectingProvider(providerId);
 
-    if (trimmedName.length < 2) {
-      setFeedback({ type: 'error', text: 'Please enter your full name.' });
-      return;
+    try {
+      const response = await fetch(`/api/auth/url?provider=${encodeURIComponent(providerId)}`, {
+        credentials: 'include',
+      });
+      const payload = (await response.json()) as { url?: string; error?: string };
+      if (!response.ok || !payload.url) {
+        throw new Error(payload.error || 'Could not start sign-in flow.');
+      }
+
+      const popup = window.open(payload.url, 'oauth_popup', 'width=540,height=680');
+      if (!popup) {
+        setConnectingProvider(null);
+        setError('Popups were blocked by your browser. Please allow popups to sign in.');
+        return;
+      }
+
+      popupRef.current = popup;
+      stopPolling();
+      pollTimerRef.current = window.setInterval(async () => {
+        if (!popup.closed) return;
+        stopPolling();
+        popupRef.current = null;
+        setConnectingProvider(null);
+        await onAuthCompleted();
+      }, 500);
+    } catch (err) {
+      setConnectingProvider(null);
+      setError(err instanceof Error ? err.message : 'Could not start sign-in.');
     }
-    if (!EMAIL_PATTERN.test(trimmedEmail)) {
-      setFeedback({ type: 'error', text: 'Enter a valid email address for account verification.' });
-      return;
-    }
-    const result = onRegister(trimmedName, trimmedEmail, plin.trim() || undefined);
-    if (!result.ok) {
-      setFeedback({ type: 'error', text: result.message });
-      return;
-    }
-    setFeedback({ type: 'success', text: result.message });
-    setName('');
-    setEmail('');
-    setPlin('');
   };
-
-  const content = (
-    <div
-      className={`w-full overflow-hidden rounded-sm border border-[#EBE6DF] bg-white shadow-xl ${
-        fullGate ? 'max-w-4xl' : 'max-w-2xl'
-      }`}
-      onClick={(e) => e.stopPropagation()}
-    >
-      <div className="grid grid-cols-1 md:grid-cols-12">
-        {/* Left editorial panel */}
-        <div className="flex flex-col justify-between border-b border-[#EBE6DF] bg-[#FAF9F7] p-7 md:col-span-5 md:border-b-0 md:border-r">
-          <div className="space-y-5">
-            <div className="flex items-center gap-3">
-              <VaCrestLogo size={40} />
-              <div>
-                <p className="font-serif text-2xl font-bold tracking-wider text-[#800020]">CODEX</p>
-                <p className="text-[10px] font-medium uppercase tracking-[0.16em] text-[#6B6560]">
-                  Vortex Adventures
-                </p>
-              </div>
-            </div>
-            <p className="font-serif text-lg leading-snug text-[#1C1917]">
-              Codex is the Vortex Adventures ruleset hub for versioned rulings, committee reviews, reference calculators, and campaign records.
-            </p>
-          </div>
-
-          <div className="mt-8 border-t border-[#EBE6DF] pt-4 text-xs text-[#6B6560]">
-            An approved member account is required to browse drafts, propose changes, or participate in committee reviews.
-          </div>
-        </div>
-
-        {/* Right form + persona switcher */}
-        <div className="p-7 md:col-span-7">
-          <div className="flex items-start justify-between gap-4">
-            <div className="flex gap-5 border-b border-[#EBE6DF]">
-              <button
-                type="button"
-                onClick={() => {
-                  setMode('signin');
-                  setFeedback(null);
-                }}
-                className={`border-b-2 pb-2.5 text-sm font-medium transition-colors ${
-                  mode === 'signin'
-                    ? 'border-[#800020] text-[#800020]'
-                    : 'border-transparent text-[#6B6560] hover:text-[#1C1917]'
-                }`}
-              >
-                Sign in
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setMode('register');
-                  setFeedback(null);
-                }}
-                className={`border-b-2 pb-2.5 text-sm font-medium transition-colors ${
-                  mode === 'register'
-                    ? 'border-[#800020] text-[#800020]'
-                    : 'border-transparent text-[#6B6560] hover:text-[#1C1917]'
-                }`}
-              >
-                Request account
-              </button>
-            </div>
-            {!fullGate && onClose && (
-              <button
-                type="button"
-                onClick={onClose}
-                aria-label="Close sign in dialog"
-                className="rounded-sm p-1 text-[#6B6560] transition-colors hover:bg-[#FAF9F7] hover:text-[#1C1917]"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            )}
-          </div>
-
-          {feedback && (
-            <div
-              className={`mt-4 flex items-start gap-2.5 rounded-sm border px-3.5 py-2.5 text-xs ${
-                feedback.type === 'error'
-                  ? 'border-[#DC2626]/30 bg-[#DC2626]/5 text-[#991B1B]'
-                  : 'border-[#16A34A]/30 bg-[#16A34A]/5 text-[#166534]'
-              }`}
-            >
-              {feedback.type === 'error' ? (
-                <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-              ) : (
-                <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-              )}
-              <span>{feedback.text}</span>
-            </div>
-          )}
-
-          {mode === 'signin' ? (
-            <form onSubmit={handleSignInSubmit} className="mt-5 space-y-4">
-              <div>
-                <label htmlFor="auth-email" className="mb-1.5 block text-xs font-medium text-[#444444]">
-                  Email address
-                </label>
-                <input
-                  id="auth-email"
-                  type="email"
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  placeholder="name@vortex.nl"
-                  required
-                  className="w-full rounded-sm border border-[#EBE6DF] bg-white px-3 py-2 text-sm text-[#1C1917] placeholder:text-[#A8A29E] focus:border-[#800020] focus:outline-none"
-                />
-              </div>
-              <button
-                type="submit"
-                className="inline-flex w-full items-center justify-center gap-2 rounded-sm bg-[#800020] px-4 py-2.5 text-xs font-semibold text-white transition-colors hover:bg-[#650016]"
-              >
-                <span>Continue to Codex</span>
-                <ArrowRight className="h-3.5 w-3.5" />
-              </button>
-            </form>
-          ) : (
-            <form onSubmit={handleRegisterSubmit} className="mt-5 space-y-3.5">
-              <div>
-                <label htmlFor="reg-name" className="mb-1 block text-xs font-medium text-[#444444]">
-                  Full name
-                </label>
-                <input
-                  id="reg-name"
-                  type="text"
-                  value={name}
-                  onChange={(e) => setName(e.target.value)}
-                  placeholder="Eva Janssen"
-                  required
-                  className="w-full rounded-sm border border-[#EBE6DF] bg-white px-3 py-2 text-sm text-[#1C1917] placeholder:text-[#A8A29E] focus:border-[#800020] focus:outline-none"
-                />
-              </div>
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                <div className="sm:col-span-2">
-                  <label htmlFor="reg-email" className="mb-1 block text-xs font-medium text-[#444444]">
-                    Email address
-                  </label>
-                  <input
-                    id="reg-email"
-                    type="email"
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                    placeholder="eva@example.nl"
-                    required
-                    className="w-full rounded-sm border border-[#EBE6DF] bg-white px-3 py-2 text-sm text-[#1C1917] placeholder:text-[#A8A29E] focus:border-[#800020] focus:outline-none"
-                  />
-                </div>
-                <div>
-                  <label htmlFor="reg-plin" className="mb-1 block text-xs font-medium text-[#444444]">
-                    PLIN (optional)
-                  </label>
-                  <input
-                    id="reg-plin"
-                    type="text"
-                    value={plin}
-                    onChange={(e) => setPlin(e.target.value)}
-                    placeholder="2510-01"
-                    className="w-full rounded-sm border border-[#EBE6DF] bg-white px-3 py-2 font-mono text-sm text-[#1C1917] placeholder:text-[#A8A29E] focus:border-[#800020] focus:outline-none"
-                  />
-                </div>
-              </div>
-              <button
-                type="submit"
-                className="w-full rounded-sm bg-[#800020] px-4 py-2.5 text-xs font-semibold text-white transition-colors hover:bg-[#650016]"
-              >
-                Submit Registration Request
-              </button>
-              <p className="text-[11px] text-[#6B6560]">
-                New requests start as <span className="font-mono">Pending</span> until approved by a Moderator or Admin.
-              </p>
-            </form>
-          )}
-
-          {/* Quick Demo Persona Switcher */}
-          <div className="mt-6 border-t border-[#EBE6DF] pt-4">
-            <p className="mb-2 text-[10px] font-semibold uppercase tracking-wider text-[#6B6560]">
-              Quick Role Preview
-            </p>
-            <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
-              {users
-                .filter((u) => u.status === 'Active')
-                .map((u) => (
-                  <button
-                    key={u.id}
-                    type="button"
-                    onClick={() => {
-                      onSignIn(u);
-                      if (onClose) onClose();
-                    }}
-                    className="flex flex-col items-start rounded-sm border border-[#EBE6DF] bg-[#FAF9F7] px-3 py-2 text-left transition-colors hover:border-[#800020]/50 hover:bg-white"
-                  >
-                    <span className="text-xs font-semibold text-[#1C1917]">{u.name}</span>
-                    <span className="font-mono text-[10px] text-[#800020]">
-                      {u.roles.join(' · ')}
-                    </span>
-                  </button>
-                ))}
-            </div>
-          </div>
-        </div>
-      </div>
-    </div>
-  );
-
-  if (fullGate) {
-    return (
-      <div className="flex min-h-screen items-center justify-center bg-[#FAF9F7] p-4 sm:p-6">
-        {content}
-      </div>
-    );
-  }
 
   return (
     <div
@@ -324,8 +132,172 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       onClick={onClose}
       role="dialog"
       aria-modal="true"
+      aria-labelledby="codex-auth-title"
     >
-      {content}
+      <div
+        className="w-full max-w-2xl overflow-hidden rounded-sm border border-[#EBE6DF] bg-white shadow-xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="grid grid-cols-1 md:grid-cols-12">
+          {/* Left editorial panel */}
+          <div className="flex flex-col justify-between border-b border-[#EBE6DF] bg-[#FAF9F7] p-7 md:col-span-5 md:border-b-0 md:border-r">
+            <div className="space-y-5">
+              <div className="flex items-center gap-3">
+                <VaCrestLogo size={40} />
+                <div>
+                  <p className="font-serif text-2xl font-bold tracking-wider text-[#800020]">
+                    CODEX
+                  </p>
+                  <p className="text-[10px] font-medium uppercase tracking-[0.16em] text-[#6B6560]">
+                    Vortex Adventures
+                  </p>
+                </div>
+              </div>
+              <p className="font-serif text-lg leading-snug text-[#1C1917]">
+                Browse published rules and calculators freely, or sign in to participate in reviews and proposals.
+              </p>
+            </div>
+
+            <div className="mt-8 border-t border-[#EBE6DF] pt-4 text-xs text-[#6B6560]">
+              New Google sign-ins start as <span className="font-mono font-medium">Pending</span> until approved by an Admin or Moderator.
+            </div>
+          </div>
+
+          {/* Right sign-in panel */}
+          <div className="flex flex-col justify-between p-7 md:col-span-7">
+            <div>
+              <div className="flex items-start justify-between gap-4 border-b border-[#EBE6DF] pb-3">
+                <div>
+                  <h2 id="codex-auth-title" className="font-serif text-xl font-semibold text-[#1C1917]">
+                    Sign in to Codex
+                  </h2>
+                  <p className="mt-0.5 text-xs text-[#6B6560]">
+                    Member authentication via Vortex Adventures identity providers
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={onClose}
+                  aria-label="Close sign in dialog"
+                  className="rounded-sm p-1 text-[#6B6560] transition-colors hover:bg-[#FAF9F7] hover:text-[#1C1917]"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+
+              {pendingNotice && (
+                <div
+                  className={`mt-4 flex items-start gap-2.5 rounded-sm border px-3.5 py-3 text-xs ${
+                    pendingNotice.status === 'Pending'
+                      ? 'border-[#D97706]/40 bg-[#D97706]/5 text-[#92400E]'
+                      : 'border-[#DC2626]/30 bg-[#DC2626]/5 text-[#991B1B]'
+                  }`}
+                >
+                  {pendingNotice.status === 'Pending' ? (
+                    <Clock className="mt-0.5 h-4 w-4 shrink-0" />
+                  ) : (
+                    <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                  )}
+                  <div className="space-y-1">
+                    <p className="font-semibold">
+                      {pendingNotice.status === 'Pending'
+                        ? 'Account Awaiting Approval'
+                        : `Account ${pendingNotice.status}`}
+                    </p>
+                    <p>
+                      {pendingNotice.status === 'Pending'
+                        ? `${pendingNotice.name} (${pendingNotice.email}) is registered as Pending. An Admin or Moderator can activate your account in the Admin panel. You can still browse published rules.`
+                        : `Access for ${pendingNotice.email} is currently marked ${pendingNotice.status}. Contact an Admin or Moderator.`}
+                    </p>
+                  </div>
+                </div>
+              )}
+
+              {error && (
+                <div className="mt-4 flex items-start gap-2.5 rounded-sm border border-[#DC2626]/30 bg-[#DC2626]/5 px-3.5 py-2.5 text-xs text-[#991B1B]">
+                  <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                  <span>{error}</span>
+                </div>
+              )}
+
+              {(!dbConfigured || !googleProvider.configured) && (
+                <div className="mt-4 space-y-1.5 rounded-sm border border-[#EBE6DF] bg-[#FAF9F7] p-3.5 text-xs text-[#444444]">
+                  <p className="font-semibold text-[#1C1917]">Environment Setup Required</p>
+                  {!dbConfigured && (
+                    <p>
+                      • Connect Neon PostgreSQL in Vercel (<span className="font-mono">DATABASE_URL</span>) to enable user accounts and shared persistence.
+                    </p>
+                  )}
+                  {!googleProvider.configured && (
+                    <p>
+                      • Add <span className="font-mono">GOOGLE_CLIENT_ID</span> and{' '}
+                      <span className="font-mono">GOOGLE_CLIENT_SECRET</span> in Vercel Project Settings → Environment Variables.
+                    </p>
+                  )}
+                </div>
+              )}
+
+              <div className="mt-6 space-y-3">
+                <button
+                  type="button"
+                  onClick={() => handleConnect('google')}
+                  disabled={
+                    connectingProvider !== null || !dbConfigured || !googleProvider.configured
+                  }
+                  className="inline-flex w-full items-center justify-center gap-2.5 rounded-sm border border-[#800020] bg-[#800020] px-4 py-2.5 text-xs font-semibold text-white transition-colors hover:bg-[#650016] disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  <ShieldCheck className="h-4 w-4" />
+                  <span>
+                    {connectingProvider === 'google'
+                      ? 'Waiting for Google sign-in...'
+                      : 'Continue with Google'}
+                  </span>
+                </button>
+
+                <div className="flex items-start gap-2 rounded-sm border border-[#EBE6DF] bg-[#FAF9F7] px-3 py-2.5 text-[11px] text-[#6B6560]">
+                  <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#800020]" />
+                  <span>
+                    No separate password is stored. Additional identity providers (such as Eru UMS) will appear here once connected.
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            <div className="mt-6 flex flex-wrap items-center justify-between gap-3 border-t border-[#EBE6DF] pt-4 text-xs">
+              <div className="flex items-center gap-3 text-[#6B6560]">
+                <a
+                  href="/privacy"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    onOpenLegal('privacy');
+                  }}
+                  className="underline decoration-[#EBE6DF] underline-offset-4 transition-colors hover:text-[#800020] hover:decoration-[#800020]"
+                >
+                  Privacy Policy
+                </a>
+                <span aria-hidden="true">·</span>
+                <a
+                  href="/terms"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    onOpenLegal('terms');
+                  }}
+                  className="underline decoration-[#EBE6DF] underline-offset-4 transition-colors hover:text-[#800020] hover:decoration-[#800020]"
+                >
+                  Terms of Service
+                </a>
+              </div>
+              <button
+                type="button"
+                onClick={onClose}
+                className="font-medium text-[#6B6560] transition-colors hover:text-[#1C1917]"
+              >
+                Continue browsing as visitor
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
     </div>
   );
 };

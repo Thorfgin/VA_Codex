@@ -5,7 +5,15 @@
   "outputDirectory": "dist",
   "rewrites": [
     {
-      "source": "/((?!api/|assets/|src/assets/).*)",
+      "source": "/api/(.*)",
+      "destination": "/api/index"
+    },
+    {
+      "source": "/auth/callback(.*)",
+      "destination": "/api/index"
+    },
+    {
+      "source": "/((?!api/|auth/|assets/|src/assets/).*)",
       "destination": "/index.html"
     }
   ],

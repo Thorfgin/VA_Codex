@@ -281,7 +281,7 @@ interface ProposalModalState {
 interface SpellsTechniquesSectionProps {
   kind: AbilityKind;
   tier: AbilityTier;
-  currentUser: User;
+  currentUser: User | null;
   canPropose: boolean;
   inspectableItems: RulesetItem[];
   onCreateItem: (draft: {
@@ -389,7 +389,7 @@ export const SpellsTechniquesSection: React.FC<SpellsTechniquesSectionProps> = (
 
   const isSpell = kind === 'spells';
   const isBasic = tier === 'basic';
-  const isCommittee = currentUser.roles.includes('Committee');
+  const isCommittee = Boolean(currentUser?.roles.includes('Committee'));
   const Icon = isSpell ? Sparkles : Swords;
 
   const title = isSpell

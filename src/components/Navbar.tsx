@@ -1,5 +1,15 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ChevronDown, FileText, LogOut, Menu, Moon, Sun, UserRound, X } from 'lucide-react';
+import {
+  ChevronDown,
+  FileText,
+  LogIn,
+  LogOut,
+  Menu,
+  Moon,
+  Sun,
+  UserRound,
+  X,
+} from 'lucide-react';
 import {
   RoleDefinition,
   User,
@@ -13,14 +23,12 @@ import { VaCrestLogo } from './VaCrestLogo';
 export type NavTab = 'dashboard' | 'rules' | 'committee' | 'history' | 'admin';
 
 interface NavbarProps {
-  currentUser: User;
-  allUsers: User[];
+  currentUser: User | null;
   roleDefinitions?: RoleDefinition[];
   activeTab: NavTab;
   setActiveTab: (tab: NavTab) => void;
   onOpenPdfModal: () => void;
   onOpenAuth: () => void;
-  onSwitchUser: (user: User) => void;
   onSignOut: () => void;
   isDarkMode: boolean;
   onToggleDarkMode: () => void;
@@ -28,13 +36,11 @@ interface NavbarProps {
 
 export const Navbar: React.FC<NavbarProps> = ({
   currentUser,
-  allUsers,
   roleDefinitions,
   activeTab,
   setActiveTab,
   onOpenPdfModal,
   onOpenAuth,
-  onSwitchUser,
   onSignOut,
   isDarkMode,
   onToggleDarkMode,
@@ -123,7 +129,7 @@ export const Navbar: React.FC<NavbarProps> = ({
           })}
         </nav>
 
-        {/* Zone 3: PDF Export + Account Menu */}
+        {/* Zone 3: PDF Export + Dark Mode + Auth */}
         <div className="flex shrink-0 items-center gap-2.5">
           {canExportPdf && (
             <button
@@ -145,114 +151,76 @@ export const Navbar: React.FC<NavbarProps> = ({
             title={isDarkMode ? 'Switch to light mode' : 'Switch to dark mode'}
             className="inline-flex h-[32px] w-[32px] shrink-0 items-center justify-center rounded-sm border border-[#EBE6DF] bg-[#FAF9F7] text-[#800020] transition-colors hover:border-[#800020]/40 hover:bg-white"
           >
-            {isDarkMode ? (
-              <Sun className="h-4 w-4" />
-            ) : (
-              <Moon className="h-4 w-4" />
-            )}
+            {isDarkMode ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
           </button>
 
-          {/* Account Click-Toggled Dropdown */}
-          <div className="relative" ref={dropdownRef}>
-            <button
-              type="button"
-              onClick={() => setAccountOpen((prev) => !prev)}
-              aria-expanded={accountOpen}
-              aria-haspopup="menu"
-              className="inline-flex items-center gap-2 rounded-sm border border-[#EBE6DF] bg-[#FAF9F7] px-2.5 py-1.5 text-left transition-colors hover:border-[#800020]/40 hover:bg-white"
-            >
-              <UserRound className="h-3.5 w-3.5 shrink-0 text-[#800020]" />
-              <span className="hidden max-w-[116px] truncate text-xs font-semibold text-[#1C1917] sm:inline">
-                {currentUser.name}
-              </span>
-              <ChevronDown
-                className={`h-3.5 w-3.5 text-[#6B6560] transition-transform ${
-                  accountOpen ? 'rotate-180' : ''
-                }`}
-              />
-            </button>
-
-            {accountOpen && (
-              <div
-                role="menu"
-                className="absolute right-0 mt-2 w-72 rounded-sm border border-[#EBE6DF] bg-white shadow-lg"
+          {currentUser ? (
+            <div className="relative" ref={dropdownRef}>
+              <button
+                type="button"
+                onClick={() => setAccountOpen((prev) => !prev)}
+                aria-expanded={accountOpen}
+                aria-haspopup="menu"
+                className="inline-flex items-center gap-2 rounded-sm border border-[#EBE6DF] bg-[#FAF9F7] px-2.5 py-1.5 text-left transition-colors hover:border-[#800020]/40 hover:bg-white"
               >
-                <div className="border-b border-[#EBE6DF] px-4 py-3">
-                  <p className="text-sm font-semibold text-[#1C1917]">{currentUser.name}</p>
-                  <p className="truncate text-xs text-[#6B6560]">{currentUser.email}</p>
-                  <div className="mt-2 flex flex-wrap gap-1">
-                    {currentUser.roles.map((role) => (
-                      <span
-                        key={role}
-                        className="rounded-sm border border-[#800020]/25 bg-[#800020]/5 px-1.5 py-0.5 font-mono text-[10px] font-medium text-[#800020]"
-                      >
-                        {role}
-                      </span>
-                    ))}
+                <UserRound className="h-3.5 w-3.5 shrink-0 text-[#800020]" />
+                <span className="hidden max-w-[116px] truncate text-xs font-semibold text-[#1C1917] sm:inline">
+                  {currentUser.name}
+                </span>
+                <ChevronDown
+                  className={`h-3.5 w-3.5 text-[#6B6560] transition-transform ${
+                    accountOpen ? 'rotate-180' : ''
+                  }`}
+                />
+              </button>
+
+              {accountOpen && (
+                <div
+                  role="menu"
+                  className="absolute right-0 mt-2 w-64 rounded-sm border border-[#EBE6DF] bg-white shadow-lg"
+                >
+                  <div className="border-b border-[#EBE6DF] px-4 py-3">
+                    <p className="text-sm font-semibold text-[#1C1917]">{currentUser.name}</p>
+                    <p className="truncate text-xs text-[#6B6560]">{currentUser.email}</p>
+                    <div className="mt-2 flex flex-wrap gap-1">
+                      {currentUser.roles.map((role) => (
+                        <span
+                          key={role}
+                          className="rounded-sm border border-[#800020]/25 bg-[#800020]/5 px-1.5 py-0.5 font-mono text-[10px] font-medium text-[#800020]"
+                        >
+                          {role}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="p-2">
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setAccountOpen(false);
+                        onSignOut();
+                      }}
+                      className="inline-flex w-full items-center gap-2 rounded-sm px-2.5 py-1.5 text-left text-xs font-medium text-[#DC2626] transition-colors hover:bg-[#DC2626]/5"
+                    >
+                      <LogOut className="h-3.5 w-3.5" />
+                      <span>Sign out</span>
+                    </button>
                   </div>
                 </div>
-
-                {/* Persona Quick Switch */}
-                <div className="max-h-56 overflow-y-auto px-2 py-2">
-                  <p className="px-2 pb-1.5 text-[10px] font-semibold uppercase tracking-wider text-[#6B6560]">
-                    Switch Active Persona
-                  </p>
-                  {allUsers
-                    .filter((u) => u.status === 'Active')
-                    .map((user) => {
-                      const isCurrent = user.id === currentUser.id;
-                      return (
-                        <button
-                          key={user.id}
-                          type="button"
-                          role="menuitem"
-                          onClick={() => {
-                            onSwitchUser(user);
-                            setAccountOpen(false);
-                          }}
-                          className={`flex w-full items-center justify-between rounded-sm px-2.5 py-2 text-left text-xs transition-colors ${
-                            isCurrent
-                              ? 'bg-[#800020]/5 font-semibold text-[#800020]'
-                              : 'text-[#444444] hover:bg-[#FAF9F7] hover:text-[#1C1917]'
-                          }`}
-                        >
-                          <span className="truncate pr-2">{user.name}</span>
-                          <span className="shrink-0 font-mono text-[10px] text-[#6B6560]">
-                            {user.roles.join(' · ')}
-                          </span>
-                        </button>
-                      );
-                    })}
-                </div>
-
-                <div className="border-t border-[#EBE6DF] p-2">
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      setAccountOpen(false);
-                      onOpenAuth();
-                    }}
-                    className="w-full rounded-sm px-2.5 py-1.5 text-left text-xs font-medium text-[#1C1917] transition-colors hover:bg-[#FAF9F7]"
-                  >
-                    Sign in or Register account
-                  </button>
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      setAccountOpen(false);
-                      onSignOut();
-                    }}
-                    className="inline-flex w-full items-center gap-2 rounded-sm px-2.5 py-1.5 text-left text-xs font-medium text-[#DC2626] transition-colors hover:bg-[#DC2626]/5"
-                  >
-                    <LogOut className="h-3.5 w-3.5" />
-                    <span>Sign out</span>
-                  </button>
-                </div>
-              </div>
-            )}
-          </div>
+              )}
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={onOpenAuth}
+              className="inline-flex items-center gap-1.5 rounded-sm border border-[#EBE6DF] bg-[#FAF9F7] px-3 py-1.5 text-xs font-semibold text-[#1C1917] transition-colors hover:border-[#800020]/50 hover:bg-white"
+            >
+              <LogIn className="h-3.5 w-3.5 text-[#800020]" />
+              <span>Sign in</span>
+            </button>
+          )}
 
           {/* Mobile Menu Toggle */}
           <button

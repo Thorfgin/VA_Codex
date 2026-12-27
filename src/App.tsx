@@ -1,14 +1,16 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   CommitteeComment,
   DEFAULT_ROLE_DEFINITIONS,
   ItemRevision,
   Permission,
   Role,
-  RuleCategory,
   RoleDefinition,
+  RuleCategory,
   RuleStatus,
+  RulesetChangelog,
   RulesetItem,
+  RulesetVersion,
   User,
   canAccessCommitteePage,
   canAccessHistoryPage,
@@ -19,11 +21,9 @@ import {
   isItemOwner,
 } from './types';
 import {
-  INITIAL_COMMENTS,
   INITIAL_ITEM_REVISIONS,
   INITIAL_RULESET_CHANGELOGS,
   INITIAL_RULES_ITEMS,
-  INITIAL_USERS,
   INITIAL_VERSIONS,
 } from './data/larpData';
 import { NavTab, Navbar } from './components/Navbar';
@@ -32,21 +32,35 @@ import { RulesKnowledgeBase, RulesSubTab } from './components/RulesKnowledgeBase
 import { CommitteeWorkbench } from './components/CommitteeWorkbench';
 import { HistoryAuditView } from './components/HistoryAuditView';
 import { AdminRoleManager } from './components/AdminRoleManager';
-import { AuthModal } from './components/AuthModal';
+import {
+  AuthModal,
+  AuthProviderOption,
+  PendingAuthNotice,
+} from './components/AuthModal';
 import { PublishPdfModal } from './components/PublishPdfModal';
+import { LegalPages, LegalPageType } from './components/LegalPages';
 import { VaCrestLogo } from './components/VaCrestLogo';
 import { isDeletionProposal, resolveProposalBaseline } from './utils/wordDiff';
 
-const STORAGE_KEY = 'codex_va_state_v1';
+function resolveLegalPageFromPath(pathname: string): LegalPageType | null {
+  const normalized = pathname.replace(/\/+$/, '').toLowerCase();
+  if (normalized === '/privacy' || normalized === '/privacy-policy') return 'privacy';
+  if (normalized === '/terms' || normalized === '/terms-of-service') return 'terms';
+  return null;
+}
 
-interface PersistedState {
+interface AppState {
+  dbConfigured: boolean;
+  authProviders: AuthProviderOption[];
+  currentUser: User | null;
+  pendingNotice: PendingAuthNotice | null;
   users: User[];
-  currentUserId: string | null;
+  versions: RulesetVersion[];
+  changelogs: RulesetChangelog[];
   items: RulesetItem[];
   comments: CommitteeComment[];
   revisions: ItemRevision[];
   roleDefinitions: RoleDefinition[];
-  pdfAdminMigrated?: boolean;
 }
 
 function nowStamp(): string {
@@ -55,53 +69,26 @@ function nowStamp(): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
-function loadState(): PersistedState {
-  try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
-    if (!raw) throw new Error('empty');
-    const parsed = JSON.parse(raw) as Partial<PersistedState>;
-    const rawRoles =
-      Array.isArray(parsed.roleDefinitions) && parsed.roleDefinitions.length > 0
-        ? parsed.roleDefinitions
-        : DEFAULT_ROLE_DEFINITIONS;
-    const roleDefinitions = parsed.pdfAdminMigrated
-      ? rawRoles
-      : rawRoles.map((roleDef) => {
-          if (roleDef.name === 'Admin') return roleDef;
-          const nextPerms = roleDef.permissions.filter((p) => p !== 'export_pdf');
-          const nextDesc =
-            roleDef.name === 'Player' &&
-            roleDef.description ===
-              'Standard member access to published rules, calculators, comments, and PDF export.'
-              ? 'Standard member access to published rules, calculators, and comments.'
-              : roleDef.description;
-          return { ...roleDef, permissions: nextPerms, description: nextDesc };
-        });
-    return {
-      users: Array.isArray(parsed.users) && parsed.users.length > 0 ? parsed.users : INITIAL_USERS,
-      currentUserId:
-        parsed.currentUserId !== undefined ? parsed.currentUserId : INITIAL_USERS[0].id,
-      items: Array.isArray(parsed.items) && parsed.items.length > 0 ? parsed.items : INITIAL_RULES_ITEMS,
-      comments: Array.isArray(parsed.comments) ? parsed.comments : INITIAL_COMMENTS,
-      revisions: Array.isArray(parsed.revisions) ? parsed.revisions : INITIAL_ITEM_REVISIONS,
-      roleDefinitions,
-      pdfAdminMigrated: true,
-    };
-  } catch {
-    return {
-      users: INITIAL_USERS,
-      currentUserId: INITIAL_USERS[0].id,
-      items: INITIAL_RULES_ITEMS,
-      comments: INITIAL_COMMENTS,
-      revisions: INITIAL_ITEM_REVISIONS,
-      roleDefinitions: DEFAULT_ROLE_DEFINITIONS,
-      pdfAdminMigrated: true,
-    };
-  }
+function createInitialState(): AppState {
+  return {
+    dbConfigured: false,
+    authProviders: [{ id: 'google', label: 'Google', configured: false }],
+    currentUser: null,
+    pendingNotice: null,
+    users: [],
+    versions: INITIAL_VERSIONS,
+    changelogs: INITIAL_RULESET_CHANGELOGS,
+    items: INITIAL_RULES_ITEMS.filter((item) =>
+      canInspectItem(item, null, DEFAULT_ROLE_DEFINITIONS, INITIAL_ITEM_REVISIONS)
+    ),
+    comments: [],
+    revisions: [],
+    roleDefinitions: DEFAULT_ROLE_DEFINITIONS,
+  };
 }
 
 export default function App() {
-  const [state, setState] = useState<PersistedState>(() => loadState());
+  const [state, setState] = useState<AppState>(() => createInitialState());
   const [activeTab, setActiveTab] = useState<NavTab>('dashboard');
   const [rulesSubTab, setRulesSubTab] = useState<RulesSubTab>('general');
   const [focusedItemId, setFocusedItemId] = useState<string | null>(null);
@@ -109,6 +96,9 @@ export default function App() {
   const [isAuthOpen, setIsAuthOpen] = useState(false);
   const [isPdfOpen, setIsPdfOpen] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
+  const [legalPage, setLegalPage] = useState<LegalPageType | null>(() =>
+    resolveLegalPageFromPath(window.location.pathname)
+  );
   const [isDarkMode, setIsDarkMode] = useState<boolean>(() => {
     try {
       return window.localStorage.getItem('codex_theme') === 'dark';
@@ -116,6 +106,24 @@ export default function App() {
       return false;
     }
   });
+
+  useEffect(() => {
+    const handlePopState = () => {
+      setLegalPage(resolveLegalPageFromPath(window.location.pathname));
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, []);
+
+  useEffect(() => {
+    if (legalPage === 'privacy') {
+      document.title = 'Privacy Policy · Codex — Vortex Adventures';
+    } else if (legalPage === 'terms') {
+      document.title = 'Terms of Service · Codex — Vortex Adventures';
+    } else {
+      document.title = 'Codex • Vortex Adventures Ruleset Hub';
+    }
+  }, [legalPage]);
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', isDarkMode);
@@ -127,27 +135,61 @@ export default function App() {
   }, [isDarkMode]);
 
   useEffect(() => {
-    try {
-      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-    } catch {
-      // Ignore storage quota errors
-    }
-  }, [state]);
-
-  useEffect(() => {
     if (!toast) return;
     const timer = window.setTimeout(() => setToast(null), 3200);
     return () => window.clearTimeout(timer);
   }, [toast]);
 
-  const notify = (message: string) => setToast(message);
+  const notify = useCallback((message: string) => setToast(message), []);
+
+  const refreshBootstrap = useCallback(async (): Promise<AppState | null> => {
+    try {
+      const response = await fetch('/api/bootstrap', { credentials: 'include' });
+      if (!response.ok) return null;
+      const data = (await response.json()) as Partial<AppState>;
+      const nextState: AppState = {
+        dbConfigured: Boolean(data.dbConfigured),
+        authProviders: Array.isArray(data.authProviders)
+          ? data.authProviders
+          : [{ id: 'google', label: 'Google', configured: false }],
+        currentUser: data.currentUser ?? null,
+        pendingNotice: data.pendingNotice ?? null,
+        users: Array.isArray(data.users) ? data.users : [],
+        versions:
+          Array.isArray(data.versions) && data.versions.length > 0
+            ? data.versions
+            : INITIAL_VERSIONS,
+        changelogs:
+          Array.isArray(data.changelogs) && data.changelogs.length > 0
+            ? data.changelogs
+            : INITIAL_RULESET_CHANGELOGS,
+        items: Array.isArray(data.items) ? data.items : [],
+        comments: Array.isArray(data.comments) ? data.comments : [],
+        revisions: Array.isArray(data.revisions) ? data.revisions : [],
+        roleDefinitions:
+          Array.isArray(data.roleDefinitions) && data.roleDefinitions.length > 0
+            ? data.roleDefinitions
+            : DEFAULT_ROLE_DEFINITIONS,
+      };
+      setState(nextState);
+      if (nextState.pendingNotice && !nextState.currentUser) {
+        setIsAuthOpen(true);
+      }
+      return nextState;
+    } catch {
+      return null;
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshBootstrap();
+  }, [refreshBootstrap]);
 
   const currentUser =
-    state.users.find((u) => u.id === state.currentUserId && u.status === 'Active') ?? null;
+    state.currentUser && state.currentUser.status === 'Active' ? state.currentUser : null;
 
-  // Redirect off restricted tabs if switched persona lacks access
+  // Redirect off restricted tabs if visitor or role lacks access
   useEffect(() => {
-    if (!currentUser) return;
     if (
       activeTab === 'admin' &&
       !hasPermission(currentUser, 'manage_users', state.roleDefinitions)
@@ -174,6 +216,37 @@ export default function App() {
     }
   }, [activeTab]);
 
+  const runMutation = useCallback(
+    async (
+      url: string,
+      method: 'POST' | 'PATCH' | 'DELETE',
+      body?: unknown,
+      successMessage?: string
+    ): Promise<Record<string, unknown> | null> => {
+      try {
+        const res = await fetch(url, {
+          method,
+          credentials: 'include',
+          headers: body !== undefined ? { 'Content-Type': 'application/json' } : undefined,
+          body: body !== undefined ? JSON.stringify(body) : undefined,
+        });
+        const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+        if (!res.ok) {
+          notify(typeof data.error === 'string' ? data.error : 'Request failed.');
+          await refreshBootstrap();
+          return null;
+        }
+        await refreshBootstrap();
+        if (successMessage) notify(successMessage);
+        return data;
+      } catch {
+        notify('Network error while saving changes.');
+        return null;
+      }
+    },
+    [notify, refreshBootstrap]
+  );
+
   const nextRevNumber = (itemId: string): number => {
     const existing = state.revisions.filter((r) => r.itemId === itemId);
     if (existing.length === 0) return 1;
@@ -181,42 +254,28 @@ export default function App() {
   };
 
   // Auth Handlers
-  const handleSignIn = (user: User) => {
-    setState((prev) => ({ ...prev, currentUserId: user.id }));
-    setIsAuthOpen(false);
-    setIsPdfOpen(false);
-    notify(`Signed in as ${user.name}.`);
-  };
-
-  const handleRegister = (
-    name: string,
-    email: string,
-    plin?: string
-  ): { ok: boolean; message: string } => {
-    const duplicate = state.users.some((u) => u.email.toLowerCase() === email.toLowerCase());
-    if (duplicate) {
-      return { ok: false, message: 'An account with this email address already exists.' };
+  const handleAuthCompleted = useCallback(async () => {
+    const next = await refreshBootstrap();
+    if (next?.currentUser) {
+      setIsAuthOpen(false);
+      setIsPdfOpen(false);
+      notify(`Signed in as ${next.currentUser.name}.`);
+    } else if (next?.pendingNotice) {
+      setIsAuthOpen(true);
     }
-    const newUser: User = {
-      id: `u-${Date.now()}`,
-      name,
-      email,
-      plin,
-      roles: ['Player'],
-      status: 'Pending',
-      createdAt: new Date().toISOString().slice(0, 10),
-    };
-    setState((prev) => ({ ...prev, users: [newUser, ...prev.users] }));
-    return {
-      ok: true,
-      message: 'Registration received. A Moderator or Admin can approve it in the Admin panel.',
-    };
-  };
+  }, [notify, refreshBootstrap]);
 
-  const handleSignOut = () => {
-    setState((prev) => ({ ...prev, currentUserId: null }));
+  const handleClearPendingNotice = useCallback(() => {
+    setState((prev) => ({ ...prev, pendingNotice: null }));
+    void fetch('/api/auth/clear-notice', { method: 'POST', credentials: 'include' });
+  }, []);
+
+  const handleSignOut = async () => {
+    await fetch('/api/auth/logout', { method: 'POST', credentials: 'include' }).catch(() => null);
     setIsPdfOpen(false);
     setActiveTab('dashboard');
+    await refreshBootstrap();
+    notify('Signed out.');
   };
 
   // Admin / Multi-Role Handlers
@@ -226,7 +285,12 @@ export default function App() {
       ...prev,
       users: prev.users.map((u) => (u.id === userId ? { ...u, status: 'Active' } : u)),
     }));
-    notify('Account approved and activated.');
+    void runMutation(
+      `/api/admin/users/${encodeURIComponent(userId)}/status`,
+      'PATCH',
+      { status: 'Active' },
+      'Account approved and activated.'
+    );
   };
 
   const handleDenyUser = (userId: string) => {
@@ -235,7 +299,12 @@ export default function App() {
       ...prev,
       users: prev.users.map((u) => (u.id === userId ? { ...u, status: 'Denied' } : u)),
     }));
-    notify('Account request denied.');
+    void runMutation(
+      `/api/admin/users/${encodeURIComponent(userId)}/status`,
+      'PATCH',
+      { status: 'Denied' },
+      'Account request denied.'
+    );
   };
 
   const handleDeactivateUser = (userId: string) => {
@@ -246,7 +315,12 @@ export default function App() {
       ...prev,
       users: prev.users.map((u) => (u.id === userId ? { ...u, status: 'Inactive' } : u)),
     }));
-    notify(target ? `${target.name} has been deactivated.` : 'User deactivated.');
+    void runMutation(
+      `/api/admin/users/${encodeURIComponent(userId)}/status`,
+      'PATCH',
+      { status: 'Inactive' },
+      target ? `${target.name} has been deactivated.` : 'User deactivated.'
+    );
   };
 
   const handleReactivateUser = (userId: string) => {
@@ -256,7 +330,12 @@ export default function App() {
       ...prev,
       users: prev.users.map((u) => (u.id === userId ? { ...u, status: 'Active' } : u)),
     }));
-    notify(target ? `${target.name} has been reactivated.` : 'User reactivated.');
+    void runMutation(
+      `/api/admin/users/${encodeURIComponent(userId)}/status`,
+      'PATCH',
+      { status: 'Active' },
+      target ? `${target.name} has been reactivated.` : 'User reactivated.'
+    );
   };
 
   const handleToggleUserRole = (userId: string, role: Role) => {
@@ -272,6 +351,7 @@ export default function App() {
         return { ...u, roles: nextRoles };
       }),
     }));
+    void runMutation(`/api/admin/users/${encodeURIComponent(userId)}/roles`, 'PATCH', { role });
   };
 
   const handleToggleRolePermission = (roleName: string, permission: Permission) => {
@@ -288,6 +368,9 @@ export default function App() {
         return { ...def, permissions: nextPermissions };
       }),
     }));
+    void runMutation(`/api/admin/roles/${encodeURIComponent(roleName)}`, 'PATCH', {
+      togglePermission: permission,
+    });
   };
 
   const handleCreateRole = (
@@ -318,7 +401,12 @@ export default function App() {
       ...prev,
       roleDefinitions: [...prev.roleDefinitions, newRole],
     }));
-    notify(`Created role "${trimmedName}".`);
+    void runMutation(
+      '/api/admin/roles',
+      'POST',
+      { name: trimmedName, description: newRole.description, permissions },
+      `Created role "${trimmedName}".`
+    );
     return { ok: true };
   };
 
@@ -330,6 +418,9 @@ export default function App() {
         def.name === roleName ? { ...def, description } : def
       ),
     }));
+    void runMutation(`/api/admin/roles/${encodeURIComponent(roleName)}`, 'PATCH', {
+      description,
+    });
   };
 
   const handleDeleteRole = (roleName: string) => {
@@ -345,7 +436,12 @@ export default function App() {
         return { ...u, roles: remaining.length > 0 ? remaining : ['Player'] };
       }),
     }));
-    notify(`Deleted role "${roleName}".`);
+    void runMutation(
+      `/api/admin/roles/${encodeURIComponent(roleName)}`,
+      'DELETE',
+      undefined,
+      `Deleted role "${roleName}".`
+    );
   };
 
   // Rule Proposal, Editing, Status, Voting & Deletion
@@ -360,11 +456,14 @@ export default function App() {
     contentEn: string;
     tags: string[];
   }): string => {
-    const id = `rule-${Date.now()}`;
-    if (!currentUser) return id;
+    const tempId = `rule-${Date.now()}`;
+    if (!currentUser || !hasPermission(currentUser, 'propose_rules', state.roleDefinitions)) {
+      setIsAuthOpen(true);
+      return tempId;
+    }
     const stamp = new Date().toISOString().slice(0, 10);
     const newItem: RulesetItem = {
-      id,
+      id: tempId,
       code: draft.code,
       titleNl: draft.titleNl,
       titleEn: draft.titleEn,
@@ -389,7 +488,7 @@ export default function App() {
       : null;
     const rev: ItemRevision = {
       id: `rev-${Date.now()}`,
-      itemId: id,
+      itemId: tempId,
       itemCode: newItem.code,
       itemTitle: newItem.titleNl,
       rulesetVersion: newItem.version,
@@ -405,17 +504,27 @@ export default function App() {
       authorRoles: currentUser.roles,
       createdAt: nowStamp(),
     };
+
     setState((prev) => ({
       ...prev,
       items: [newItem, ...prev.items],
       revisions: [rev, ...prev.revisions],
     }));
-    notify(
+
+    void runMutation(
+      '/api/items',
+      'POST',
+      draft,
       isDel
         ? `Deletion proposal ${newItem.code} submitted to the Committee Workbench.`
         : `Draft ${newItem.code} submitted to the Committee Workbench.`
-    );
-    return id;
+    ).then((created) => {
+      if (created && typeof created.id === 'string') {
+        setFocusedItemId((prevFocused) => (prevFocused === tempId ? (created.id as string) : prevFocused));
+      }
+    });
+
+    return tempId;
   };
 
   const handleUpdateItem = (
@@ -486,7 +595,11 @@ export default function App() {
       ),
       revisions: [rev, ...prev.revisions],
     }));
-    notify(
+
+    void runMutation(
+      `/api/items/${encodeURIComponent(itemId)}`,
+      'PATCH',
+      { updates, changeSummary },
       hadVotes
         ? `Saved revision for ${target.code} and reset vote tally.`
         : `Saved revision for ${target.code}.`
@@ -553,7 +666,13 @@ export default function App() {
       ),
       revisions: [rev, ...prev.revisions],
     }));
-    notify(`${target.code} moved to ${newStatus}.`);
+
+    void runMutation(
+      `/api/items/${encodeURIComponent(itemId)}/status`,
+      'PATCH',
+      { status: newStatus },
+      `${target.code} moved to ${newStatus}.`
+    );
   };
 
   const handleVote = (itemId: string, vote: 'for' | 'against' | 'abstain') => {
@@ -583,6 +702,7 @@ export default function App() {
         return { ...item, votesFor, votesAgainst, votesAbstain, votedBy };
       }),
     }));
+    void runMutation(`/api/items/${encodeURIComponent(itemId)}/vote`, 'POST', { vote });
   };
 
   const handleDeleteItem = (itemId: string) => {
@@ -632,7 +752,13 @@ export default function App() {
       comments: prev.comments.filter((c) => c.itemId !== itemId),
       revisions: [rev, ...prev.revisions],
     }));
-    notify(`Deleted ${target.code}.`);
+
+    void runMutation(
+      `/api/items/${encodeURIComponent(itemId)}`,
+      'DELETE',
+      undefined,
+      `Deleted ${target.code}.`
+    );
   };
 
   // Comments & Moderation
@@ -657,6 +783,7 @@ export default function App() {
       createdAt: nowStamp(),
     };
     setState((prev) => ({ ...prev, comments: [...prev.comments, cmt] }));
+    void runMutation(`/api/items/${encodeURIComponent(itemId)}/comments`, 'POST', { content });
   };
 
   const handleRedactComment = (
@@ -681,7 +808,12 @@ export default function App() {
           : c
       ),
     }));
-    notify('Comment moderated.');
+    void runMutation(
+      `/api/comments/${encodeURIComponent(commentId)}`,
+      'PATCH',
+      { content: updatedContent, reason },
+      'Comment moderated.'
+    );
   };
 
   const handleDeleteComment = (commentId: string) => {
@@ -690,7 +822,12 @@ export default function App() {
       ...prev,
       comments: prev.comments.filter((c) => c.id !== commentId),
     }));
-    notify('Comment deleted.');
+    void runMutation(
+      `/api/comments/${encodeURIComponent(commentId)}`,
+      'DELETE',
+      undefined,
+      'Comment deleted.'
+    );
   };
 
   // History Revert & Delete
@@ -701,7 +838,7 @@ export default function App() {
     const targetRev = state.revisions.find((r) => r.id === revisionId);
     if (
       !targetRev ||
-      !canRevertRevision(targetRev, state.revisions, state.items, INITIAL_VERSIONS)
+      !canRevertRevision(targetRev, state.revisions, state.items, state.versions)
     ) {
       return;
     }
@@ -751,7 +888,13 @@ export default function App() {
         ),
       ],
     }));
-    notify(`Reverted ${targetRev.itemCode} to before v${targetRev.revisionNumber}.`);
+
+    void runMutation(
+      `/api/revisions/${encodeURIComponent(revisionId)}/revert`,
+      'POST',
+      { reason: trimmedReason },
+      `Reverted ${targetRev.itemCode} to before v${targetRev.revisionNumber}.`
+    );
   };
 
   const handleDeleteRevision = (revisionId: string) => {
@@ -760,17 +903,40 @@ export default function App() {
       ...prev,
       revisions: prev.revisions.filter((r) => r.id !== revisionId),
     }));
-    notify('Revision entry deleted.');
+    void runMutation(
+      `/api/revisions/${encodeURIComponent(revisionId)}`,
+      'DELETE',
+      undefined,
+      'Revision entry deleted.'
+    );
   };
+
+  const clearLegalPathIfActive = useCallback(() => {
+    if (resolveLegalPageFromPath(window.location.pathname) !== null) {
+      window.history.pushState({}, '', '/');
+    }
+    setLegalPage(null);
+  }, []);
+
+  const openLegalPage = useCallback((page: LegalPageType) => {
+    const targetPath = page === 'privacy' ? '/privacy' : '/terms';
+    if (window.location.pathname !== targetPath) {
+      window.history.pushState({}, '', targetPath);
+    }
+    setLegalPage(page);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }, []);
 
   // Cross-tab helpers
   const handleSelectTab = (tab: NavTab) => {
+    clearLegalPathIfActive();
     setFocusedItemId(null);
     setOpenCreateSignal(0);
     setActiveTab(tab);
   };
 
   const openRulesSubTab = (subTab: string) => {
+    clearLegalPathIfActive();
     setFocusedItemId(null);
     setOpenCreateSignal(0);
     setRulesSubTab((subTab === 'rules' ? 'general' : subTab) as RulesSubTab);
@@ -778,40 +944,37 @@ export default function App() {
   };
 
   const openSuggestModal = () => {
+    if (!currentUser || !hasPermission(currentUser, 'propose_rules', state.roleDefinitions)) {
+      setIsAuthOpen(true);
+      return;
+    }
+    clearLegalPathIfActive();
     setFocusedItemId(null);
     setActiveTab('committee');
     setOpenCreateSignal((n) => n + 1);
   };
 
   const openEditInWorkbench = (item: RulesetItem) => {
+    if (!currentUser || !canAccessCommitteePage(currentUser, state.roleDefinitions)) {
+      setIsAuthOpen(true);
+      return;
+    }
+    clearLegalPathIfActive();
     setOpenCreateSignal(0);
     setFocusedItemId(item.id);
     setActiveTab('committee');
   };
 
-  // Full Account Gate when signed out
-  if (!currentUser) {
-    return (
-      <AuthModal
-        isOpen={true}
-        fullGate={true}
-        users={state.users}
-        onSignIn={handleSignIn}
-        onRegister={handleRegister}
-      />
-    );
-  }
-
   return (
     <div className="flex min-h-screen flex-col bg-white font-sans text-[#444444]">
       <Navbar
         currentUser={currentUser}
-        allUsers={state.users}
         roleDefinitions={state.roleDefinitions}
         activeTab={activeTab}
         setActiveTab={handleSelectTab}
         onOpenPdfModal={() => {
           if (
+            currentUser &&
             hasRole(currentUser, 'Admin') &&
             hasPermission(currentUser, 'export_pdf', state.roleDefinitions)
           ) {
@@ -819,89 +982,109 @@ export default function App() {
           }
         }}
         onOpenAuth={() => setIsAuthOpen(true)}
-        onSwitchUser={handleSignIn}
-        onSignOut={handleSignOut}
+        onSignOut={() => {
+          void handleSignOut();
+        }}
         isDarkMode={isDarkMode}
         onToggleDarkMode={() => setIsDarkMode((prev) => !prev)}
       />
 
       <main className="flex-1">
-        {activeTab === 'dashboard' && (
-          <DashboardView
-            versions={INITIAL_VERSIONS}
-            items={state.items}
-            revisions={state.revisions}
-            currentUser={currentUser}
-            roleDefinitions={state.roleDefinitions}
-            setActiveTab={handleSelectTab}
-            onOpenRulesSubTab={openRulesSubTab}
-            onOpenSuggestModal={openSuggestModal}
+        {legalPage ? (
+          <LegalPages
+            page={legalPage}
+            onNavigateLegal={openLegalPage}
+            onBackHome={() => {
+              handleSelectTab('dashboard');
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            }}
           />
-        )}
+        ) : (
+          <>
+            {activeTab === 'dashboard' && (
+              <DashboardView
+                versions={state.versions}
+                items={state.items}
+                revisions={state.revisions}
+                currentUser={currentUser}
+                roleDefinitions={state.roleDefinitions}
+                setActiveTab={handleSelectTab}
+                onOpenRulesSubTab={openRulesSubTab}
+                onOpenSuggestModal={openSuggestModal}
+              />
+            )}
 
-        {activeTab === 'rules' && (
-          <RulesKnowledgeBase
-            items={state.items}
-            revisions={state.revisions}
-            currentUser={currentUser}
-            roleDefinitions={state.roleDefinitions}
-            initialSubTab={rulesSubTab}
-            onOpenSuggest={openSuggestModal}
-            onEditItem={openEditInWorkbench}
-            onCreateItem={handleCreateItem}
-            onUpdateItem={handleUpdateItem}
-          />
-        )}
+            {activeTab === 'rules' && (
+              <RulesKnowledgeBase
+                items={state.items}
+                revisions={state.revisions}
+                currentUser={currentUser}
+                roleDefinitions={state.roleDefinitions}
+                initialSubTab={rulesSubTab}
+                onOpenSuggest={openSuggestModal}
+                onEditItem={openEditInWorkbench}
+                onCreateItem={handleCreateItem}
+                onUpdateItem={handleUpdateItem}
+              />
+            )}
 
-        {activeTab === 'committee' && canAccessCommitteePage(currentUser, state.roleDefinitions) && (
-          <CommitteeWorkbench
-            items={state.items}
-            comments={state.comments}
-            revisions={state.revisions}
-            users={state.users}
-            currentUser={currentUser}
-            roleDefinitions={state.roleDefinitions}
-            focusedItemId={focusedItemId}
-            openCreateSignal={openCreateSignal}
-            onCreateItem={handleCreateItem}
-            onUpdateItem={handleUpdateItem}
-            onChangeStatus={handleChangeStatus}
-            onVote={handleVote}
-            onAddComment={handleAddComment}
-            onRedactComment={handleRedactComment}
-            onDeleteComment={handleDeleteComment}
-            onDeleteItem={handleDeleteItem}
-          />
-        )}
+            {activeTab === 'committee' &&
+              currentUser &&
+              canAccessCommitteePage(currentUser, state.roleDefinitions) && (
+                <CommitteeWorkbench
+                  items={state.items}
+                  comments={state.comments}
+                  revisions={state.revisions}
+                  users={state.users}
+                  currentUser={currentUser}
+                  roleDefinitions={state.roleDefinitions}
+                  focusedItemId={focusedItemId}
+                  openCreateSignal={openCreateSignal}
+                  onCreateItem={handleCreateItem}
+                  onUpdateItem={handleUpdateItem}
+                  onChangeStatus={handleChangeStatus}
+                  onVote={handleVote}
+                  onAddComment={handleAddComment}
+                  onRedactComment={handleRedactComment}
+                  onDeleteComment={handleDeleteComment}
+                  onDeleteItem={handleDeleteItem}
+                />
+              )}
 
-        {activeTab === 'history' && canAccessHistoryPage(currentUser, state.roleDefinitions) && (
-          <HistoryAuditView
-            revisions={state.revisions}
-            items={state.items}
-            rulesetVersions={INITIAL_VERSIONS}
-            changelogs={INITIAL_RULESET_CHANGELOGS}
-            currentUser={currentUser}
-            roleDefinitions={state.roleDefinitions}
-            onRevertRevision={handleRevertRevision}
-            onDeleteRevision={handleDeleteRevision}
-          />
-        )}
+            {activeTab === 'history' &&
+              currentUser &&
+              canAccessHistoryPage(currentUser, state.roleDefinitions) && (
+                <HistoryAuditView
+                  revisions={state.revisions}
+                  items={state.items}
+                  rulesetVersions={state.versions}
+                  changelogs={state.changelogs}
+                  currentUser={currentUser}
+                  roleDefinitions={state.roleDefinitions}
+                  onRevertRevision={handleRevertRevision}
+                  onDeleteRevision={handleDeleteRevision}
+                />
+              )}
 
-        {activeTab === 'admin' && hasPermission(currentUser, 'manage_users', state.roleDefinitions) && (
-          <AdminRoleManager
-            users={state.users}
-            roleDefinitions={state.roleDefinitions}
-            currentUser={currentUser}
-            onApproveUser={handleApproveUser}
-            onDenyUser={handleDenyUser}
-            onDeactivateUser={handleDeactivateUser}
-            onReactivateUser={handleReactivateUser}
-            onToggleUserRole={handleToggleUserRole}
-            onToggleRolePermission={handleToggleRolePermission}
-            onCreateRole={handleCreateRole}
-            onUpdateRoleDescription={handleUpdateRoleDescription}
-            onDeleteRole={handleDeleteRole}
-          />
+            {activeTab === 'admin' &&
+              currentUser &&
+              hasPermission(currentUser, 'manage_users', state.roleDefinitions) && (
+                <AdminRoleManager
+                  users={state.users}
+                  roleDefinitions={state.roleDefinitions}
+                  currentUser={currentUser}
+                  onApproveUser={handleApproveUser}
+                  onDenyUser={handleDenyUser}
+                  onDeactivateUser={handleDeactivateUser}
+                  onReactivateUser={handleReactivateUser}
+                  onToggleUserRole={handleToggleUserRole}
+                  onToggleRolePermission={handleToggleRolePermission}
+                  onCreateRole={handleCreateRole}
+                  onUpdateRoleDescription={handleUpdateRoleDescription}
+                  onDeleteRole={handleDeleteRole}
+                />
+              )}
+          </>
         )}
       </main>
 
@@ -915,9 +1098,36 @@ export default function App() {
             <span>Vortex Adventures Ruleset Hub</span>
           </div>
           <p className="sm:justify-self-center">Design by Deprecated Dodo™</p>
-          <p className="sm:justify-self-end sm:text-right">
-            Changes are saved locally in this browser for UI review.
-          </p>
+          <nav
+            aria-label="Legal"
+            className="flex items-center justify-center gap-4 sm:justify-self-end"
+          >
+            <a
+              href="/privacy"
+              onClick={(e) => {
+                e.preventDefault();
+                openLegalPage('privacy');
+              }}
+              className={`transition-colors hover:text-[#800020] ${
+                legalPage === 'privacy' ? 'font-semibold text-[#800020]' : ''
+              }`}
+            >
+              Privacy Policy
+            </a>
+            <span aria-hidden="true">·</span>
+            <a
+              href="/terms"
+              onClick={(e) => {
+                e.preventDefault();
+                openLegalPage('terms');
+              }}
+              className={`transition-colors hover:text-[#800020] ${
+                legalPage === 'terms' ? 'font-semibold text-[#800020]' : ''
+              }`}
+            >
+              Terms of Service
+            </a>
+          </nav>
         </div>
       </footer>
 
@@ -931,17 +1141,24 @@ export default function App() {
         </div>
       )}
 
-      {/* Account Switcher Modal */}
+      {/* Auth Modal */}
       <AuthModal
         isOpen={isAuthOpen}
         onClose={() => setIsAuthOpen(false)}
-        users={state.users}
-        onSignIn={handleSignIn}
-        onRegister={handleRegister}
+        dbConfigured={state.dbConfigured}
+        authProviders={state.authProviders}
+        pendingNotice={state.pendingNotice}
+        onClearNotice={handleClearPendingNotice}
+        onAuthCompleted={handleAuthCompleted}
+        onOpenLegal={(page) => {
+          setIsAuthOpen(false);
+          openLegalPage(page);
+        }}
       />
 
       {/* Configurable PDF Export Modal */}
-      {hasRole(currentUser, 'Admin') &&
+      {currentUser &&
+        hasRole(currentUser, 'Admin') &&
         hasPermission(currentUser, 'export_pdf', state.roleDefinitions) && (
           <PublishPdfModal
             isOpen={isPdfOpen}

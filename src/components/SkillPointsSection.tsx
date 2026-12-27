@@ -43,7 +43,7 @@ export interface SkillPointBlock {
 }
 
 interface SkillPointsSectionProps {
-  currentUser: User;
+  currentUser: User | null;
   inspectableItems: RulesetItem[];
   onCreateItem: (draft: {
     code: string;
@@ -119,8 +119,8 @@ export const SkillPointsSection: React.FC<SkillPointsSectionProps> = ({
   const [deleteReasonNl, setDeleteReasonNl] = useState('');
   const [deleteReasonEn, setDeleteReasonEn] = useState('');
 
-  const isCommittee = currentUser.roles.includes('Committee');
-  const isModerator = currentUser.roles.includes('Moderator');
+  const isCommittee = Boolean(currentUser?.roles.includes('Committee'));
+  const isModerator = Boolean(currentUser?.roles.includes('Moderator'));
   const canAuthor = isCommittee;
   const canViewProposals = isCommittee || isModerator;
 

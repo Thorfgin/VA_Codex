@@ -23,7 +23,7 @@ interface DashboardViewProps {
   versions: RulesetVersion[];
   items: RulesetItem[];
   revisions?: ItemRevision[];
-  currentUser: User;
+  currentUser: User | null;
   roleDefinitions?: RoleDefinition[];
   setActiveTab: (tab: NavTab) => void;
   onOpenRulesSubTab: (subTab: string) => void;
