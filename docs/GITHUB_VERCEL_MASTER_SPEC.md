@@ -101,7 +101,7 @@ AI Studio Commit ──► GitHub `development` branch
 ### 4.2 Environment Variables (Vercel → Project Settings → Environment Variables)
 Configure per environment (**Production** vs. **Preview**)—never commit `.env` files:
 
-* `DATABASE_URL` — Neon PostgreSQL connection string (use separate Neon branches/databases for **Preview** vs. **Production**).
+* `DATABASE_URL` / `VA_CODEX_DATABASE_URL` — Neon PostgreSQL connection string (use separate Neon branches/databases for **Preview** vs. **Production**).
 * `GOOGLE_CLIENT_ID` — Google OAuth 2.0 Web Client ID.
 * `GOOGLE_CLIENT_SECRET` — Google OAuth 2.0 Web Client Secret (server-side only).
 * `ADMIN_BOOTSTRAP_EMAIL` — `j.vanrest@gmail.com` (initial Admin auto-activated on Google sign-in).
@@ -154,10 +154,15 @@ Configure per environment (**Production** vs. **Preview**)—never commit `.env`
 - [x] Implement pluggable Auth provider layer (`server/auth/*`) with Google OAuth 2.0, `Pending` default for new signups, `j.vanrest@gmail.com` Admin bootstrap, and read-only `Player` visibility for casual visitors.
 - [x] Add public Privacy Policy (`/privacy`) and Terms of Service (`/terms`) pages with footer links for Google OAuth consent screen verification.
 - [x] Enforce server-side RBAC, `Origin` CSRF validation, and PII/draft filtering on all endpoints.
-- [ ] *(Vercel + Neon Dashboard)* Connect separate **Preview** (`development`) and **Production** (`main`) Neon `DATABASE_URL` values in Vercel Environment Variables.
-- [ ] *(Google Cloud + Vercel Dashboard)* Create Google OAuth Web Client credentials with Vercel callback URLs, set `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `ADMIN_BOOTSTRAP_EMAIL`, and `AUTH_SESSION_SECRET` in Vercel, and test live Google Sign-In on `development` Preview.
+- [x] *(Vercel + Neon Dashboard)* Connect separate **Preview** (`development`) and **Production** (`main`) Neon `DATABASE_URL` / `VA_CODEX_DATABASE_URL` values in Vercel Environment Variables.
+- [x] *(Google Cloud + Vercel Dashboard)* Create Google OAuth Web Client credentials with Vercel callback URLs, set `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `ADMIN_BOOTSTRAP_EMAIL`, and `AUTH_SESSION_SECRET` in Vercel, and test live Google Sign-In on `development` Preview.
 
-### Phase 4 — Ongoing Operations
+### Phase 4 — Full Ruleset Expansion & Stepwise PDF Ingestion (Preview-First)
+- [x] **Additive Canon Sync & Snapshot Export/Import:** Add non-destructive additive seeding (`ON CONFLICT DO NOTHING`) plus an **Admin Canon Snapshot Export / Import (JSON)** flow (or curated Neon SQL dump excluding test `users`/`user_sessions`) so the full verified dataset built on **Preview (`development`)** can be promoted cleanly into **Production (`main`)** without overwriting live users or deleting existing records.
+- [ ] **Stepwise PDF Ingestion on Preview (`development`):** Extract and structure rules from each source PDF (Core Rulebook, Magic & Spells, Skills & Skill Points, Alchemy & Herbs, Crafting & Imbues, Lands & Peoples) in `NL`/`EN`, adjusting schemas/UI as needed and testing everything on the Preview branch first.
+- [ ] **Catalog Unification & Production Promotion:** Migrate remaining static reference catalogs (`src/data/skills.ts`, `src/data/spellTypes.ts`, `src/data/skillPoints.ts`, herbs/recipes/imbues/lore) into PostgreSQL where needed, then merge `development` → `main` on GitHub and import the verified canon snapshot into Production.
+
+### Phase 5 — Ongoing Operations
 - [ ] Enable Vercel Analytics / Speed Insights and error logging (e.g., Sentry) on Production.
 - [ ] Maintain release workflow: AI Studio commit → `development` → Vercel gatekeeper build & Preview QA → PR to `main` → Vercel Production release.
 - [ ] *(Future)* Plug **Eru UMS** into `server/auth/registry.ts` and clean up any remaining unused starter packages (`@google/genai`, `xlsx`).

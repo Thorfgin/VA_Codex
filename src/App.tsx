@@ -1085,6 +1085,8 @@ export default function App() {
                 <AdminRoleManager
                   users={state.users}
                   roleDefinitions={state.roleDefinitions}
+                  items={state.items}
+                  versions={state.versions}
                   currentUser={currentUser}
                   onApproveUser={handleApproveUser}
                   onDenyUser={handleDenyUser}
@@ -1095,6 +1097,10 @@ export default function App() {
                   onCreateRole={handleCreateRole}
                   onUpdateRoleDescription={handleUpdateRoleDescription}
                   onDeleteRole={handleDeleteRole}
+                  onCanonUpdated={async (msg) => {
+                    await refreshBootstrap();
+                    notify(msg);
+                  }}
                 />
               )}
           </>

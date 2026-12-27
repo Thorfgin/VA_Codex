@@ -10,6 +10,7 @@ import {
   UserX,
   UserCheck,
   ChevronDown,
+  Database,
 } from 'lucide-react';
 import {
   ALL_PERMISSION_LABELS,
@@ -17,14 +18,19 @@ import {
   Permission,
   Role,
   RoleDefinition,
+  RulesetItem,
+  RulesetVersion,
   User,
   UserStatus,
   getUserPermissions,
 } from '../types';
+import { CanonSyncPanel } from './CanonSyncPanel';
 
 interface AdminRoleManagerProps {
   users: User[];
   roleDefinitions: RoleDefinition[];
+  items: RulesetItem[];
+  versions: RulesetVersion[];
   currentUser: User;
   onApproveUser: (userId: string) => void;
   onDenyUser: (userId: string) => void;
@@ -38,6 +44,7 @@ interface AdminRoleManagerProps {
   };
   onUpdateRoleDescription: (roleName: string, description: string) => void;
   onDeleteRole: (roleName: string) => void;
+  onCanonUpdated: (message: string) => Promise<void>;
 }
 
 const STATUS_STYLE: Record<UserStatus, string> = {
@@ -50,6 +57,8 @@ const STATUS_STYLE: Record<UserStatus, string> = {
 export const AdminRoleManager: React.FC<AdminRoleManagerProps> = ({
   users,
   roleDefinitions,
+  items,
+  versions,
   currentUser,
   onApproveUser,
   onDenyUser,
@@ -60,8 +69,10 @@ export const AdminRoleManager: React.FC<AdminRoleManagerProps> = ({
   onCreateRole,
   onUpdateRoleDescription,
   onDeleteRole,
+  onCanonUpdated,
 }) => {
-  const [adminTab, setAdminTab] = useState<'users' | 'roles'>('users');
+  const [adminTab, setAdminTab] = useState<'users' | 'roles' | 'canon'>('users');
+  const isFullAdmin = currentUser.roles.includes('Admin');
 
   // User Management filters
   const [nameQuery, setNameQuery] = useState('');
@@ -176,6 +187,21 @@ export const AdminRoleManager: React.FC<AdminRoleManagerProps> = ({
             {roleDefinitions.length}
           </span>
         </button>
+
+        {isFullAdmin && (
+          <button
+            type="button"
+            onClick={() => setAdminTab('canon')}
+            className={`inline-flex items-center gap-2 border-b-2 px-4 py-3 text-sm font-medium transition-colors ${
+              adminTab === 'canon'
+                ? 'border-[#800020] text-[#800020]'
+                : 'border-transparent text-[#6B6560] hover:text-[#1C1917]'
+            }`}
+          >
+            <Database className="h-4 w-4" />
+            <span>Canon Sync &amp; Snapshots</span>
+          </button>
+        )}
       </div>
 
       {/* TAB 1: USER MANAGEMENT */}
@@ -773,6 +799,16 @@ export const AdminRoleManager: React.FC<AdminRoleManagerProps> = ({
             ) : null}
           </section>
         </div>
+      )}
+
+      {/* TAB 3: CANON SYNC & SNAPSHOTS (Admin Only) */}
+      {adminTab === 'canon' && isFullAdmin && (
+        <CanonSyncPanel
+          totalItemsCount={items.length}
+          publishedItemsCount={items.filter((i) => i.status === 'Published').length}
+          versionsCount={versions.length}
+          onDataUpdated={onCanonUpdated}
+        />
       )}
     </div>
   );

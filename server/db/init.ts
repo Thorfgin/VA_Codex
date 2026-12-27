@@ -289,6 +289,122 @@ async function runSchemaAndSeed(db: CodexDatabase): Promise<void> {
   }
 }
 
+export async function syncMissingBundledCanon(db: CodexDatabase): Promise<{
+  rolesAdded: number;
+  versionsAdded: number;
+  itemsAdded: number;
+  changelogsAdded: number;
+}> {
+  const rolesInserted = await db
+    .insert(roleDefinitionsTable)
+    .values(
+      DEFAULT_ROLE_DEFINITIONS.map((def) => ({
+        name: def.name,
+        description: def.description,
+        permissions: def.permissions,
+        isSystem: Boolean(def.isSystem),
+      }))
+    )
+    .onConflictDoNothing({ target: roleDefinitionsTable.name })
+    .returning({ name: roleDefinitionsTable.name });
+
+  const versionsInserted = await db
+    .insert(rulesetVersionsTable)
+    .values(
+      INITIAL_VERSIONS.map((v) => ({
+        id: v.id,
+        version: v.version,
+        title: v.title,
+        status: v.status,
+        releaseDate: v.releaseDate,
+        summary: v.summary,
+        editorName: v.editorName,
+      }))
+    )
+    .onConflictDoNothing({ target: rulesetVersionsTable.id })
+    .returning({ id: rulesetVersionsTable.id });
+
+  const existingItems = await db
+    .select({
+      id: rulesetItemsTable.id,
+      code: rulesetItemsTable.code,
+      version: rulesetItemsTable.version,
+    })
+    .from(rulesetItemsTable);
+
+  const existingIds = new Set(existingItems.map((i) => i.id));
+  const existingCodeVersions = new Set(
+    existingItems.map((i) => `${i.code.trim().toLowerCase()}::${i.version.trim().toLowerCase()}`)
+  );
+
+  const candidateItems = INITIAL_RULES_ITEMS.filter(
+    (item) =>
+      !existingIds.has(item.id) &&
+      !existingCodeVersions.has(
+        `${item.code.trim().toLowerCase()}::${item.version.trim().toLowerCase()}`
+      )
+  );
+
+  let itemsAdded = 0;
+  if (candidateItems.length > 0) {
+    const itemsInserted = await db
+      .insert(rulesetItemsTable)
+      .values(
+        candidateItems.map((item) => ({
+          id: item.id,
+          code: item.code,
+          titleNl: item.titleNl,
+          titleEn: item.titleEn,
+          category: item.category,
+          sourceBook: item.sourceBook,
+          version: item.version,
+          status: item.status,
+          contentNl: item.contentNl,
+          contentEn: item.contentEn,
+          tags: item.tags,
+          updatedAt: item.updatedAt,
+          updatedBy: item.updatedBy,
+          createdById: item.createdById ?? null,
+          votesFor: item.votesFor,
+          votesAgainst: item.votesAgainst,
+          votesAbstain: item.votesAbstain,
+          votedBy: item.votedBy ?? {},
+        }))
+      )
+      .onConflictDoNothing({ target: rulesetItemsTable.id })
+      .returning({ id: rulesetItemsTable.id });
+    itemsAdded = itemsInserted.length;
+  }
+
+  let changelogsAdded = 0;
+  if (INITIAL_RULESET_CHANGELOGS.length > 0) {
+    const changelogsInserted = await db
+      .insert(rulesetChangelogsTable)
+      .values(
+        INITIAL_RULESET_CHANGELOGS.map((log) => ({
+          id: log.id,
+          rulesetVersion: log.rulesetVersion,
+          releaseDate: log.releaseDate,
+          title: log.title,
+          authorName: log.authorName,
+          summary: log.summary,
+          changedItemCodes: log.changedItemCodes,
+          highlights: log.highlights,
+        }))
+      )
+      .onConflictDoNothing({ target: rulesetChangelogsTable.id })
+      .returning({ id: rulesetChangelogsTable.id });
+    changelogsAdded = changelogsInserted.length;
+  }
+
+  return {
+    rolesAdded: rolesInserted.length,
+    versionsAdded: versionsInserted.length,
+    itemsAdded,
+    changelogsAdded,
+  };
+}
+
 export async function ensureSchemaAndSeed(db: CodexDatabase): Promise<void> {
   if (!globalInit.__codexSchemaInitPromise) {
     globalInit.__codexSchemaInitPromise = runSchemaAndSeed(db).catch((err) => {

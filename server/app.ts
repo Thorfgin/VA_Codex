@@ -39,7 +39,16 @@ import {
   usersTable,
 } from '../src/db/schema.js';
 import { CodexDatabase, getDb, isDatabaseConfigured } from './db/client.js';
-import { ensureSchemaAndSeed, getAdminBootstrapEmail } from './db/init.js';
+import {
+  ensureSchemaAndSeed,
+  getAdminBootstrapEmail,
+  syncMissingBundledCanon,
+} from './db/init.js';
+import {
+  applyCanonSnapshot,
+  buildCanonSnapshot,
+  validateCanonSnapshotPayload,
+} from './canon/snapshot.js';
 import { getAuthProvider, listAuthProviders } from './auth/registry.js';
 import {
   AUTH_NOTICE_COOKIE_NAME,
@@ -224,7 +233,7 @@ async function requireAuthedContext(
 export function createApp() {
   const app = express();
   app.set('trust proxy', 1);
-  app.use(express.json({ limit: '1mb' }));
+  app.use(express.json({ limit: '5mb' }));
   app.use(cookieParser());
 
   // ------------------------------------------------------------------
@@ -1454,6 +1463,94 @@ export function createApp() {
     }
 
     res.json({ ok: true });
+  });
+
+  // ------------------------------------------------------------------
+  // Admin Canon Sync & Snapshot Export / Import (Preview -> Production)
+  // ------------------------------------------------------------------
+  app.post('/api/admin/canon/sync-seed', async (req, res) => {
+    const ctx = await requireAuthedContext(req, res);
+    if (!ctx) return;
+
+    if (
+      !ctx.user.roles.includes('Admin') ||
+      !hasPermission(ctx.user, 'manage_users', ctx.roleDefinitions)
+    ) {
+      res.status(403).json({ error: 'Only Administrators may run canon sync.' });
+      return;
+    }
+
+    const result = await syncMissingBundledCanon(ctx.db);
+    res.json({ ok: true, result });
+  });
+
+  app.get('/api/admin/canon/export', async (req, res) => {
+    const db = getDb();
+    if (!db) {
+      res.status(503).json({ error: 'Database is not configured yet.' });
+      return;
+    }
+
+    await ensureSchemaAndSeed(db);
+    const user = await resolveSessionUser(req, db);
+    if (!user) {
+      res.status(401).json({ error: 'Sign in as an Administrator to export canon snapshots.' });
+      return;
+    }
+
+    const roleRows = await db.select().from(roleDefinitionsTable);
+    const roleDefinitions = roleRows.map(mapDbRoleDef);
+    if (
+      !user.roles.includes('Admin') ||
+      !hasPermission(user, 'manage_users', roleDefinitions)
+    ) {
+      res.status(403).json({ error: 'Only Administrators may export canon snapshots.' });
+      return;
+    }
+
+    const includeNonPublished = req.query['includeNonPublished'] === 'true';
+    const snapshot = await buildCanonSnapshot(db, user.name, includeNonPublished);
+    const dateStamp = new Date().toISOString().slice(0, 10);
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="codex-canon-snapshot-${dateStamp}.json"`
+    );
+    res.json(snapshot);
+  });
+
+  app.post('/api/admin/canon/import', async (req, res) => {
+    const ctx = await requireAuthedContext(req, res);
+    if (!ctx) return;
+
+    if (
+      !ctx.user.roles.includes('Admin') ||
+      !hasPermission(ctx.user, 'manage_users', ctx.roleDefinitions)
+    ) {
+      res.status(403).json({ error: 'Only Administrators may import canon snapshots.' });
+      return;
+    }
+
+    const body = req.body as {
+      snapshot?: unknown;
+      mode?: unknown;
+      dryRun?: unknown;
+    };
+
+    const mode = body.mode === 'upsert' ? 'upsert' : 'additive';
+    const dryRun = Boolean(body.dryRun);
+
+    const validated = validateCanonSnapshotPayload(body.snapshot);
+    if (!validated.ok) {
+      res.status(400).json({ error: validated.error });
+      return;
+    }
+
+    const summary = await applyCanonSnapshot(ctx.db, validated.snapshot, {
+      mode,
+      dryRun,
+      actor: ctx.user,
+    });
+    res.json({ ok: true, summary });
   });
 
   // Global JSON error fallback for /api/*

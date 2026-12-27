@@ -298,6 +298,14 @@ export interface User {
 
 export type RuleStatus = 'Draft' | 'Under Review' | 'Approved' | 'Published' | 'Archived';
 
+export const ALL_RULE_STATUSES: RuleStatus[] = [
+  'Draft',
+  'Under Review',
+  'Approved',
+  'Published',
+  'Archived',
+];
+
 export type RuleCategory =
   | 'Spelregels'
   | 'Armour'
@@ -306,6 +314,16 @@ export type RuleCategory =
   | 'Alchemie'
   | 'Ambacht & Imbues'
   | 'Landerijen & Legers';
+
+export const ALL_RULE_CATEGORIES: RuleCategory[] = [
+  'Spelregels',
+  'Armour',
+  'Vaardigheden',
+  'Spreuken & Technieken',
+  'Alchemie',
+  'Ambacht & Imbues',
+  'Landerijen & Legers',
+];
 
 export interface RulesetItem {
   id: string;
@@ -487,3 +505,43 @@ export interface ImbueInscription {
   requirementsNl: string;
   requirementsEn: string;
 }
+
+export type CanonImportMode = 'additive' | 'upsert';
+
+export interface CodexCanonSnapshot {
+  schemaVersion: 1;
+  exportedAt: string;
+  exportedBy: string;
+  includeNonPublishedItems: boolean;
+  data: {
+    roleDefinitions: RoleDefinition[];
+    versions: RulesetVersion[];
+    changelogs: RulesetChangelog[];
+    items: RulesetItem[];
+  };
+}
+
+export interface CanonSyncResult {
+  rolesAdded: number;
+  versionsAdded: number;
+  itemsAdded: number;
+  changelogsAdded: number;
+}
+
+export interface CanonImportSummary {
+  dryRun: boolean;
+  mode: CanonImportMode;
+  rolesAdded: number;
+  rolesUpdated: number;
+  rolesSkipped: number;
+  versionsAdded: number;
+  versionsUpdated: number;
+  versionsSkipped: number;
+  changelogsAdded: number;
+  changelogsUpdated: number;
+  changelogsSkipped: number;
+  itemsAdded: number;
+  itemsUpdated: number;
+  itemsSkipped: number;
+}
+
