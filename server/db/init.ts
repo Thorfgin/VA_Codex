@@ -1,4 +1,8 @@
-import { count } from 'drizzle-orm';
+import { count, eq } from 'drizzle-orm';
+import {
+  buildCombatCallSeedEntries,
+  buildGameSignalSeedEntries,
+} from '../../src/data/callsSignalsSeed.js';
 import {
   INITIAL_COMMENTS,
   INITIAL_ITEM_REVISIONS,
@@ -8,14 +12,15 @@ import {
 } from '../../src/data/larpData.js';
 import { DEFAULT_ROLE_DEFINITIONS } from '../../src/types.js';
 import {
+  combatCallDetailsTable,
   committeeCommentsTable,
+  gameSignalDetailsTable,
   itemRevisionsTable,
   roleDefinitionsTable,
   ruleCategoriesTable,
   rulesetChangelogsTable,
   rulesetItemsTable,
   rulesetVersionsTable,
-  sourceDocumentsTable,
   usersTable,
 } from '../../src/db/schema.js';
 import { CodexDatabase, getPool } from './client.js';
@@ -39,16 +44,6 @@ const CANONICAL_CATEGORIES = [
     sortOrder: 7,
   },
 ];
-
-export function slugifySourceId(title: string): string {
-  const slug = title
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 48);
-  return `src-${slug || 'general'}`;
-}
 
 const globalInit = globalThis as typeof globalThis & {
   __codexSchemaInitPromise?: Promise<void>;
@@ -177,14 +172,6 @@ async function runSchemaAndSeed(db: CodexDatabase): Promise<void> {
       is_system BOOLEAN NOT NULL DEFAULT TRUE
     );
 
-    CREATE TABLE IF NOT EXISTS source_documents (
-      id TEXT PRIMARY KEY,
-      title TEXT NOT NULL UNIQUE,
-      version TEXT,
-      notes TEXT,
-      created_at TEXT NOT NULL
-    );
-
     CREATE TABLE IF NOT EXISTS import_batches (
       id TEXT PRIMARY KEY,
       label TEXT NOT NULL,
@@ -197,9 +184,24 @@ async function runSchemaAndSeed(db: CodexDatabase): Promise<void> {
       created_at TEXT NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS combat_call_details (
+      item_id TEXT PRIMARY KEY REFERENCES ruleset_items(id) ON DELETE CASCADE,
+      name TEXT NOT NULL,
+      damage_or_duration TEXT NOT NULL,
+      damage_or_duration_en TEXT NOT NULL,
+      call_type TEXT NOT NULL,
+      mind_affecting BOOLEAN NOT NULL DEFAULT FALSE,
+      sort_order INTEGER NOT NULL DEFAULT 0
+    );
+
+    CREATE TABLE IF NOT EXISTS game_signal_details (
+      item_id TEXT PRIMARY KEY REFERENCES ruleset_items(id) ON DELETE CASCADE,
+      name TEXT NOT NULL,
+      who_can_call TEXT NOT NULL,
+      sort_order INTEGER NOT NULL DEFAULT 0
+    );
+
     ALTER TABLE ruleset_items ADD COLUMN IF NOT EXISTS item_kind TEXT NOT NULL DEFAULT 'rule';
-    ALTER TABLE ruleset_items ADD COLUMN IF NOT EXISTS source_id TEXT;
-    ALTER TABLE ruleset_items ADD COLUMN IF NOT EXISTS source_page TEXT;
     ALTER TABLE ruleset_items ADD COLUMN IF NOT EXISTS import_batch_id TEXT;
   `);
 
@@ -366,33 +368,6 @@ async function runSchemaAndSeed(db: CodexDatabase): Promise<void> {
     });
   }
 
-  // Non-destructively backfill source_documents and link ruleset_items.source_id
-  const distinctSources = await pool.query<{ source_book: string }>(`
-    SELECT DISTINCT source_book FROM ruleset_items WHERE source_book IS NOT NULL AND trim(source_book) <> ''
-  `);
-  const today = new Date().toISOString().slice(0, 10);
-  if (distinctSources.rows.length > 0) {
-    await db
-      .insert(sourceDocumentsTable)
-      .values(
-        distinctSources.rows.map((r) => ({
-          id: slugifySourceId(r.source_book),
-          title: r.source_book.trim(),
-          version: null,
-          notes: 'Registered from existing ruleset entries.',
-          createdAt: today,
-        }))
-      )
-      .onConflictDoNothing();
-
-    await pool.query(`
-      UPDATE ruleset_items ri
-      SET source_id = sd.id
-      FROM source_documents sd
-      WHERE ri.source_id IS NULL AND trim(ri.source_book) = sd.title
-    `);
-  }
-
   // Add unique index on (lower(code), lower(version)) only if no legacy duplicates exist
   const dupCheck = await pool.query<{ cnt: string }>(`
     SELECT count(*)::text AS cnt FROM (
@@ -405,6 +380,108 @@ async function runSchemaAndSeed(db: CodexDatabase): Promise<void> {
       ON ruleset_items (lower(code), lower(version))
     `);
   }
+
+  // Non-destructively seed Combat Calls & Game Signals into ruleset_items + detail tables
+  await seedMissingCallsAndSignals(db);
+}
+
+async function seedMissingCallsAndSignals(db: CodexDatabase): Promise<number> {
+  const callSeeds = buildCombatCallSeedEntries();
+  const signalSeeds = buildGameSignalSeedEntries();
+
+  const existingItems = await db
+    .select({
+      id: rulesetItemsTable.id,
+      code: rulesetItemsTable.code,
+      version: rulesetItemsTable.version,
+      itemKind: rulesetItemsTable.itemKind,
+    })
+    .from(rulesetItemsTable);
+
+  const byId = new Map(existingItems.map((i) => [i.id, i]));
+  const byCodeVersion = new Map(
+    existingItems.map((i) => [`${i.code.trim().toLowerCase()}::${i.version.trim().toLowerCase()}`, i])
+  );
+
+  let itemsAdded = 0;
+
+  for (const entry of callSeeds) {
+    const key = `${entry.item.code.trim().toLowerCase()}::${entry.item.version.trim().toLowerCase()}`;
+    let existing = byId.get(entry.item.id) ?? byCodeVersion.get(key);
+
+    if (!existing) {
+      await db
+        .insert(rulesetItemsTable)
+        .values({
+          ...entry.item,
+          createdById: null,
+          importBatchId: null,
+        })
+        .onConflictDoNothing();
+      itemsAdded += 1;
+      existing = {
+        id: entry.item.id,
+        code: entry.item.code,
+        version: entry.item.version,
+        itemKind: 'combat_call',
+      };
+      byId.set(existing.id, existing);
+      byCodeVersion.set(key, existing);
+    } else if (existing.itemKind === 'rule') {
+      await db
+        .update(rulesetItemsTable)
+        .set({ itemKind: 'combat_call' })
+        .where(eq(rulesetItemsTable.id, existing.id));
+    }
+
+    await db
+      .insert(combatCallDetailsTable)
+      .values({
+        ...entry.detail,
+        itemId: existing.id,
+      })
+      .onConflictDoNothing({ target: combatCallDetailsTable.itemId });
+  }
+
+  for (const entry of signalSeeds) {
+    const key = `${entry.item.code.trim().toLowerCase()}::${entry.item.version.trim().toLowerCase()}`;
+    let existing = byId.get(entry.item.id) ?? byCodeVersion.get(key);
+
+    if (!existing) {
+      await db
+        .insert(rulesetItemsTable)
+        .values({
+          ...entry.item,
+          createdById: null,
+          importBatchId: null,
+        })
+        .onConflictDoNothing();
+      itemsAdded += 1;
+      existing = {
+        id: entry.item.id,
+        code: entry.item.code,
+        version: entry.item.version,
+        itemKind: 'game_signal',
+      };
+      byId.set(existing.id, existing);
+      byCodeVersion.set(key, existing);
+    } else if (existing.itemKind === 'rule') {
+      await db
+        .update(rulesetItemsTable)
+        .set({ itemKind: 'game_signal' })
+        .where(eq(rulesetItemsTable.id, existing.id));
+    }
+
+    await db
+      .insert(gameSignalDetailsTable)
+      .values({
+        ...entry.detail,
+        itemId: existing.id,
+      })
+      .onConflictDoNothing({ target: gameSignalDetailsTable.itemId });
+  }
+
+  return itemsAdded;
 }
 
 export async function syncMissingBundledCanon(db: CodexDatabase): Promise<{
@@ -514,6 +591,8 @@ export async function syncMissingBundledCanon(db: CodexDatabase): Promise<{
       .returning({ id: rulesetChangelogsTable.id });
     changelogsAdded = changelogsInserted.length;
   }
+
+  itemsAdded += await seedMissingCallsAndSignals(db);
 
   return {
     rolesAdded: rolesInserted.length,

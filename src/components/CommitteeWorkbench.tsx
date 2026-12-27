@@ -19,6 +19,7 @@ import {
   ItemRevision,
   RoleDefinition,
   RuleCategory,
+  RuleItemKind,
   RuleStatus,
   RulesetItem,
   User,
@@ -137,6 +138,7 @@ export const CommitteeWorkbench: React.FC<CommitteeWorkbenchProps> = ({
   // Filters
   const [search, setSearch] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<'All' | RuleCategory>('All');
+  const [kindFilter, setKindFilter] = useState<'All' | RuleItemKind>('All');
   const [statusFilter, setStatusFilter] = useState<'All' | RuleStatus>('All');
   const [editionFilter, setEditionFilter] = useState('All');
 
@@ -239,6 +241,7 @@ export const CommitteeWorkbench: React.FC<CommitteeWorkbenchProps> = ({
     const q = search.trim().toLowerCase();
     return visibleItems.filter((i) => {
       if (categoryFilter !== 'All' && i.category !== categoryFilter) return false;
+      if (kindFilter !== 'All' && (i.itemKind ?? 'rule') !== kindFilter) return false;
       if (statusFilter !== 'All' && i.status !== statusFilter) return false;
       if (editionFilter !== 'All' && i.version !== editionFilter) return false;
       if (!q) return true;
@@ -253,7 +256,7 @@ export const CommitteeWorkbench: React.FC<CommitteeWorkbenchProps> = ({
         i.tags.some((t) => t.toLowerCase().includes(q))
       );
     });
-  }, [visibleItems, search, categoryFilter, statusFilter, editionFilter, revisions, users]);
+  }, [visibleItems, search, categoryFilter, kindFilter, statusFilter, editionFilter, revisions, users]);
 
   const selectedItem = useMemo(
     () => visibleItems.find((i) => i.id === selectedId) ?? null,
@@ -495,7 +498,7 @@ export const CommitteeWorkbench: React.FC<CommitteeWorkbenchProps> = ({
 
       {/* Compact Filters */}
       <div className="grid grid-cols-1 gap-2.5 rounded-sm border border-[#EBE6DF] bg-[#FAF9F7] p-3 md:grid-cols-12">
-        <div className="relative md:col-span-5">
+        <div className="relative md:col-span-4">
           <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#A8A29E]" />
           <input
             type="text"
@@ -506,7 +509,21 @@ export const CommitteeWorkbench: React.FC<CommitteeWorkbenchProps> = ({
           />
         </div>
 
-        <div className="md:col-span-3">
+        <div className="md:col-span-2">
+          <select
+            value={kindFilter}
+            onChange={(e) => setKindFilter(e.target.value as typeof kindFilter)}
+            aria-label="Filter by item type"
+            className="w-full rounded-sm border border-[#EBE6DF] bg-white px-2.5 py-1.5 text-sm text-[#1C1917] focus:border-[#800020] focus:outline-none"
+          >
+            <option value="All">All types</option>
+            <option value="rule">Rules</option>
+            <option value="combat_call">Combat Calls</option>
+            <option value="game_signal">Game Signals</option>
+          </select>
+        </div>
+
+        <div className="md:col-span-2">
           <select
             value={categoryFilter}
             onChange={(e) => setCategoryFilter(e.target.value as typeof categoryFilter)}
@@ -623,7 +640,16 @@ export const CommitteeWorkbench: React.FC<CommitteeWorkbenchProps> = ({
                       </span>
                     </td>
                     <td className="whitespace-nowrap px-3 py-2.5 text-xs text-[#444444]">
-                      {item.category}
+                      <span>{item.category}</span>
+                      {item.itemKind && item.itemKind !== 'rule' && (
+                        <span className="mt-0.5 block font-mono text-[10px] uppercase tracking-wider text-[#6B6560]">
+                          {item.itemKind === 'combat_call'
+                            ? 'Combat Call'
+                            : item.itemKind === 'game_signal'
+                            ? 'Game Signal'
+                            : item.itemKind.replace(/_/g, ' ')}
+                        </span>
+                      )}
                     </td>
                     <td className="whitespace-nowrap px-3 py-2.5 font-mono text-[11px] tabular-nums">
                       <span className="text-[#15803D]">+{item.votesFor}</span>

@@ -22,6 +22,8 @@ import {
   isItemOwner,
 } from '../src/types.js';
 import {
+  COMBAT_CALLS,
+  GAME_SIGNALS,
   INITIAL_COMMENTS,
   INITIAL_ITEM_REVISIONS,
   INITIAL_RULESET_CHANGELOGS,
@@ -29,7 +31,13 @@ import {
   INITIAL_VERSIONS,
 } from '../src/data/larpData.js';
 import {
+  mapCallsFromDetails,
+  mapSignalsFromDetails,
+} from '../src/data/callsSignalsSeed.js';
+import {
+  combatCallDetailsTable,
   committeeCommentsTable,
+  gameSignalDetailsTable,
   itemRevisionsTable,
   roleDefinitionsTable,
   rulesetChangelogsTable,
@@ -105,8 +113,6 @@ function mapDbItem(row: typeof rulesetItemsTable.$inferSelect): RulesetItem {
     category: row.category,
     itemKind: row.itemKind,
     sourceBook: row.sourceBook,
-    sourceId: row.sourceId ?? undefined,
-    sourcePage: row.sourcePage ?? undefined,
     importBatchId: row.importBatchId ?? undefined,
     version: row.version,
     status: row.status,
@@ -476,6 +482,8 @@ export function createApp() {
         versions: INITIAL_VERSIONS,
         changelogs: INITIAL_RULESET_CHANGELOGS,
         items: publicItems,
+        combatCalls: COMBAT_CALLS,
+        gameSignals: GAME_SIGNALS,
         comments: [],
         revisions: [],
         users: [],
@@ -490,15 +498,25 @@ export function createApp() {
         ? null
         : verifyNoticePayload(req.cookies?.[AUTH_NOTICE_COOKIE_NAME] as string | undefined);
 
-      const [roleRows, versionRows, changelogRows, itemRows, revisionRows, commentRows] =
-        await Promise.all([
-          db.select().from(roleDefinitionsTable),
-          db.select().from(rulesetVersionsTable),
-          db.select().from(rulesetChangelogsTable),
-          db.select().from(rulesetItemsTable),
-          db.select().from(itemRevisionsTable).orderBy(desc(itemRevisionsTable.createdAt)),
-          db.select().from(committeeCommentsTable),
-        ]);
+      const [
+        roleRows,
+        versionRows,
+        changelogRows,
+        itemRows,
+        revisionRows,
+        commentRows,
+        callDetailRows,
+        signalDetailRows,
+      ] = await Promise.all([
+        db.select().from(roleDefinitionsTable),
+        db.select().from(rulesetVersionsTable),
+        db.select().from(rulesetChangelogsTable),
+        db.select().from(rulesetItemsTable),
+        db.select().from(itemRevisionsTable).orderBy(desc(itemRevisionsTable.createdAt)),
+        db.select().from(committeeCommentsTable),
+        db.select().from(combatCallDetailsTable),
+        db.select().from(gameSignalDetailsTable),
+      ]);
 
       const roleDefinitions = roleRows.map(mapDbRoleDef);
       const allItems = itemRows.map(mapDbItem);
@@ -508,7 +526,10 @@ export function createApp() {
       const visibleItems = allItems.filter((item) =>
         canInspectItem(item, currentUser, roleDefinitions, allRevisions)
       );
-      const visibleItemIds = new Set(visibleItems.map((i) => i.id));
+      const visibleItemsById = new Map(visibleItems.map((i) => [i.id, i]));
+      const visibleItemIds = new Set(visibleItemsById.keys());
+      const combatCalls = mapCallsFromDetails(callDetailRows, visibleItemsById);
+      const gameSignals = mapSignalsFromDetails(signalDetailRows, visibleItemsById);
 
       const includeHistoryOrCommittee =
         canAccessHistoryPage(currentUser, roleDefinitions) ||
@@ -572,6 +593,8 @@ export function createApp() {
           highlights: c.highlights,
         })),
         items: visibleItems,
+        combatCalls,
+        gameSignals,
         comments: visibleComments,
         revisions: visibleRevisions,
         users: visibleUsers,

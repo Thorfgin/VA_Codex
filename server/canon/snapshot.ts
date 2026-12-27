@@ -7,6 +7,9 @@ import {
   CanonImportMode,
   CanonImportSummary,
   CodexCanonSnapshot,
+  CombatCall,
+  CombatCallDetailSnapshot,
+  GameSignalDetailSnapshot,
   Permission,
   RoleDefinition,
   RuleCategory,
@@ -17,16 +20,16 @@ import {
   User,
 } from '../../src/types.js';
 import {
+  combatCallDetailsTable,
+  gameSignalDetailsTable,
   importBatchesTable,
   itemRevisionsTable,
   roleDefinitionsTable,
   rulesetChangelogsTable,
   rulesetItemsTable,
   rulesetVersionsTable,
-  sourceDocumentsTable,
 } from '../../src/db/schema.js';
 import type { CodexDatabase } from '../db/client.js';
-import { slugifySourceId } from '../db/init.js';
 
 const MAX_ITEMS = 5000;
 const MAX_META_ROWS = 250;
@@ -55,16 +58,20 @@ export async function buildCanonSnapshot(
   exportedBy: string,
   includeNonPublishedItems: boolean
 ): Promise<CodexCanonSnapshot> {
-  const [roleRows, versionRows, changelogRows, itemRows] = await Promise.all([
-    db.select().from(roleDefinitionsTable),
-    db.select().from(rulesetVersionsTable),
-    db.select().from(rulesetChangelogsTable),
-    db.select().from(rulesetItemsTable),
-  ]);
+  const [roleRows, versionRows, changelogRows, itemRows, callDetailRows, signalDetailRows] =
+    await Promise.all([
+      db.select().from(roleDefinitionsTable),
+      db.select().from(rulesetVersionsTable),
+      db.select().from(rulesetChangelogsTable),
+      db.select().from(rulesetItemsTable),
+      db.select().from(combatCallDetailsTable),
+      db.select().from(gameSignalDetailsTable),
+    ]);
 
   const filteredItems = includeNonPublishedItems
     ? itemRows
     : itemRows.filter((item) => item.status === 'Published');
+  const exportedItemIds = new Set(filteredItems.map((i) => i.id));
 
   return {
     schemaVersion: 1,
@@ -105,8 +112,6 @@ export async function buildCanonSnapshot(
         category: i.category,
         itemKind: i.itemKind,
         sourceBook: i.sourceBook,
-        sourceId: i.sourceId ?? undefined,
-        sourcePage: i.sourcePage ?? undefined,
         importBatchId: i.importBatchId ?? undefined,
         version: i.version,
         status: i.status,
@@ -120,6 +125,25 @@ export async function buildCanonSnapshot(
         votesAbstain: 0,
         votedBy: {},
       })),
+      combatCallDetails: callDetailRows
+        .filter((d) => exportedItemIds.has(d.itemId))
+        .map((d) => ({
+          itemId: d.itemId,
+          name: d.name,
+          damageOrDuration: d.damageOrDuration,
+          damageOrDurationEn: d.damageOrDurationEn,
+          callType: d.callType,
+          mindAffecting: d.mindAffecting,
+          sortOrder: d.sortOrder,
+        })),
+      gameSignalDetails: signalDetailRows
+        .filter((d) => exportedItemIds.has(d.itemId))
+        .map((d) => ({
+          itemId: d.itemId,
+          name: d.name,
+          whoCanCall: d.whoCanCall,
+          sortOrder: d.sortOrder,
+        })),
     },
   };
 }
@@ -277,7 +301,6 @@ export function validateCanonSnapshotPayload(
           ? (i['itemKind'].trim() as RulesetItem['itemKind'])
           : 'rule',
       sourceBook: asNonEmptyString(i['sourceBook'], 'Core Rulebook') || 'Core Rulebook',
-      sourcePage: asNonEmptyString(i['sourcePage']) || undefined,
       version: asNonEmptyString(i['version'], 'V06') || 'V06',
       status,
       contentNl: typeof i['contentNl'] === 'string' ? i['contentNl'] : '',
@@ -289,6 +312,49 @@ export function validateCanonSnapshotPayload(
       votesAgainst: 0,
       votesAbstain: 0,
       votedBy: {},
+    });
+  }
+
+  const rawCallDetails = Array.isArray(data['combatCallDetails']) ? data['combatCallDetails'] : [];
+  const combatCallDetails: CombatCallDetailSnapshot[] = [];
+  for (const entry of rawCallDetails) {
+    if (!entry || typeof entry !== 'object') continue;
+    const d = entry as Record<string, unknown>;
+    const itemId = asNonEmptyString(d['itemId']);
+    const name = asNonEmptyString(d['name']);
+    const callTypeRaw = d['callType'];
+    const callType: CombatCall['type'] =
+      callTypeRaw === 'Direct' ||
+      callTypeRaw === 'Enchantment' ||
+      callTypeRaw === 'Modifier' ||
+      callTypeRaw === 'Response'
+        ? callTypeRaw
+        : 'Direct';
+    if (!itemId || !name) continue;
+    combatCallDetails.push({
+      itemId,
+      name,
+      damageOrDuration: asNonEmptyString(d['damageOrDuration']),
+      damageOrDurationEn: asNonEmptyString(d['damageOrDurationEn']),
+      callType,
+      mindAffecting: Boolean(d['mindAffecting']),
+      sortOrder: typeof d['sortOrder'] === 'number' && Number.isFinite(d['sortOrder']) ? d['sortOrder'] : 0,
+    });
+  }
+
+  const rawSignalDetails = Array.isArray(data['gameSignalDetails']) ? data['gameSignalDetails'] : [];
+  const gameSignalDetails: GameSignalDetailSnapshot[] = [];
+  for (const entry of rawSignalDetails) {
+    if (!entry || typeof entry !== 'object') continue;
+    const d = entry as Record<string, unknown>;
+    const itemId = asNonEmptyString(d['itemId']);
+    const name = asNonEmptyString(d['name']);
+    if (!itemId || !name) continue;
+    gameSignalDetails.push({
+      itemId,
+      name,
+      whoCanCall: asNonEmptyString(d['whoCanCall']),
+      sortOrder: typeof d['sortOrder'] === 'number' && Number.isFinite(d['sortOrder']) ? d['sortOrder'] : 0,
     });
   }
 
@@ -304,6 +370,8 @@ export function validateCanonSnapshotPayload(
         versions,
         changelogs,
         items,
+        ...(combatCallDetails.length > 0 ? { combatCallDetails } : {}),
+        ...(gameSignalDetails.length > 0 ? { gameSignalDetails } : {}),
       },
     },
   };
@@ -475,8 +543,6 @@ export async function applyCanonSnapshot(
         category: item.category,
         itemKind: item.itemKind ?? 'rule',
         sourceBook: item.sourceBook,
-        sourceId: slugifySourceId(item.sourceBook),
-        sourcePage: item.sourcePage ?? null,
         importBatchId: null,
         version: item.version,
         // All imports always land as Draft for review before promotion.
@@ -511,12 +577,11 @@ export async function applyCanonSnapshot(
   const cleanBatchLabel = (batchLabel?.trim() || 'Canon Snapshot Import').slice(0, 120);
   summary.importBatchId = importBatchId;
 
-  const sourceTitleSet = new Set<string>();
-  for (const item of itemsToInsert) {
-    if (item.sourceBook?.trim()) sourceTitleSet.add(item.sourceBook.trim());
-  }
-  for (const { incoming } of itemsToUpdate) {
-    if (incoming.sourceBook?.trim()) sourceTitleSet.add(incoming.sourceBook.trim());
+  const resolvedItemIdMap = new Map<string, string>();
+  for (const item of snapshot.data.items) {
+    const match =
+      itemById.get(item.id) ?? itemByCodeVersion.get(itemKey(item.code, item.version));
+    resolvedItemIdMap.set(item.id, match ? match.id : item.id);
   }
 
   await db.transaction(async (tx) => {
@@ -531,21 +596,6 @@ export async function applyCanonSnapshot(
       itemsSkipped: summary.itemsSkipped,
       createdAt: stamp,
     });
-
-    if (sourceTitleSet.size > 0) {
-      await tx
-        .insert(sourceDocumentsTable)
-        .values(
-          Array.from(sourceTitleSet).map((title) => ({
-            id: slugifySourceId(title),
-            title,
-            version: null,
-            notes: `Registered via import batch "${cleanBatchLabel}".`,
-            createdAt: importDate,
-          }))
-        )
-        .onConflictDoNothing();
-    }
 
     if (rolesToInsert.length > 0) {
       await tx.insert(roleDefinitionsTable).values(rolesToInsert).onConflictDoNothing();
@@ -630,8 +680,6 @@ export async function applyCanonSnapshot(
             category: incoming.category,
             itemKind: incoming.itemKind ?? existing.itemKind,
             sourceBook: incoming.sourceBook,
-            sourceId: slugifySourceId(incoming.sourceBook),
-            sourcePage: incoming.sourcePage ?? existing.sourcePage,
             importBatchId,
             version: incoming.version,
             status: 'Draft',
@@ -673,6 +721,82 @@ export async function applyCanonSnapshot(
           revertedBy: null,
           revertReason: null,
         });
+      }
+    }
+
+    if (snapshot.data.combatCallDetails?.length) {
+      for (const detail of snapshot.data.combatCallDetails) {
+        const targetItemId = resolvedItemIdMap.get(detail.itemId) ?? detail.itemId;
+        const [exists] = await tx
+          .select({ id: rulesetItemsTable.id })
+          .from(rulesetItemsTable)
+          .where(eq(rulesetItemsTable.id, targetItemId));
+        if (!exists) continue;
+        const values = {
+          itemId: targetItemId,
+          name: detail.name,
+          damageOrDuration: detail.damageOrDuration,
+          damageOrDurationEn: detail.damageOrDurationEn,
+          callType: detail.callType,
+          mindAffecting: detail.mindAffecting,
+          sortOrder: detail.sortOrder,
+        };
+        if (mode === 'upsert') {
+          await tx
+            .insert(combatCallDetailsTable)
+            .values(values)
+            .onConflictDoUpdate({
+              target: combatCallDetailsTable.itemId,
+              set: {
+                name: values.name,
+                damageOrDuration: values.damageOrDuration,
+                damageOrDurationEn: values.damageOrDurationEn,
+                callType: values.callType,
+                mindAffecting: values.mindAffecting,
+                sortOrder: values.sortOrder,
+              },
+            });
+        } else {
+          await tx
+            .insert(combatCallDetailsTable)
+            .values(values)
+            .onConflictDoNothing({ target: combatCallDetailsTable.itemId });
+        }
+      }
+    }
+
+    if (snapshot.data.gameSignalDetails?.length) {
+      for (const detail of snapshot.data.gameSignalDetails) {
+        const targetItemId = resolvedItemIdMap.get(detail.itemId) ?? detail.itemId;
+        const [exists] = await tx
+          .select({ id: rulesetItemsTable.id })
+          .from(rulesetItemsTable)
+          .where(eq(rulesetItemsTable.id, targetItemId));
+        if (!exists) continue;
+        const values = {
+          itemId: targetItemId,
+          name: detail.name,
+          whoCanCall: detail.whoCanCall,
+          sortOrder: detail.sortOrder,
+        };
+        if (mode === 'upsert') {
+          await tx
+            .insert(gameSignalDetailsTable)
+            .values(values)
+            .onConflictDoUpdate({
+              target: gameSignalDetailsTable.itemId,
+              set: {
+                name: values.name,
+                whoCanCall: values.whoCanCall,
+                sortOrder: values.sortOrder,
+              },
+            });
+        } else {
+          await tx
+            .insert(gameSignalDetailsTable)
+            .values(values)
+            .onConflictDoNothing({ target: gameSignalDetailsTable.itemId });
+        }
       }
     }
   });

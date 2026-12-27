@@ -347,8 +347,6 @@ export interface RulesetItem {
   category: RuleCategory;
   itemKind?: RuleItemKind;
   sourceBook: string;
-  sourceId?: string;
-  sourcePage?: string;
   importBatchId?: string;
   version: string;
   status: RuleStatus;
@@ -456,6 +454,9 @@ export interface PeopleInfo {
 }
 
 export interface CombatCall {
+  itemId?: string;
+  code?: string;
+  status?: RuleStatus;
   name: string;
   damageOrDuration: string;
   damageOrDurationEn: string;
@@ -466,6 +467,9 @@ export interface CombatCall {
 }
 
 export interface GameSignal {
+  itemId?: string;
+  code?: string;
+  status?: RuleStatus;
   name: string;
   whoCanCall: string;
   descriptionNl: string;
@@ -526,6 +530,23 @@ export interface ImbueInscription {
 
 export type CanonImportMode = 'additive' | 'upsert';
 
+export interface CombatCallDetailSnapshot {
+  itemId: string;
+  name: string;
+  damageOrDuration: string;
+  damageOrDurationEn: string;
+  callType: CombatCall['type'];
+  mindAffecting: boolean;
+  sortOrder: number;
+}
+
+export interface GameSignalDetailSnapshot {
+  itemId: string;
+  name: string;
+  whoCanCall: string;
+  sortOrder: number;
+}
+
 export interface CodexCanonSnapshot {
   schemaVersion: 1;
   exportedAt: string;
@@ -536,6 +557,8 @@ export interface CodexCanonSnapshot {
     versions: RulesetVersion[];
     changelogs: RulesetChangelog[];
     items: RulesetItem[];
+    combatCallDetails?: CombatCallDetailSnapshot[];
+    gameSignalDetails?: GameSignalDetailSnapshot[];
   };
 }
 

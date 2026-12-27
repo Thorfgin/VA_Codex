@@ -1,5 +1,6 @@
 import { boolean, integer, jsonb, pgTable, text } from 'drizzle-orm/pg-core';
 import type {
+  CombatCall,
   Permission,
   RevisionChangeType,
   Role,
@@ -17,14 +18,6 @@ export const ruleCategoriesTable = pgTable('rule_categories', {
   labelEn: text('label_en').notNull(),
   sortOrder: integer('sort_order').notNull().default(0),
   isSystem: boolean('is_system').notNull().default(true),
-});
-
-export const sourceDocumentsTable = pgTable('source_documents', {
-  id: text('id').primaryKey(),
-  title: text('title').notNull().unique(),
-  version: text('version'),
-  notes: text('notes'),
-  createdAt: text('created_at').notNull(),
 });
 
 export const importBatchesTable = pgTable('import_batches', {
@@ -87,8 +80,6 @@ export const rulesetItemsTable = pgTable('ruleset_items', {
   category: text('category').$type<RuleCategory>().notNull(),
   itemKind: text('item_kind').$type<RuleItemKind>().notNull().default('rule'),
   sourceBook: text('source_book').notNull(),
-  sourceId: text('source_id'),
-  sourcePage: text('source_page'),
   importBatchId: text('import_batch_id'),
   version: text('version').notNull(),
   status: text('status').$type<RuleStatus>().notNull(),
@@ -102,6 +93,27 @@ export const rulesetItemsTable = pgTable('ruleset_items', {
   votesAgainst: integer('votes_against').notNull().default(0),
   votesAbstain: integer('votes_abstain').notNull().default(0),
   votedBy: jsonb('voted_by').$type<Record<string, 'for' | 'against' | 'abstain'>>().notNull(),
+});
+
+export const combatCallDetailsTable = pgTable('combat_call_details', {
+  itemId: text('item_id')
+    .primaryKey()
+    .references(() => rulesetItemsTable.id, { onDelete: 'cascade' }),
+  name: text('name').notNull(),
+  damageOrDuration: text('damage_or_duration').notNull(),
+  damageOrDurationEn: text('damage_or_duration_en').notNull(),
+  callType: text('call_type').$type<CombatCall['type']>().notNull(),
+  mindAffecting: boolean('mind_affecting').notNull().default(false),
+  sortOrder: integer('sort_order').notNull().default(0),
+});
+
+export const gameSignalDetailsTable = pgTable('game_signal_details', {
+  itemId: text('item_id')
+    .primaryKey()
+    .references(() => rulesetItemsTable.id, { onDelete: 'cascade' }),
+  name: text('name').notNull(),
+  whoCanCall: text('who_can_call').notNull(),
+  sortOrder: integer('sort_order').notNull().default(0),
 });
 
 export const itemRevisionsTable = pgTable('item_revisions', {

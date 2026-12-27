@@ -54,6 +54,8 @@ import {
   formatSkillEnLabel,
 } from './RuleDetailModals';
 import {
+  CombatCall,
+  GameSignal,
   ItemRevision,
   RuleCategory,
   RoleDefinition,
@@ -130,6 +132,8 @@ export type RulesSubTab =
 
 interface RulesKnowledgeBaseProps {
   items: RulesetItem[];
+  combatCalls?: CombatCall[];
+  gameSignals?: GameSignal[];
   revisions?: ItemRevision[];
   currentUser: User | null;
   roleDefinitions?: RoleDefinition[];
@@ -449,6 +453,8 @@ function recipeUsesMaterial(cost: string, materialName: string): boolean {
 
 export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
   items,
+  combatCalls = COMBAT_CALLS,
+  gameSignals = GAME_SIGNALS,
   revisions = [],
   currentUser,
   roleDefinitions,
@@ -1955,7 +1961,7 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
 
   const filteredCalls = useMemo(() => {
     const q = callSearch.trim().toLowerCase();
-    return COMBAT_CALLS.filter((c) => {
+    return combatCalls.filter((c) => {
       if (callType !== 'All' && c.type !== callType) return false;
       if (!q) return true;
       return (
@@ -1964,7 +1970,7 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
         c.descriptionEn.toLowerCase().includes(q)
       );
     });
-  }, [callSearch, callType]);
+  }, [combatCalls, callSearch, callType]);
 
   const callsRuleItem = useMemo(() => {
     return items.find((i) => i.code === 'VA-CORE-04') ?? items.find((i) => i.category === 'Spelregels') ?? items[0];
@@ -3403,7 +3409,7 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
           <div className="space-y-3">
             <h2 className="font-serif text-2xl font-semibold text-[#1C1917]">Safety &amp; Field Signals</h2>
             <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-              {GAME_SIGNALS.map((sig) => {
+              {gameSignals.map((sig) => {
                 const specificRule = findSpecificRuleItem(sig.name, inspectableItems);
                 const isCommittee = Boolean(currentUser?.roles.includes('Committee'));
                 const hasProposal = specificRule && (specificRule.status === 'Under Review' || specificRule.status === 'Draft');

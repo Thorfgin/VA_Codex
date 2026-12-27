@@ -159,9 +159,10 @@ Configure per environment (**Production** vs. **Preview**)—never commit `.env`
 
 ### Phase 4 — Clean Schema & Category-by-Category Data Migration (Preview-First)
 - [x] **Additive Canon Sync & Snapshot Export/Import:** Add non-destructive additive seeding (`ON CONFLICT DO NOTHING`) plus an **Admin Canon Snapshot Export / Import (JSON)** flow so the full verified dataset built on **Preview (`development`)** can be promoted cleanly into **Production (`main`)** without overwriting live users or deleting existing records.
-- [x] **Tracking Foundation & Draft-First Imports:** Add `rule_categories`, `source_documents`, and `import_batches` tables plus `item_kind`, `source_id`, `source_page`, and `import_batch_id` on `ruleset_items` (and unique `(code, version)` index when duplicate-free). All snapshot imports now land as **`Draft`** for Committee review.
+- [x] **Tracking Foundation & Draft-First Imports:** Add `rule_categories` and `import_batches` tables plus `item_kind` and `import_batch_id` on `ruleset_items` (and unique `(code, version)` index when duplicate-free). Removed external `source_documents` tracking since source documents are generated from Codex. All snapshot imports land as **`Draft`** for Committee review.
 - [ ] **Category-by-Category Table Migration (Same Committee Workbench):** Migrate each bundled page catalog one at a time into typed detail tables linked 1-to-1 to `ruleset_items` (so every skill, combat call, spell definition, herb, alchemy recipe, crafting material/recipe, imbue, land, and people shares the same voting, commenting, and revision workflow):
-  - `skill_details`, `combat_call_details` / `game_signal_details`, `spell_definition_details`, `herb_details`, `alchemy_recipe_details`, `crafting_material_details`, `crafting_recipe_details`, `imbue_details`, `land_details`, `people_details`.
+  - [x] **Calls & Signals** (`combat_call_details`, `game_signal_details` — 24 Combat Calls + 5 Game Signals stored in PostgreSQL and read back into both the Item list and Calls & Signals view).
+  - [ ] Remaining: `skill_details`, `spell_definition_details`, `herb_details`, `alchemy_recipe_details`, `crafting_material_details`, `crafting_recipe_details`, `imbue_details`, `land_details`, `people_details`.
 - [ ] **Multi-Select Status Mover & Production Promotion:** Add bulk `Draft` → `Under Review` / `Published` transitions in the Workbench, verify the full Preview dataset, merge `development` → `main` on GitHub, and promote via Canon Snapshot import.
 - [ ] *(Later)* Stepwise PDF ingestion into the finalized tables.
 

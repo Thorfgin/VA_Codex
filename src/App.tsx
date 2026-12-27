@@ -1,7 +1,9 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
+  CombatCall,
   CommitteeComment,
   DEFAULT_ROLE_DEFINITIONS,
+  GameSignal,
   ItemRevision,
   Permission,
   Role,
@@ -21,6 +23,8 @@ import {
   isItemOwner,
 } from './types';
 import {
+  COMBAT_CALLS,
+  GAME_SIGNALS,
   INITIAL_ITEM_REVISIONS,
   INITIAL_RULESET_CHANGELOGS,
   INITIAL_RULES_ITEMS,
@@ -58,6 +62,8 @@ interface AppState {
   versions: RulesetVersion[];
   changelogs: RulesetChangelog[];
   items: RulesetItem[];
+  combatCalls: CombatCall[];
+  gameSignals: GameSignal[];
   comments: CommitteeComment[];
   revisions: ItemRevision[];
   roleDefinitions: RoleDefinition[];
@@ -81,6 +87,8 @@ function createInitialState(): AppState {
     items: INITIAL_RULES_ITEMS.filter((item) =>
       canInspectItem(item, null, DEFAULT_ROLE_DEFINITIONS, INITIAL_ITEM_REVISIONS)
     ),
+    combatCalls: COMBAT_CALLS,
+    gameSignals: GAME_SIGNALS,
     comments: [],
     revisions: [],
     roleDefinitions: DEFAULT_ROLE_DEFINITIONS,
@@ -176,6 +184,8 @@ export default function App() {
             ? data.changelogs
             : INITIAL_RULESET_CHANGELOGS,
         items: Array.isArray(data.items) ? data.items : [],
+        combatCalls: Array.isArray(data.combatCalls) ? data.combatCalls : COMBAT_CALLS,
+        gameSignals: Array.isArray(data.gameSignals) ? data.gameSignals : GAME_SIGNALS,
         comments: Array.isArray(data.comments) ? data.comments : [],
         revisions: Array.isArray(data.revisions) ? data.revisions : [],
         roleDefinitions:
@@ -1030,6 +1040,8 @@ export default function App() {
             {activeTab === 'rules' && (
               <RulesKnowledgeBase
                 items={state.items}
+                combatCalls={state.combatCalls}
+                gameSignals={state.gameSignals}
                 revisions={state.revisions}
                 currentUser={currentUser}
                 roleDefinitions={state.roleDefinitions}
