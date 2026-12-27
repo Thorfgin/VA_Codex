@@ -4,11 +4,40 @@ import type {
   RevisionChangeType,
   Role,
   RuleCategory,
+  RuleItemKind,
   RuleStatus,
   RulesetChangelog,
   RulesetItem,
   UserStatus,
 } from '../types.js';
+
+export const ruleCategoriesTable = pgTable('rule_categories', {
+  slug: text('slug').primaryKey(),
+  labelNl: text('label_nl').notNull(),
+  labelEn: text('label_en').notNull(),
+  sortOrder: integer('sort_order').notNull().default(0),
+  isSystem: boolean('is_system').notNull().default(true),
+});
+
+export const sourceDocumentsTable = pgTable('source_documents', {
+  id: text('id').primaryKey(),
+  title: text('title').notNull().unique(),
+  version: text('version'),
+  notes: text('notes'),
+  createdAt: text('created_at').notNull(),
+});
+
+export const importBatchesTable = pgTable('import_batches', {
+  id: text('id').primaryKey(),
+  label: text('label').notNull(),
+  mode: text('mode').notNull(),
+  importedById: text('imported_by_id').notNull(),
+  importedByName: text('imported_by_name').notNull(),
+  itemsAdded: integer('items_added').notNull().default(0),
+  itemsUpdated: integer('items_updated').notNull().default(0),
+  itemsSkipped: integer('items_skipped').notNull().default(0),
+  createdAt: text('created_at').notNull(),
+});
 
 export const roleDefinitionsTable = pgTable('role_definitions', {
   name: text('name').primaryKey(),
@@ -56,7 +85,11 @@ export const rulesetItemsTable = pgTable('ruleset_items', {
   titleNl: text('title_nl').notNull(),
   titleEn: text('title_en').notNull(),
   category: text('category').$type<RuleCategory>().notNull(),
+  itemKind: text('item_kind').$type<RuleItemKind>().notNull().default('rule'),
   sourceBook: text('source_book').notNull(),
+  sourceId: text('source_id'),
+  sourcePage: text('source_page'),
+  importBatchId: text('import_batch_id'),
   version: text('version').notNull(),
   status: text('status').$type<RuleStatus>().notNull(),
   contentNl: text('content_nl').notNull(),

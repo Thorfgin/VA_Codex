@@ -146,6 +146,7 @@ export const CanonSyncPanel: React.FC<CanonSyncPanelProps> = ({
           snapshot: parsedSnapshot,
           mode: importMode,
           dryRun: false,
+          batchLabel: selectedFileName ?? 'Canon Snapshot Import',
         }),
       });
       const payload = (await res.json().catch(() => ({}))) as {
@@ -299,7 +300,7 @@ export const CanonSyncPanel: React.FC<CanonSyncPanelProps> = ({
               </h2>
             </div>
             <p className="text-xs leading-relaxed text-[#444444]">
-              Load a snapshot JSON file exported from Preview or another Codex environment. A dry-run diff runs automatically before anything is written.
+              Load a snapshot JSON file exported from Preview or another Codex environment. Every imported item lands as <span className="font-mono font-semibold text-[#1C1917]">Draft</span> in a tracked <span className="font-mono">import_batches</span> record, with a dry-run diff before anything is written.
             </p>
           </div>
 

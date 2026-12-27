@@ -17,13 +17,16 @@ import {
   User,
 } from '../../src/types.js';
 import {
+  importBatchesTable,
   itemRevisionsTable,
   roleDefinitionsTable,
   rulesetChangelogsTable,
   rulesetItemsTable,
   rulesetVersionsTable,
+  sourceDocumentsTable,
 } from '../../src/db/schema.js';
 import type { CodexDatabase } from '../db/client.js';
+import { slugifySourceId } from '../db/init.js';
 
 const MAX_ITEMS = 5000;
 const MAX_META_ROWS = 250;
@@ -100,7 +103,11 @@ export async function buildCanonSnapshot(
         titleNl: i.titleNl,
         titleEn: i.titleEn,
         category: i.category,
+        itemKind: i.itemKind,
         sourceBook: i.sourceBook,
+        sourceId: i.sourceId ?? undefined,
+        sourcePage: i.sourcePage ?? undefined,
+        importBatchId: i.importBatchId ?? undefined,
         version: i.version,
         status: i.status,
         contentNl: i.contentNl,
@@ -265,7 +272,12 @@ export function validateCanonSnapshotPayload(
       titleNl,
       titleEn: asNonEmptyString(i['titleEn'], titleNl) || titleNl,
       category,
+      itemKind:
+        typeof i['itemKind'] === 'string' && i['itemKind'].trim()
+          ? (i['itemKind'].trim() as RulesetItem['itemKind'])
+          : 'rule',
       sourceBook: asNonEmptyString(i['sourceBook'], 'Core Rulebook') || 'Core Rulebook',
+      sourcePage: asNonEmptyString(i['sourcePage']) || undefined,
       version: asNonEmptyString(i['version'], 'V06') || 'V06',
       status,
       contentNl: typeof i['contentNl'] === 'string' ? i['contentNl'] : '',
@@ -308,9 +320,10 @@ export async function applyCanonSnapshot(
     mode: CanonImportMode;
     dryRun: boolean;
     actor: User;
+    batchLabel?: string;
   }
 ): Promise<CanonImportSummary> {
-  const { mode, dryRun, actor } = options;
+  const { mode, dryRun, actor, batchLabel } = options;
 
   const [existingRoles, existingVersions, existingChangelogs, existingItems] = await Promise.all([
     db.select().from(roleDefinitionsTable),
@@ -460,9 +473,14 @@ export async function applyCanonSnapshot(
         titleNl: item.titleNl,
         titleEn: item.titleEn,
         category: item.category,
+        itemKind: item.itemKind ?? 'rule',
         sourceBook: item.sourceBook,
+        sourceId: slugifySourceId(item.sourceBook),
+        sourcePage: item.sourcePage ?? null,
+        importBatchId: null,
         version: item.version,
-        status: item.status,
+        // All imports always land as Draft for review before promotion.
+        status: 'Draft',
         contentNl: item.contentNl,
         contentEn: item.contentEn,
         tags: item.tags,
@@ -489,8 +507,46 @@ export async function applyCanonSnapshot(
 
   const stamp = nowStamp();
   const importDate = new Date().toISOString().slice(0, 10);
+  const importBatchId = `batch-${crypto.randomUUID().slice(0, 12)}`;
+  const cleanBatchLabel = (batchLabel?.trim() || 'Canon Snapshot Import').slice(0, 120);
+  summary.importBatchId = importBatchId;
+
+  const sourceTitleSet = new Set<string>();
+  for (const item of itemsToInsert) {
+    if (item.sourceBook?.trim()) sourceTitleSet.add(item.sourceBook.trim());
+  }
+  for (const { incoming } of itemsToUpdate) {
+    if (incoming.sourceBook?.trim()) sourceTitleSet.add(incoming.sourceBook.trim());
+  }
 
   await db.transaction(async (tx) => {
+    await tx.insert(importBatchesTable).values({
+      id: importBatchId,
+      label: cleanBatchLabel,
+      mode,
+      importedById: actor.id,
+      importedByName: actor.name,
+      itemsAdded: summary.itemsAdded,
+      itemsUpdated: summary.itemsUpdated,
+      itemsSkipped: summary.itemsSkipped,
+      createdAt: stamp,
+    });
+
+    if (sourceTitleSet.size > 0) {
+      await tx
+        .insert(sourceDocumentsTable)
+        .values(
+          Array.from(sourceTitleSet).map((title) => ({
+            id: slugifySourceId(title),
+            title,
+            version: null,
+            notes: `Registered via import batch "${cleanBatchLabel}".`,
+            createdAt: importDate,
+          }))
+        )
+        .onConflictDoNothing();
+    }
+
     if (rolesToInsert.length > 0) {
       await tx.insert(roleDefinitionsTable).values(rolesToInsert).onConflictDoNothing();
     }
@@ -522,9 +578,13 @@ export async function applyCanonSnapshot(
     }
 
     if (itemsToInsert.length > 0) {
-      await tx.insert(rulesetItemsTable).values(itemsToInsert).onConflictDoNothing();
+      const preparedInserts = itemsToInsert.map((item) => ({
+        ...item,
+        importBatchId,
+      }));
+      await tx.insert(rulesetItemsTable).values(preparedInserts).onConflictDoNothing();
       await tx.insert(itemRevisionsTable).values(
-        itemsToInsert.map((item) => ({
+        preparedInserts.map((item) => ({
           id: `rev-${crypto.randomUUID().slice(0, 12)}`,
           itemId: item.id,
           itemCode: item.code,
@@ -532,7 +592,7 @@ export async function applyCanonSnapshot(
           rulesetVersion: item.version,
           revisionNumber: 1,
           changeType: 'Created' as const,
-          summary: `Imported canon item (${item.code}) via Admin snapshot.`,
+          summary: `Imported as Draft (${item.code}) in batch "${cleanBatchLabel}".`,
           beforeValue: null,
           afterValue: item.contentNl,
           previousSnapshot: null,
@@ -568,9 +628,13 @@ export async function applyCanonSnapshot(
             titleNl: incoming.titleNl,
             titleEn: incoming.titleEn,
             category: incoming.category,
+            itemKind: incoming.itemKind ?? existing.itemKind,
             sourceBook: incoming.sourceBook,
+            sourceId: slugifySourceId(incoming.sourceBook),
+            sourcePage: incoming.sourcePage ?? existing.sourcePage,
+            importBatchId,
             version: incoming.version,
-            status: incoming.status,
+            status: 'Draft',
             contentNl: incoming.contentNl,
             contentEn: incoming.contentEn,
             tags: incoming.tags,
@@ -590,7 +654,7 @@ export async function applyCanonSnapshot(
           rulesetVersion: incoming.version,
           revisionNumber: nextRev,
           changeType: 'Content Edit',
-          summary: `Updated canon item (${incoming.code}) via Admin snapshot.`,
+          summary: `Updated as Draft (${incoming.code}) in batch "${cleanBatchLabel}".`,
           beforeValue: existing.contentNl,
           afterValue: incoming.contentNl,
           previousSnapshot: {

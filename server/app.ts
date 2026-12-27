@@ -103,7 +103,11 @@ function mapDbItem(row: typeof rulesetItemsTable.$inferSelect): RulesetItem {
     titleNl: row.titleNl,
     titleEn: row.titleEn,
     category: row.category,
+    itemKind: row.itemKind,
     sourceBook: row.sourceBook,
+    sourceId: row.sourceId ?? undefined,
+    sourcePage: row.sourcePage ?? undefined,
+    importBatchId: row.importBatchId ?? undefined,
     version: row.version,
     status: row.status,
     contentNl: row.contentNl,
@@ -1534,10 +1538,12 @@ export function createApp() {
       snapshot?: unknown;
       mode?: unknown;
       dryRun?: unknown;
+      batchLabel?: unknown;
     };
 
     const mode = body.mode === 'upsert' ? 'upsert' : 'additive';
     const dryRun = Boolean(body.dryRun);
+    const batchLabel = typeof body.batchLabel === 'string' ? body.batchLabel : undefined;
 
     const validated = validateCanonSnapshotPayload(body.snapshot);
     if (!validated.ok) {
@@ -1549,6 +1555,7 @@ export function createApp() {
       mode,
       dryRun,
       actor: ctx.user,
+      batchLabel,
     });
     res.json({ ok: true, summary });
   });

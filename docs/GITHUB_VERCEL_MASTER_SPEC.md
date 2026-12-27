@@ -157,10 +157,13 @@ Configure per environment (**Production** vs. **Preview**)—never commit `.env`
 - [x] *(Vercel + Neon Dashboard)* Connect separate **Preview** (`development`) and **Production** (`main`) Neon `DATABASE_URL` / `VA_CODEX_DATABASE_URL` values in Vercel Environment Variables.
 - [x] *(Google Cloud + Vercel Dashboard)* Create Google OAuth Web Client credentials with Vercel callback URLs, set `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `ADMIN_BOOTSTRAP_EMAIL`, and `AUTH_SESSION_SECRET` in Vercel, and test live Google Sign-In on `development` Preview.
 
-### Phase 4 — Full Ruleset Expansion & Stepwise PDF Ingestion (Preview-First)
-- [x] **Additive Canon Sync & Snapshot Export/Import:** Add non-destructive additive seeding (`ON CONFLICT DO NOTHING`) plus an **Admin Canon Snapshot Export / Import (JSON)** flow (or curated Neon SQL dump excluding test `users`/`user_sessions`) so the full verified dataset built on **Preview (`development`)** can be promoted cleanly into **Production (`main`)** without overwriting live users or deleting existing records.
-- [ ] **Stepwise PDF Ingestion on Preview (`development`):** Extract and structure rules from each source PDF (Core Rulebook, Magic & Spells, Skills & Skill Points, Alchemy & Herbs, Crafting & Imbues, Lands & Peoples) in `NL`/`EN`, adjusting schemas/UI as needed and testing everything on the Preview branch first.
-- [ ] **Catalog Unification & Production Promotion:** Migrate remaining static reference catalogs (`src/data/skills.ts`, `src/data/spellTypes.ts`, `src/data/skillPoints.ts`, herbs/recipes/imbues/lore) into PostgreSQL where needed, then merge `development` → `main` on GitHub and import the verified canon snapshot into Production.
+### Phase 4 — Clean Schema & Category-by-Category Data Migration (Preview-First)
+- [x] **Additive Canon Sync & Snapshot Export/Import:** Add non-destructive additive seeding (`ON CONFLICT DO NOTHING`) plus an **Admin Canon Snapshot Export / Import (JSON)** flow so the full verified dataset built on **Preview (`development`)** can be promoted cleanly into **Production (`main`)** without overwriting live users or deleting existing records.
+- [x] **Tracking Foundation & Draft-First Imports:** Add `rule_categories`, `source_documents`, and `import_batches` tables plus `item_kind`, `source_id`, `source_page`, and `import_batch_id` on `ruleset_items` (and unique `(code, version)` index when duplicate-free). All snapshot imports now land as **`Draft`** for Committee review.
+- [ ] **Category-by-Category Table Migration (Same Committee Workbench):** Migrate each bundled page catalog one at a time into typed detail tables linked 1-to-1 to `ruleset_items` (so every skill, combat call, spell definition, herb, alchemy recipe, crafting material/recipe, imbue, land, and people shares the same voting, commenting, and revision workflow):
+  - `skill_details`, `combat_call_details` / `game_signal_details`, `spell_definition_details`, `herb_details`, `alchemy_recipe_details`, `crafting_material_details`, `crafting_recipe_details`, `imbue_details`, `land_details`, `people_details`.
+- [ ] **Multi-Select Status Mover & Production Promotion:** Add bulk `Draft` → `Under Review` / `Published` transitions in the Workbench, verify the full Preview dataset, merge `development` → `main` on GitHub, and promote via Canon Snapshot import.
+- [ ] *(Later)* Stepwise PDF ingestion into the finalized tables.
 
 ### Phase 5 — Ongoing Operations
 - [ ] Enable Vercel Analytics / Speed Insights and error logging (e.g., Sentry) on Production.

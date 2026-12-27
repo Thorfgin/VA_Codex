@@ -11,12 +11,44 @@ import {
   committeeCommentsTable,
   itemRevisionsTable,
   roleDefinitionsTable,
+  ruleCategoriesTable,
   rulesetChangelogsTable,
   rulesetItemsTable,
   rulesetVersionsTable,
+  sourceDocumentsTable,
   usersTable,
 } from '../../src/db/schema.js';
 import { CodexDatabase, getPool } from './client.js';
+
+const CANONICAL_CATEGORIES = [
+  { slug: 'Spelregels', labelNl: 'Spelregels', labelEn: 'General Rules', sortOrder: 1 },
+  { slug: 'Armour', labelNl: 'Armour', labelEn: 'Armour', sortOrder: 2 },
+  { slug: 'Vaardigheden', labelNl: 'Vaardigheden', labelEn: 'Skills', sortOrder: 3 },
+  {
+    slug: 'Spreuken & Technieken',
+    labelNl: 'Spreuken & Technieken',
+    labelEn: 'Spells & Techniques',
+    sortOrder: 4,
+  },
+  { slug: 'Alchemie', labelNl: 'Alchemie', labelEn: 'Alchemy', sortOrder: 5 },
+  { slug: 'Ambacht & Imbues', labelNl: 'Ambacht & Imbues', labelEn: 'Crafting & Imbues', sortOrder: 6 },
+  {
+    slug: 'Landerijen & Legers',
+    labelNl: 'Landerijen & Legers',
+    labelEn: 'Lands & Armies',
+    sortOrder: 7,
+  },
+];
+
+export function slugifySourceId(title: string): string {
+  const slug = title
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 48);
+  return `src-${slug || 'general'}`;
+}
 
 const globalInit = globalThis as typeof globalThis & {
   __codexSchemaInitPromise?: Promise<void>;
@@ -136,7 +168,53 @@ async function runSchemaAndSeed(db: CodexDatabase): Promise<void> {
       changed_item_codes JSONB NOT NULL,
       highlights JSONB NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS rule_categories (
+      slug TEXT PRIMARY KEY,
+      label_nl TEXT NOT NULL,
+      label_en TEXT NOT NULL,
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      is_system BOOLEAN NOT NULL DEFAULT TRUE
+    );
+
+    CREATE TABLE IF NOT EXISTS source_documents (
+      id TEXT PRIMARY KEY,
+      title TEXT NOT NULL UNIQUE,
+      version TEXT,
+      notes TEXT,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS import_batches (
+      id TEXT PRIMARY KEY,
+      label TEXT NOT NULL,
+      mode TEXT NOT NULL,
+      imported_by_id TEXT NOT NULL,
+      imported_by_name TEXT NOT NULL,
+      items_added INTEGER NOT NULL DEFAULT 0,
+      items_updated INTEGER NOT NULL DEFAULT 0,
+      items_skipped INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL
+    );
+
+    ALTER TABLE ruleset_items ADD COLUMN IF NOT EXISTS item_kind TEXT NOT NULL DEFAULT 'rule';
+    ALTER TABLE ruleset_items ADD COLUMN IF NOT EXISTS source_id TEXT;
+    ALTER TABLE ruleset_items ADD COLUMN IF NOT EXISTS source_page TEXT;
+    ALTER TABLE ruleset_items ADD COLUMN IF NOT EXISTS import_batch_id TEXT;
   `);
+
+  await db
+    .insert(ruleCategoriesTable)
+    .values(
+      CANONICAL_CATEGORIES.map((c) => ({
+        slug: c.slug,
+        labelNl: c.labelNl,
+        labelEn: c.labelEn,
+        sortOrder: c.sortOrder,
+        isSystem: true,
+      }))
+    )
+    .onConflictDoNothing({ target: ruleCategoriesTable.slug });
 
   const [{ value: roleCount }] = await db
     .select({ value: count() })
@@ -286,6 +364,46 @@ async function runSchemaAndSeed(db: CodexDatabase): Promise<void> {
       status: 'Active',
       createdAt: new Date().toISOString().slice(0, 10),
     });
+  }
+
+  // Non-destructively backfill source_documents and link ruleset_items.source_id
+  const distinctSources = await pool.query<{ source_book: string }>(`
+    SELECT DISTINCT source_book FROM ruleset_items WHERE source_book IS NOT NULL AND trim(source_book) <> ''
+  `);
+  const today = new Date().toISOString().slice(0, 10);
+  if (distinctSources.rows.length > 0) {
+    await db
+      .insert(sourceDocumentsTable)
+      .values(
+        distinctSources.rows.map((r) => ({
+          id: slugifySourceId(r.source_book),
+          title: r.source_book.trim(),
+          version: null,
+          notes: 'Registered from existing ruleset entries.',
+          createdAt: today,
+        }))
+      )
+      .onConflictDoNothing();
+
+    await pool.query(`
+      UPDATE ruleset_items ri
+      SET source_id = sd.id
+      FROM source_documents sd
+      WHERE ri.source_id IS NULL AND trim(ri.source_book) = sd.title
+    `);
+  }
+
+  // Add unique index on (lower(code), lower(version)) only if no legacy duplicates exist
+  const dupCheck = await pool.query<{ cnt: string }>(`
+    SELECT count(*)::text AS cnt FROM (
+      SELECT lower(code), lower(version) FROM ruleset_items GROUP BY lower(code), lower(version) HAVING count(*) > 1
+    ) d
+  `);
+  if (dupCheck.rows[0]?.cnt === '0') {
+    await pool.query(`
+      CREATE UNIQUE INDEX IF NOT EXISTS ruleset_items_code_version_uidx
+      ON ruleset_items (lower(code), lower(version))
+    `);
   }
 }
 

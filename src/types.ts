@@ -325,13 +325,31 @@ export const ALL_RULE_CATEGORIES: RuleCategory[] = [
   'Landerijen & Legers',
 ];
 
+export type RuleItemKind =
+  | 'rule'
+  | 'skill'
+  | 'combat_call'
+  | 'game_signal'
+  | 'spell_definition'
+  | 'herb'
+  | 'alchemy_recipe'
+  | 'crafting_material'
+  | 'crafting_recipe'
+  | 'imbue'
+  | 'land'
+  | 'people';
+
 export interface RulesetItem {
   id: string;
   code: string;
   titleNl: string;
   titleEn: string;
   category: RuleCategory;
+  itemKind?: RuleItemKind;
   sourceBook: string;
+  sourceId?: string;
+  sourcePage?: string;
+  importBatchId?: string;
   version: string;
   status: RuleStatus;
   contentNl: string;
@@ -531,6 +549,7 @@ export interface CanonSyncResult {
 export interface CanonImportSummary {
   dryRun: boolean;
   mode: CanonImportMode;
+  importBatchId?: string;
   rolesAdded: number;
   rolesUpdated: number;
   rolesSkipped: number;
