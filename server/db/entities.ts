@@ -1,0 +1,536 @@
+import { and, eq } from 'drizzle-orm';
+import type {
+  CombatCall,
+  GameSignal,
+  RuleCategory,
+  RuleStatus,
+  RulesetItem,
+  User,
+} from '../../src/types.js';
+import {
+  DomainEntityType,
+  combatCallsTable,
+  entityTagsTable,
+  gameSignalsTable,
+  reviewVotesTable,
+  roleDefinitionsTable,
+  rulesTable,
+  rulesetVersionsTable,
+  tagsTable,
+  userRolesTable,
+  usersTable,
+} from '../../src/db/schema.js';
+import { slugifyTagId } from '../../src/data/callsSignalsSeed.js';
+import type { CodexDatabase } from './client.js';
+
+type DbExecutor = Pick<
+  CodexDatabase,
+  'select' | 'insert' | 'update' | 'delete'
+>;
+
+export function formatDateOnly(val: Date | string | null | undefined): string {
+  if (!val) return new Date().toISOString().slice(0, 10);
+  if (typeof val === 'string') return val.slice(0, 10);
+  return val.toISOString().slice(0, 10);
+}
+
+export function formatDateTimeStamp(val: Date | string | null | undefined): string {
+  const d = val ? (typeof val === 'string' ? new Date(val) : val) : new Date();
+  if (Number.isNaN(d.getTime())) {
+    return typeof val === 'string' ? val : new Date().toISOString().slice(0, 16).replace('T', ' ');
+  }
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}`;
+}
+
+export function entityKey(entityType: DomainEntityType, entityId: string): string {
+  return `${entityType}::${entityId}`;
+}
+
+export function parseCallMetaFromText(
+  contentNl: string,
+  contentEn: string,
+  fallback?: Partial<{
+    callType: CombatCall['type'];
+    damageOrDurationNl: string;
+    damageOrDurationEn: string;
+    mindAffecting: boolean;
+  }>
+): {
+  callType: CombatCall['type'];
+  damageOrDurationNl: string;
+  damageOrDurationEn: string;
+  mindAffecting: boolean;
+  descriptionNl: string;
+  descriptionEn: string;
+} {
+  const typeMatch = contentNl.match(/^Type:\s*(Direct|Enchantment|Modifier|Response)\s*$/im);
+  const dmgNlMatch = contentNl.match(/^Damage\/Duration:\s*(.+)$/im);
+  const dmgEnMatch = contentEn.match(/^Damage\/Duration:\s*(.+)$/im);
+
+  const stripMeta = (text: string) =>
+    text
+      .replace(/^Type:\s*.*\n?/gim, '')
+      .replace(/^Damage\/Duration:\s*.*\n?/gim, '')
+      .replace(/^\s+/, '');
+
+  const callType = (typeMatch?.[1] as CombatCall['type'] | undefined) ?? fallback?.callType ?? 'Direct';
+  return {
+    callType,
+    damageOrDurationNl: dmgNlMatch?.[1]?.trim() ?? fallback?.damageOrDurationNl ?? '',
+    damageOrDurationEn:
+      dmgEnMatch?.[1]?.trim() ??
+      dmgNlMatch?.[1]?.trim() ??
+      fallback?.damageOrDurationEn ??
+      '',
+    mindAffecting: fallback?.mindAffecting ?? false,
+    descriptionNl: typeMatch || dmgNlMatch ? stripMeta(contentNl) : contentNl,
+    descriptionEn: typeMatch || dmgEnMatch ? stripMeta(contentEn) : contentEn,
+  };
+}
+
+export function parseSignalMetaFromText(
+  contentNl: string,
+  contentEn: string,
+  fallback?: Partial<{ whoCanCall: string }>
+): {
+  whoCanCall: string;
+  descriptionNl: string;
+  descriptionEn: string;
+} {
+  const whoMatch = contentNl.match(/^Who can call:\s*(.+)$/im);
+  const stripMeta = (text: string) =>
+    text.replace(/^Who can call:\s*.*\n?/gim, '').replace(/^\s+/, '');
+  return {
+    whoCanCall: whoMatch?.[1]?.trim() ?? fallback?.whoCanCall ?? '',
+    descriptionNl: whoMatch ? stripMeta(contentNl) : contentNl,
+    descriptionEn: /^Who can call:/im.test(contentEn) ? stripMeta(contentEn) : contentEn,
+  };
+}
+
+export async function syncEntityTags(
+  db: DbExecutor,
+  entityType: DomainEntityType,
+  entityId: string,
+  rawTags: string[]
+): Promise<void> {
+  const cleaned = Array.from(
+    new Map(
+      rawTags
+        .map((t) => t.trim())
+        .filter(Boolean)
+        .map((t) => [slugifyTagId(t), t])
+    ).entries()
+  );
+
+  await db
+    .delete(entityTagsTable)
+    .where(
+      and(
+        eq(entityTagsTable.entityType, entityType),
+        eq(entityTagsTable.entityId, entityId)
+      )
+    );
+
+  if (cleaned.length === 0) return;
+
+  await db
+    .insert(tagsTable)
+    .values(cleaned.map(([id, name]) => ({ id, name })))
+    .onConflictDoNothing();
+
+  await db
+    .insert(entityTagsTable)
+    .values(cleaned.map(([tagId]) => ({ entityType, entityId, tagId })))
+    .onConflictDoNothing();
+}
+
+export async function resolveVersionId(
+  db: DbExecutor,
+  versionLabel: string
+): Promise<string> {
+  const trimmed = versionLabel.trim();
+  const rows = await db.select().from(rulesetVersionsTable);
+  const exact = rows.find(
+    (v) => v.version.toLowerCase() === trimmed.toLowerCase() || v.id === trimmed
+  );
+  if (exact) return exact.id;
+
+  const fallbackActive = rows.find((v) => v.status === 'Active') ?? rows[0];
+  if (!trimmed) {
+    if (!fallbackActive) {
+      throw new Error('No ruleset_versions exist in database.');
+    }
+    return fallbackActive.id;
+  }
+
+  // Create a version entry if a brand-new edition label is imported or requested
+  const id = `ver-${slugifyTagId(trimmed)}`;
+  await db
+    .insert(rulesetVersionsTable)
+    .values({
+      id,
+      version: trimmed,
+      title: `Edition ${trimmed}`,
+      status: trimmed.toLowerCase().includes('draft') ? 'Draft' : 'Archived',
+      releaseDate: new Date().toISOString().slice(0, 10),
+      summary: 'Created automatically for referenced ruleset edition.',
+      editorName: 'Codex System',
+    })
+    .onConflictDoNothing();
+
+  const updatedRows = await db.select().from(rulesetVersionsTable);
+  const created = updatedRows.find(
+    (v) => v.version.toLowerCase() === trimmed.toLowerCase() || v.id === id
+  );
+  return created?.id ?? fallbackActive.id;
+}
+
+export async function loadUsersWithRoles(db: CodexDatabase): Promise<User[]> {
+  const [userRows, roleRows] = await Promise.all([
+    db.select().from(usersTable),
+    db.select().from(userRolesTable),
+  ]);
+
+  const rolesByUser = new Map<string, string[]>();
+  for (const r of roleRows) {
+    const list = rolesByUser.get(r.userId) ?? [];
+    list.push(r.roleName);
+    rolesByUser.set(r.userId, list);
+  }
+
+  return userRows.map((u) => ({
+    id: u.id,
+    name: u.name,
+    email: u.email,
+    plin: u.plin ?? undefined,
+    roles: rolesByUser.get(u.id)?.length ? rolesByUser.get(u.id)! : ['Player'],
+    status: u.status,
+    createdAt: formatDateOnly(u.createdAt),
+    lastActive: u.lastActive ? formatDateOnly(u.lastActive) : undefined,
+  }));
+}
+
+export async function loadUserById(
+  db: CodexDatabase,
+  userId: string
+): Promise<User | null> {
+  const [userRow] = await db.select().from(usersTable).where(eq(usersTable.id, userId));
+  if (!userRow) return null;
+  const roles = await db
+    .select({ roleName: userRolesTable.roleName })
+    .from(userRolesTable)
+    .where(eq(userRolesTable.userId, userId));
+  return {
+    id: userRow.id,
+    name: userRow.name,
+    email: userRow.email,
+    plin: userRow.plin ?? undefined,
+    roles: roles.length > 0 ? roles.map((r) => r.roleName) : ['Player'],
+    status: userRow.status,
+    createdAt: formatDateOnly(userRow.createdAt),
+    lastActive: userRow.lastActive ? formatDateOnly(userRow.lastActive) : undefined,
+  };
+}
+
+export async function setUserRoles(
+  db: DbExecutor,
+  userId: string,
+  roles: string[]
+): Promise<string[]> {
+  const validRoleRows = await db.select({ name: roleDefinitionsTable.name }).from(roleDefinitionsTable);
+  const validSet = new Set(validRoleRows.map((r) => r.name));
+  let filtered = Array.from(new Set(roles.filter((r) => validSet.has(r))));
+  if (filtered.length === 0) {
+    filtered = validSet.has('Player') ? ['Player'] : validRoleRows.slice(0, 1).map((r) => r.name);
+  }
+
+  await db.delete(userRolesTable).where(eq(userRolesTable.userId, userId));
+  if (filtered.length > 0) {
+    await db
+      .insert(userRolesTable)
+      .values(filtered.map((roleName) => ({ userId, roleName })))
+      .onConflictDoNothing();
+  }
+  return filtered;
+}
+
+export interface LoadedDomainCatalog {
+  items: RulesetItem[];
+  combatCalls: CombatCall[];
+  gameSignals: GameSignal[];
+  entityTypeById: Map<string, DomainEntityType>;
+  versionLabelById: Map<string, string>;
+  rawRules: (typeof rulesTable.$inferSelect)[];
+  rawCalls: (typeof combatCallsTable.$inferSelect)[];
+  rawSignals: (typeof gameSignalsTable.$inferSelect)[];
+  tagsByEntity: Map<string, string[]>;
+}
+
+export async function loadDomainCatalog(db: CodexDatabase): Promise<LoadedDomainCatalog> {
+  const [versionRows, ruleRows, callRows, signalRows, tagRows, entityTagRows, voteRows] =
+    await Promise.all([
+      db.select().from(rulesetVersionsTable),
+      db.select().from(rulesTable),
+      db.select().from(combatCallsTable),
+      db.select().from(gameSignalsTable),
+      db.select().from(tagsTable),
+      db.select().from(entityTagsTable),
+      db.select().from(reviewVotesTable),
+    ]);
+
+  const versionLabelById = new Map(versionRows.map((v) => [v.id, v.version]));
+  const tagNameById = new Map(tagRows.map((t) => [t.id, t.name]));
+
+  const tagsByEntity = new Map<string, string[]>();
+  for (const et of entityTagRows) {
+    const tagName = tagNameById.get(et.tagId);
+    if (!tagName) continue;
+    const k = entityKey(et.entityType, et.entityId);
+    const list = tagsByEntity.get(k) ?? [];
+    list.push(tagName);
+    tagsByEntity.set(k, list);
+  }
+
+  const votesByEntity = new Map<
+    string,
+    {
+      votesFor: number;
+      votesAgainst: number;
+      votesAbstain: number;
+      votedBy: Record<string, 'for' | 'against' | 'abstain'>;
+    }
+  >();
+
+  for (const v of voteRows) {
+    const k = entityKey(v.entityType, v.entityId);
+    const entry = votesByEntity.get(k) ?? {
+      votesFor: 0,
+      votesAgainst: 0,
+      votesAbstain: 0,
+      votedBy: {},
+    };
+    entry.votedBy[v.userId] = v.vote;
+    if (v.vote === 'for') entry.votesFor += 1;
+    if (v.vote === 'against') entry.votesAgainst += 1;
+    if (v.vote === 'abstain') entry.votesAbstain += 1;
+    votesByEntity.set(k, entry);
+  }
+
+  const entityTypeById = new Map<string, DomainEntityType>();
+
+  const ruleItems: RulesetItem[] = ruleRows
+    .slice()
+    .sort((a, b) => a.sortOrder - b.sortOrder || a.code.localeCompare(b.code))
+    .map((row) => {
+      entityTypeById.set(row.id, 'rule');
+      const k = entityKey('rule', row.id);
+      const votes = votesByEntity.get(k);
+      return {
+        id: row.id,
+        code: row.code,
+        titleNl: row.titleNl,
+        titleEn: row.titleEn,
+        category: row.categorySlug as RuleCategory,
+        itemKind: 'rule',
+        sourceBook: row.sectionRef || 'Core Rulebook',
+        importBatchId: row.importBatchId ?? undefined,
+        version: versionLabelById.get(row.versionId) ?? row.versionId,
+        status: row.status,
+        contentNl: row.bodyNl,
+        contentEn: row.bodyEn,
+        tags: tagsByEntity.get(k) ?? [],
+        updatedAt: formatDateOnly(row.updatedAt),
+        updatedBy: row.updatedByName,
+        createdById: row.createdById ?? undefined,
+        votesFor: votes?.votesFor ?? 0,
+        votesAgainst: votes?.votesAgainst ?? 0,
+        votesAbstain: votes?.votesAbstain ?? 0,
+        votedBy: votes?.votedBy ?? {},
+      };
+    });
+
+  const sortedCalls = callRows
+    .slice()
+    .sort((a, b) => a.sortOrder - b.sortOrder || a.name.localeCompare(b.name));
+
+  const callItems: RulesetItem[] = sortedCalls.map((row) => {
+    entityTypeById.set(row.id, 'combat_call');
+    const k = entityKey('combat_call', row.id);
+    const votes = votesByEntity.get(k);
+    return {
+      id: row.id,
+      code: row.code,
+      titleNl: row.name,
+      titleEn: row.name,
+      category: row.categorySlug as RuleCategory,
+      itemKind: 'combat_call',
+      sourceBook: row.sectionRef || 'Calls & Signals Reference V06',
+      importBatchId: row.importBatchId ?? undefined,
+      version: versionLabelById.get(row.versionId) ?? row.versionId,
+      status: row.status,
+      contentNl: row.descriptionNl,
+      contentEn: row.descriptionEn,
+      tags: tagsByEntity.get(k) ?? [],
+      updatedAt: formatDateOnly(row.updatedAt),
+      updatedBy: row.updatedByName,
+      createdById: row.createdById ?? undefined,
+      votesFor: votes?.votesFor ?? 0,
+      votesAgainst: votes?.votesAgainst ?? 0,
+      votesAbstain: votes?.votesAbstain ?? 0,
+      votedBy: votes?.votedBy ?? {},
+    };
+  });
+
+  const sortedSignals = signalRows
+    .slice()
+    .sort((a, b) => a.sortOrder - b.sortOrder || a.name.localeCompare(b.name));
+
+  const signalItems: RulesetItem[] = sortedSignals.map((row) => {
+    entityTypeById.set(row.id, 'game_signal');
+    const k = entityKey('game_signal', row.id);
+    const votes = votesByEntity.get(k);
+    return {
+      id: row.id,
+      code: row.code,
+      titleNl: row.name,
+      titleEn: row.name,
+      category: row.categorySlug as RuleCategory,
+      itemKind: 'game_signal',
+      sourceBook: row.sectionRef || 'Calls & Signals Reference V06',
+      importBatchId: row.importBatchId ?? undefined,
+      version: versionLabelById.get(row.versionId) ?? row.versionId,
+      status: row.status,
+      contentNl: row.descriptionNl,
+      contentEn: row.descriptionEn,
+      tags: tagsByEntity.get(k) ?? [],
+      updatedAt: formatDateOnly(row.updatedAt),
+      updatedBy: row.updatedByName,
+      createdById: row.createdById ?? undefined,
+      votesFor: votes?.votesFor ?? 0,
+      votesAgainst: votes?.votesAgainst ?? 0,
+      votesAbstain: votes?.votesAbstain ?? 0,
+      votedBy: votes?.votedBy ?? {},
+    };
+  });
+
+  // Only show the canonical published baseline (or latest non-draft) in the reference tables;
+  // Draft / Under Review proposals are attached via inspectableItems in the UI.
+  const combatCalls: CombatCall[] = sortedCalls
+    .filter((row) => row.status === 'Published')
+    .map((row) => ({
+      itemId: row.id,
+      code: row.code,
+      status: row.status,
+      name: row.name,
+      damageOrDuration: row.damageOrDurationNl,
+      damageOrDurationEn: row.damageOrDurationEn,
+      type: row.callType,
+      mindAffecting: row.mindAffecting,
+      descriptionNl: row.descriptionNl,
+      descriptionEn: row.descriptionEn,
+    }));
+
+  const gameSignals: GameSignal[] = sortedSignals
+    .filter((row) => row.status === 'Published')
+    .map((row) => ({
+      itemId: row.id,
+      code: row.code,
+      status: row.status,
+      name: row.name,
+      whoCanCall: row.whoCanCall,
+      descriptionNl: row.descriptionNl,
+      descriptionEn: row.descriptionEn,
+    }));
+
+  return {
+    items: [...ruleItems, ...callItems, ...signalItems],
+    combatCalls,
+    gameSignals,
+    entityTypeById,
+    versionLabelById,
+    rawRules: ruleRows,
+    rawCalls: sortedCalls,
+    rawSignals: sortedSignals,
+    tagsByEntity,
+  };
+}
+
+export interface LocatedDomainEntity {
+  entityType: DomainEntityType;
+  id: string;
+  item: RulesetItem;
+  versionId: string;
+  callRow?: typeof combatCallsTable.$inferSelect;
+  signalRow?: typeof gameSignalsTable.$inferSelect;
+}
+
+export async function findDomainEntityById(
+  db: CodexDatabase,
+  id: string
+): Promise<LocatedDomainEntity | null> {
+  const catalog = await loadDomainCatalog(db);
+  const item = catalog.items.find((i) => i.id === id);
+  if (!item) return null;
+  const entityType = catalog.entityTypeById.get(id) ?? 'rule';
+  if (entityType === 'combat_call') {
+    const callRow = catalog.rawCalls.find((c) => c.id === id);
+    return callRow
+      ? { entityType, id, item, versionId: callRow.versionId, callRow }
+      : null;
+  }
+  if (entityType === 'game_signal') {
+    const signalRow = catalog.rawSignals.find((s) => s.id === id);
+    return signalRow
+      ? { entityType, id, item, versionId: signalRow.versionId, signalRow }
+      : null;
+  }
+  const ruleRow = catalog.rawRules.find((r) => r.id === id);
+  return ruleRow ? { entityType: 'rule', id, item, versionId: ruleRow.versionId } : null;
+}
+
+export async function updateDomainStatus(
+  db: CodexDatabase,
+  entityType: DomainEntityType,
+  id: string,
+  status: RuleStatus,
+  updatedByName: string
+): Promise<void> {
+  const now = new Date();
+  if (entityType === 'combat_call') {
+    await db
+      .update(combatCallsTable)
+      .set({ status, updatedByName, updatedAt: now })
+      .where(eq(combatCallsTable.id, id));
+  } else if (entityType === 'game_signal') {
+    await db
+      .update(gameSignalsTable)
+      .set({ status, updatedByName, updatedAt: now })
+      .where(eq(gameSignalsTable.id, id));
+  } else {
+    await db
+      .update(rulesTable)
+      .set({ status, updatedByName, updatedAt: now })
+      .where(eq(rulesTable.id, id));
+  }
+}
+
+export async function deleteDomainEntity(
+  db: CodexDatabase,
+  entityType: DomainEntityType,
+  id: string
+): Promise<void> {
+  if (entityType === 'combat_call') {
+    await db.delete(combatCallsTable).where(eq(combatCallsTable.id, id));
+  } else if (entityType === 'game_signal') {
+    await db.delete(gameSignalsTable).where(eq(gameSignalsTable.id, id));
+  } else {
+    await db.delete(rulesTable).where(eq(rulesTable.id, id));
+  }
+  await db
+    .delete(entityTagsTable)
+    .where(and(eq(entityTagsTable.entityType, entityType), eq(entityTagsTable.entityId, id)));
+  await db
+    .delete(reviewVotesTable)
+    .where(and(eq(reviewVotesTable.entityType, entityType), eq(reviewVotesTable.entityId, id)));
+}

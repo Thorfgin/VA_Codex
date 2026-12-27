@@ -1,16 +1,26 @@
-import { boolean, integer, jsonb, pgTable, text } from 'drizzle-orm/pg-core';
+import {
+  boolean,
+  date,
+  integer,
+  jsonb,
+  pgTable,
+  primaryKey,
+  text,
+  timestamp,
+} from 'drizzle-orm/pg-core';
 import type {
   CombatCall,
   Permission,
   RevisionChangeType,
-  Role,
-  RuleCategory,
-  RuleItemKind,
   RuleStatus,
   RulesetChangelog,
   RulesetItem,
   UserStatus,
 } from '../types.js';
+
+// ---------------------------------------------------------------------------
+// 1. Reference & Edition Tables
+// ---------------------------------------------------------------------------
 
 export const ruleCategoriesTable = pgTable('rule_categories', {
   slug: text('slug').primaryKey(),
@@ -20,17 +30,32 @@ export const ruleCategoriesTable = pgTable('rule_categories', {
   isSystem: boolean('is_system').notNull().default(true),
 });
 
-export const importBatchesTable = pgTable('import_batches', {
+export const rulesetVersionsTable = pgTable('ruleset_versions', {
   id: text('id').primaryKey(),
-  label: text('label').notNull(),
-  mode: text('mode').notNull(),
-  importedById: text('imported_by_id').notNull(),
-  importedByName: text('imported_by_name').notNull(),
-  itemsAdded: integer('items_added').notNull().default(0),
-  itemsUpdated: integer('items_updated').notNull().default(0),
-  itemsSkipped: integer('items_skipped').notNull().default(0),
-  createdAt: text('created_at').notNull(),
+  version: text('version').notNull().unique(),
+  title: text('title').notNull(),
+  status: text('status').$type<'Active' | 'Draft' | 'Archived'>().notNull(),
+  releaseDate: date('release_date').notNull(),
+  summary: text('summary').notNull().default(''),
+  editorName: text('editor_name').notNull(),
 });
+
+export const rulesetChangelogsTable = pgTable('ruleset_changelogs', {
+  id: text('id').primaryKey(),
+  versionId: text('version_id')
+    .notNull()
+    .references(() => rulesetVersionsTable.id, { onDelete: 'restrict' }),
+  releaseDate: date('release_date').notNull(),
+  title: text('title').notNull(),
+  authorName: text('author_name').notNull(),
+  summary: text('summary').notNull().default(''),
+  changedItemCodes: jsonb('changed_item_codes').$type<string[]>().notNull(),
+  highlights: jsonb('highlights').$type<RulesetChangelog['highlights']>().notNull(),
+});
+
+// ---------------------------------------------------------------------------
+// 2. Authentication & Normalized RBAC Tables
+// ---------------------------------------------------------------------------
 
 export const roleDefinitionsTable = pgTable('role_definitions', {
   name: text('name').primaryKey(),
@@ -46,11 +71,23 @@ export const usersTable = pgTable('users', {
   plin: text('plin'),
   authProvider: text('auth_provider').notNull().default('google'),
   authSubject: text('auth_subject'),
-  roles: jsonb('roles').$type<Role[]>().notNull(),
   status: text('status').$type<UserStatus>().notNull().default('Pending'),
-  createdAt: text('created_at').notNull(),
-  lastActive: text('last_active'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  lastActive: timestamp('last_active', { withTimezone: true }),
 });
+
+export const userRolesTable = pgTable(
+  'user_roles',
+  {
+    userId: text('user_id')
+      .notNull()
+      .references(() => usersTable.id, { onDelete: 'cascade' }),
+    roleName: text('role_name')
+      .notNull()
+      .references(() => roleDefinitionsTable.name, { onDelete: 'cascade' }),
+  },
+  (table) => [primaryKey({ columns: [table.userId, table.roleName] })]
+);
 
 export const userSessionsTable = pgTable('user_sessions', {
   id: text('id').primaryKey(),
@@ -58,69 +95,183 @@ export const userSessionsTable = pgTable('user_sessions', {
     .notNull()
     .references(() => usersTable.id, { onDelete: 'cascade' }),
   provider: text('provider').notNull(),
-  expiresAt: text('expires_at').notNull(),
-  createdAt: text('created_at').notNull(),
+  expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 });
 
-export const rulesetVersionsTable = pgTable('ruleset_versions', {
+// ---------------------------------------------------------------------------
+// 3. Import Audit Log
+// ---------------------------------------------------------------------------
+
+export const importBatchesTable = pgTable('import_batches', {
   id: text('id').primaryKey(),
-  version: text('version').notNull(),
-  title: text('title').notNull(),
-  status: text('status').$type<'Active' | 'Draft' | 'Archived'>().notNull(),
-  releaseDate: text('release_date').notNull(),
-  summary: text('summary').notNull(),
-  editorName: text('editor_name').notNull(),
+  label: text('label').notNull(),
+  mode: text('mode').$type<'additive' | 'upsert'>().notNull(),
+  importedById: text('imported_by_id').references(() => usersTable.id, {
+    onDelete: 'set null',
+  }),
+  importedByName: text('imported_by_name').notNull(),
+  itemsAdded: integer('items_added').notNull().default(0),
+  itemsUpdated: integer('items_updated').notNull().default(0),
+  itemsSkipped: integer('items_skipped').notNull().default(0),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 });
 
-export const rulesetItemsTable = pgTable('ruleset_items', {
+// ---------------------------------------------------------------------------
+// 4. Self-Contained Domain Tables (One table per game concept)
+// ---------------------------------------------------------------------------
+
+export const rulesTable = pgTable('rules', {
   id: text('id').primaryKey(),
   code: text('code').notNull(),
   titleNl: text('title_nl').notNull(),
   titleEn: text('title_en').notNull(),
-  category: text('category').$type<RuleCategory>().notNull(),
-  itemKind: text('item_kind').$type<RuleItemKind>().notNull().default('rule'),
-  sourceBook: text('source_book').notNull(),
-  importBatchId: text('import_batch_id'),
-  version: text('version').notNull(),
-  status: text('status').$type<RuleStatus>().notNull(),
-  contentNl: text('content_nl').notNull(),
-  contentEn: text('content_en').notNull(),
-  tags: jsonb('tags').$type<string[]>().notNull(),
-  updatedAt: text('updated_at').notNull(),
-  updatedBy: text('updated_by').notNull(),
-  createdById: text('created_by_id'),
-  votesFor: integer('votes_for').notNull().default(0),
-  votesAgainst: integer('votes_against').notNull().default(0),
-  votesAbstain: integer('votes_abstain').notNull().default(0),
-  votedBy: jsonb('voted_by').$type<Record<string, 'for' | 'against' | 'abstain'>>().notNull(),
+  bodyNl: text('body_nl').notNull().default(''),
+  bodyEn: text('body_en').notNull().default(''),
+  categorySlug: text('category_slug')
+    .notNull()
+    .references(() => ruleCategoriesTable.slug, { onDelete: 'restrict' }),
+  versionId: text('version_id')
+    .notNull()
+    .references(() => rulesetVersionsTable.id, { onDelete: 'restrict' }),
+  sectionRef: text('section_ref'),
+  status: text('status').$type<RuleStatus>().notNull().default('Draft'),
+  sortOrder: integer('sort_order').notNull().default(0),
+  importBatchId: text('import_batch_id').references(() => importBatchesTable.id, {
+    onDelete: 'set null',
+  }),
+  createdById: text('created_by_id').references(() => usersTable.id, {
+    onDelete: 'set null',
+  }),
+  updatedByName: text('updated_by_name').notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 });
 
-export const combatCallDetailsTable = pgTable('combat_call_details', {
-  itemId: text('item_id')
-    .primaryKey()
-    .references(() => rulesetItemsTable.id, { onDelete: 'cascade' }),
+export const combatCallsTable = pgTable('combat_calls', {
+  id: text('id').primaryKey(),
+  code: text('code').notNull(),
   name: text('name').notNull(),
-  damageOrDuration: text('damage_or_duration').notNull(),
-  damageOrDurationEn: text('damage_or_duration_en').notNull(),
-  callType: text('call_type').$type<CombatCall['type']>().notNull(),
+  callType: text('call_type').$type<CombatCall['type']>().notNull().default('Direct'),
+  damageOrDurationNl: text('damage_or_duration_nl').notNull().default(''),
+  damageOrDurationEn: text('damage_or_duration_en').notNull().default(''),
   mindAffecting: boolean('mind_affecting').notNull().default(false),
+  descriptionNl: text('description_nl').notNull().default(''),
+  descriptionEn: text('description_en').notNull().default(''),
+  categorySlug: text('category_slug')
+    .notNull()
+    .references(() => ruleCategoriesTable.slug, { onDelete: 'restrict' }),
+  versionId: text('version_id')
+    .notNull()
+    .references(() => rulesetVersionsTable.id, { onDelete: 'restrict' }),
+  sectionRef: text('section_ref'),
+  status: text('status').$type<RuleStatus>().notNull().default('Draft'),
   sortOrder: integer('sort_order').notNull().default(0),
+  importBatchId: text('import_batch_id').references(() => importBatchesTable.id, {
+    onDelete: 'set null',
+  }),
+  createdById: text('created_by_id').references(() => usersTable.id, {
+    onDelete: 'set null',
+  }),
+  updatedByName: text('updated_by_name').notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 });
 
-export const gameSignalDetailsTable = pgTable('game_signal_details', {
-  itemId: text('item_id')
-    .primaryKey()
-    .references(() => rulesetItemsTable.id, { onDelete: 'cascade' }),
+export const gameSignalsTable = pgTable('game_signals', {
+  id: text('id').primaryKey(),
+  code: text('code').notNull(),
   name: text('name').notNull(),
-  whoCanCall: text('who_can_call').notNull(),
+  whoCanCall: text('who_can_call').notNull().default(''),
+  descriptionNl: text('description_nl').notNull().default(''),
+  descriptionEn: text('description_en').notNull().default(''),
+  categorySlug: text('category_slug')
+    .notNull()
+    .references(() => ruleCategoriesTable.slug, { onDelete: 'restrict' }),
+  versionId: text('version_id')
+    .notNull()
+    .references(() => rulesetVersionsTable.id, { onDelete: 'restrict' }),
+  sectionRef: text('section_ref'),
+  status: text('status').$type<RuleStatus>().notNull().default('Draft'),
   sortOrder: integer('sort_order').notNull().default(0),
+  importBatchId: text('import_batch_id').references(() => importBatchesTable.id, {
+    onDelete: 'set null',
+  }),
+  createdById: text('created_by_id').references(() => usersTable.id, {
+    onDelete: 'set null',
+  }),
+  updatedByName: text('updated_by_name').notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+// ---------------------------------------------------------------------------
+// 5. Normalized Tagging
+// ---------------------------------------------------------------------------
+
+export type DomainEntityType = 'rule' | 'combat_call' | 'game_signal';
+
+export const tagsTable = pgTable('tags', {
+  id: text('id').primaryKey(),
+  name: text('name').notNull().unique(),
+});
+
+export const entityTagsTable = pgTable(
+  'entity_tags',
+  {
+    entityType: text('entity_type').$type<DomainEntityType>().notNull(),
+    entityId: text('entity_id').notNull(),
+    tagId: text('tag_id')
+      .notNull()
+      .references(() => tagsTable.id, { onDelete: 'cascade' }),
+  },
+  (table) => [primaryKey({ columns: [table.entityType, table.entityId, table.tagId] })]
+);
+
+// ---------------------------------------------------------------------------
+// 6. Unified Governance & Audit Layer (Votes, Comments, Revisions)
+// ---------------------------------------------------------------------------
+
+export const reviewVotesTable = pgTable(
+  'review_votes',
+  {
+    entityType: text('entity_type').$type<DomainEntityType>().notNull(),
+    entityId: text('entity_id').notNull(),
+    userId: text('user_id')
+      .notNull()
+      .references(() => usersTable.id, { onDelete: 'cascade' }),
+    vote: text('vote').$type<'for' | 'against' | 'abstain'>().notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [primaryKey({ columns: [table.entityType, table.entityId, table.userId] })]
+);
+
+export const committeeCommentsTable = pgTable('committee_comments', {
+  id: text('id').primaryKey(),
+  entityType: text('entity_type').$type<DomainEntityType>().notNull(),
+  entityId: text('entity_id').notNull(),
+  authorId: text('author_id').references(() => usersTable.id, { onDelete: 'set null' }),
+  authorName: text('author_name').notNull(),
+  authorRoles: jsonb('author_roles').$type<string[]>().notNull(),
+  content: text('content').notNull(),
+  originalContent: text('original_content'),
+  moderated: boolean('moderated').notNull().default(false),
+  moderatedBy: text('moderated_by'),
+  moderatedReason: text('moderated_reason'),
+  moderatedAt: timestamp('moderated_at', { withTimezone: true }),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 });
 
 export const itemRevisionsTable = pgTable('item_revisions', {
   id: text('id').primaryKey(),
-  itemId: text('item_id').notNull(),
+  entityType: text('entity_type').$type<DomainEntityType>().notNull(),
+  entityId: text('entity_id').notNull(),
   itemCode: text('item_code').notNull(),
   itemTitle: text('item_title').notNull(),
+  versionId: text('version_id').references(() => rulesetVersionsTable.id, {
+    onDelete: 'set null',
+  }),
   rulesetVersion: text('ruleset_version').notNull(),
   revisionNumber: integer('revision_number').notNull(),
   changeType: text('change_type').$type<RevisionChangeType>().notNull(),
@@ -128,37 +279,11 @@ export const itemRevisionsTable = pgTable('item_revisions', {
   beforeValue: text('before_value'),
   afterValue: text('after_value'),
   previousSnapshot: jsonb('previous_snapshot').$type<Partial<RulesetItem>>(),
-  authorId: text('author_id').notNull(),
+  authorId: text('author_id').references(() => usersTable.id, { onDelete: 'set null' }),
   authorName: text('author_name').notNull(),
-  authorRoles: jsonb('author_roles').$type<Role[]>().notNull(),
-  createdAt: text('created_at').notNull(),
-  reverted: boolean('reverted'),
+  authorRoles: jsonb('author_roles').$type<string[]>().notNull(),
+  reverted: boolean('reverted').notNull().default(false),
   revertedBy: text('reverted_by'),
   revertReason: text('revert_reason'),
-});
-
-export const committeeCommentsTable = pgTable('committee_comments', {
-  id: text('id').primaryKey(),
-  itemId: text('item_id').notNull(),
-  authorId: text('author_id').notNull(),
-  authorName: text('author_name').notNull(),
-  authorRoles: jsonb('author_roles').$type<Role[]>().notNull(),
-  content: text('content').notNull(),
-  originalContent: text('original_content'),
-  createdAt: text('created_at').notNull(),
-  moderated: boolean('moderated'),
-  moderatedBy: text('moderated_by'),
-  moderatedReason: text('moderated_reason'),
-  moderatedAt: text('moderated_at'),
-});
-
-export const rulesetChangelogsTable = pgTable('ruleset_changelogs', {
-  id: text('id').primaryKey(),
-  rulesetVersion: text('ruleset_version').notNull(),
-  releaseDate: text('release_date').notNull(),
-  title: text('title').notNull(),
-  authorName: text('author_name').notNull(),
-  summary: text('summary').notNull(),
-  changedItemCodes: jsonb('changed_item_codes').$type<string[]>().notNull(),
-  highlights: jsonb('highlights').$type<RulesetChangelog['highlights']>().notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 });

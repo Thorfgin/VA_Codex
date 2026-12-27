@@ -530,21 +530,37 @@ export interface ImbueInscription {
 
 export type CanonImportMode = 'additive' | 'upsert';
 
-export interface CombatCallDetailSnapshot {
-  itemId: string;
+export interface CombatCallSnapshot {
+  id: string;
+  code: string;
   name: string;
-  damageOrDuration: string;
-  damageOrDurationEn: string;
   callType: CombatCall['type'];
+  damageOrDurationNl: string;
+  damageOrDurationEn: string;
   mindAffecting: boolean;
+  descriptionNl: string;
+  descriptionEn: string;
+  category: RuleCategory;
+  version: string;
+  sectionRef?: string;
+  status: RuleStatus;
   sortOrder: number;
+  tags: string[];
 }
 
-export interface GameSignalDetailSnapshot {
-  itemId: string;
+export interface GameSignalSnapshot {
+  id: string;
+  code: string;
   name: string;
   whoCanCall: string;
+  descriptionNl: string;
+  descriptionEn: string;
+  category: RuleCategory;
+  version: string;
+  sectionRef?: string;
+  status: RuleStatus;
   sortOrder: number;
+  tags: string[];
 }
 
 export interface CodexCanonSnapshot {
@@ -557,8 +573,8 @@ export interface CodexCanonSnapshot {
     versions: RulesetVersion[];
     changelogs: RulesetChangelog[];
     items: RulesetItem[];
-    combatCallDetails?: CombatCallDetailSnapshot[];
-    gameSignalDetails?: GameSignalDetailSnapshot[];
+    combatCalls?: CombatCallSnapshot[];
+    gameSignals?: GameSignalSnapshot[];
   };
 }
 

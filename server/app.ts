@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import express, { NextFunction, Request, Response } from 'express';
 import cookieParser from 'cookie-parser';
-import { desc, eq } from 'drizzle-orm';
+import { and, desc, eq } from 'drizzle-orm';
 import {
   ALL_PERMISSIONS,
   CommitteeComment,
@@ -24,25 +24,23 @@ import {
 import {
   COMBAT_CALLS,
   GAME_SIGNALS,
-  INITIAL_COMMENTS,
   INITIAL_ITEM_REVISIONS,
   INITIAL_RULESET_CHANGELOGS,
   INITIAL_RULES_ITEMS,
   INITIAL_VERSIONS,
 } from '../src/data/larpData.js';
+import { inferEntityType } from '../src/data/callsSignalsSeed.js';
 import {
-  mapCallsFromDetails,
-  mapSignalsFromDetails,
-} from '../src/data/callsSignalsSeed.js';
-import {
-  combatCallDetailsTable,
+  combatCallsTable,
   committeeCommentsTable,
-  gameSignalDetailsTable,
+  gameSignalsTable,
   itemRevisionsTable,
+  reviewVotesTable,
   roleDefinitionsTable,
+  rulesTable,
   rulesetChangelogsTable,
-  rulesetItemsTable,
   rulesetVersionsTable,
+  userRolesTable,
   userSessionsTable,
   usersTable,
 } from '../src/db/schema.js';
@@ -52,6 +50,21 @@ import {
   getAdminBootstrapEmail,
   syncMissingBundledCanon,
 } from './db/init.js';
+import {
+  deleteDomainEntity,
+  findDomainEntityById,
+  formatDateOnly,
+  formatDateTimeStamp,
+  loadDomainCatalog,
+  loadUserById,
+  loadUsersWithRoles,
+  parseCallMetaFromText,
+  parseSignalMetaFromText,
+  resolveVersionId,
+  setUserRoles,
+  syncEntityTags,
+  updateDomainStatus,
+} from './db/entities.js';
 import {
   applyCanonSnapshot,
   buildCanonSnapshot,
@@ -75,12 +88,6 @@ import {
   verifySignedSessionCookie,
 } from './auth/oauthState.js';
 
-function nowStamp(): string {
-  const d = new Date();
-  const pad = (n: number) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
-}
-
 function getCookieBase(req: Request, path = '/') {
   const isHttps = getAppUrl(req).startsWith('https://');
   return {
@@ -91,48 +98,10 @@ function getCookieBase(req: Request, path = '/') {
   };
 }
 
-function mapDbUser(row: typeof usersTable.$inferSelect): User {
-  return {
-    id: row.id,
-    name: row.name,
-    email: row.email,
-    plin: row.plin ?? undefined,
-    roles: row.roles,
-    status: row.status,
-    createdAt: row.createdAt,
-    lastActive: row.lastActive ?? undefined,
-  };
-}
-
-function mapDbItem(row: typeof rulesetItemsTable.$inferSelect): RulesetItem {
-  return {
-    id: row.id,
-    code: row.code,
-    titleNl: row.titleNl,
-    titleEn: row.titleEn,
-    category: row.category,
-    itemKind: row.itemKind,
-    sourceBook: row.sourceBook,
-    importBatchId: row.importBatchId ?? undefined,
-    version: row.version,
-    status: row.status,
-    contentNl: row.contentNl,
-    contentEn: row.contentEn,
-    tags: row.tags,
-    updatedAt: row.updatedAt,
-    updatedBy: row.updatedBy,
-    createdById: row.createdById ?? undefined,
-    votesFor: row.votesFor,
-    votesAgainst: row.votesAgainst,
-    votesAbstain: row.votesAbstain,
-    votedBy: row.votedBy ?? {},
-  };
-}
-
 function mapDbRevision(row: typeof itemRevisionsTable.$inferSelect): ItemRevision {
   return {
     id: row.id,
-    itemId: row.itemId,
+    itemId: row.entityId,
     itemCode: row.itemCode,
     itemTitle: row.itemTitle,
     rulesetVersion: row.rulesetVersion,
@@ -142,11 +111,11 @@ function mapDbRevision(row: typeof itemRevisionsTable.$inferSelect): ItemRevisio
     beforeValue: row.beforeValue ?? undefined,
     afterValue: row.afterValue ?? undefined,
     previousSnapshot: row.previousSnapshot ?? undefined,
-    authorId: row.authorId,
+    authorId: row.authorId ?? 'system',
     authorName: row.authorName,
     authorRoles: row.authorRoles,
-    createdAt: row.createdAt,
-    reverted: row.reverted ?? undefined,
+    createdAt: formatDateTimeStamp(row.createdAt),
+    reverted: row.reverted || undefined,
     revertedBy: row.revertedBy ?? undefined,
     revertReason: row.revertReason ?? undefined,
   };
@@ -155,17 +124,17 @@ function mapDbRevision(row: typeof itemRevisionsTable.$inferSelect): ItemRevisio
 function mapDbComment(row: typeof committeeCommentsTable.$inferSelect): CommitteeComment {
   return {
     id: row.id,
-    itemId: row.itemId,
-    authorId: row.authorId,
+    itemId: row.entityId,
+    authorId: row.authorId ?? 'system',
     authorName: row.authorName,
     authorRoles: row.authorRoles,
     content: row.content,
     originalContent: row.originalContent ?? undefined,
-    createdAt: row.createdAt,
-    moderated: row.moderated ?? undefined,
+    createdAt: formatDateTimeStamp(row.createdAt),
+    moderated: row.moderated || undefined,
     moderatedBy: row.moderatedBy ?? undefined,
     moderatedReason: row.moderatedReason ?? undefined,
-    moderatedAt: row.moderatedAt ?? undefined,
+    moderatedAt: row.moderatedAt ? formatDateTimeStamp(row.moderatedAt) : undefined,
   };
 }
 
@@ -190,18 +159,14 @@ async function resolveSessionUser(req: Request, db: CodexDatabase): Promise<User
 
   if (!session) return null;
 
-  if (Date.parse(session.expiresAt) <= Date.now()) {
+  if (session.expiresAt.getTime() <= Date.now()) {
     await db.delete(userSessionsTable).where(eq(userSessionsTable.id, sessionId));
     return null;
   }
 
-  const [userRow] = await db
-    .select()
-    .from(usersTable)
-    .where(eq(usersTable.id, session.userId));
-
-  if (!userRow || userRow.status !== 'Active') return null;
-  return mapDbUser(userRow);
+  const user = await loadUserById(db, session.userId);
+  if (!user || user.status !== 'Active') return null;
+  return user;
 }
 
 interface AuthedContext {
@@ -335,71 +300,78 @@ export function createApp() {
         return;
       }
 
-      const today = new Date().toISOString().slice(0, 10);
+      const now = new Date();
       const adminEmail = getAdminBootstrapEmail();
       const isBootstrapAdmin = identity.email === adminEmail;
 
-      const allUsers = await db.select().from(usersTable);
+      const allUserRows = await db.select().from(usersTable);
       let userRow =
-        allUsers.find(
+        allUserRows.find(
           (u) =>
             u.authProvider === identity.provider && u.authSubject === identity.subject
         ) ??
-        allUsers.find((u) => u.email.toLowerCase() === identity.email);
+        allUserRows.find((u) => u.email.toLowerCase() === identity.email);
+
+      let userId: string;
+      let userStatus: User['status'];
+      let userEmail: string;
+      let userName: string;
 
       if (!userRow) {
-        const newId = `u-${crypto.randomUUID().slice(0, 12)}`;
-        const newRecord: typeof usersTable.$inferInsert = {
-          id: newId,
-          name: identity.name,
-          email: identity.email,
+        userId = `u-${crypto.randomUUID().slice(0, 12)}`;
+        userStatus = isBootstrapAdmin ? 'Active' : 'Pending';
+        userEmail = identity.email;
+        userName = identity.name;
+
+        await db.insert(usersTable).values({
+          id: userId,
+          name: userName,
+          email: userEmail,
           plin: null,
           authProvider: identity.provider,
           authSubject: identity.subject,
-          roles: isBootstrapAdmin ? ['Admin'] : ['Player'],
-          status: isBootstrapAdmin ? 'Active' : 'Pending',
-          createdAt: today,
-          lastActive: today,
-        };
-        await db.insert(usersTable).values(newRecord);
-        const [inserted] = await db.select().from(usersTable).where(eq(usersTable.id, newId));
-        userRow = inserted;
+          status: userStatus,
+          createdAt: now,
+          lastActive: now,
+        });
+        await setUserRoles(db, userId, isBootstrapAdmin ? ['Admin'] : ['Player']);
       } else {
-        const nextRoles: Role[] =
-          isBootstrapAdmin && !userRow.roles.includes('Admin')
-            ? ['Admin', ...userRow.roles]
-            : userRow.roles;
-        const nextStatus = isBootstrapAdmin ? 'Active' : userRow.status;
-        const nextName =
+        userId = userRow.id;
+        userEmail = userRow.email;
+        userStatus = isBootstrapAdmin ? 'Active' : userRow.status;
+        userName =
           userRow.name === 'Codex Admin' && identity.name ? identity.name : userRow.name;
 
         await db
           .update(usersTable)
           .set({
-            name: nextName,
+            name: userName,
             authProvider: identity.provider,
             authSubject: identity.subject,
-            roles: nextRoles,
-            status: nextStatus,
-            lastActive: today,
+            status: userStatus,
+            lastActive: now,
           })
-          .where(eq(usersTable.id, userRow.id));
+          .where(eq(usersTable.id, userId));
 
-        const [updated] = await db
-          .select()
-          .from(usersTable)
-          .where(eq(usersTable.id, userRow.id));
-        userRow = updated;
+        if (isBootstrapAdmin) {
+          const currentRoles = await db
+            .select({ roleName: userRolesTable.roleName })
+            .from(userRolesTable)
+            .where(eq(userRolesTable.userId, userId));
+          if (!currentRoles.some((r) => r.roleName === 'Admin')) {
+            await setUserRoles(db, userId, ['Admin', ...currentRoles.map((r) => r.roleName)]);
+          }
+        }
       }
 
-      if (userRow.status !== 'Active') {
+      if (userStatus !== 'Active') {
         res.clearCookie(SESSION_COOKIE_NAME, getCookieBase(req, '/'));
         res.cookie(
           AUTH_NOTICE_COOKIE_NAME,
           signNoticePayload({
-            status: userRow.status,
-            email: userRow.email,
-            name: userRow.name,
+            status: userStatus,
+            email: userEmail,
+            name: userName,
           }),
           {
             ...getCookieBase(req, '/'),
@@ -411,13 +383,13 @@ export function createApp() {
       }
 
       const sessionId = crypto.randomBytes(32).toString('hex');
-      const expiresAt = new Date(Date.now() + SESSION_TTL_MS).toISOString();
+      const expiresAt = new Date(Date.now() + SESSION_TTL_MS);
       await db.insert(userSessionsTable).values({
         id: sessionId,
-        userId: userRow.id,
+        userId,
         provider: identity.provider,
         expiresAt,
-        createdAt: new Date().toISOString(),
+        createdAt: now,
       });
 
       res.clearCookie(AUTH_NOTICE_COOKIE_NAME, getCookieBase(req, '/'));
@@ -498,38 +470,24 @@ export function createApp() {
         ? null
         : verifyNoticePayload(req.cookies?.[AUTH_NOTICE_COOKIE_NAME] as string | undefined);
 
-      const [
-        roleRows,
-        versionRows,
-        changelogRows,
-        itemRows,
-        revisionRows,
-        commentRows,
-        callDetailRows,
-        signalDetailRows,
-      ] = await Promise.all([
-        db.select().from(roleDefinitionsTable),
-        db.select().from(rulesetVersionsTable),
-        db.select().from(rulesetChangelogsTable),
-        db.select().from(rulesetItemsTable),
-        db.select().from(itemRevisionsTable).orderBy(desc(itemRevisionsTable.createdAt)),
-        db.select().from(committeeCommentsTable),
-        db.select().from(combatCallDetailsTable),
-        db.select().from(gameSignalDetailsTable),
-      ]);
+      const [roleRows, versionRows, changelogRows, catalog, revisionRows, commentRows] =
+        await Promise.all([
+          db.select().from(roleDefinitionsTable),
+          db.select().from(rulesetVersionsTable),
+          db.select().from(rulesetChangelogsTable),
+          loadDomainCatalog(db),
+          db.select().from(itemRevisionsTable).orderBy(desc(itemRevisionsTable.createdAt)),
+          db.select().from(committeeCommentsTable),
+        ]);
 
       const roleDefinitions = roleRows.map(mapDbRoleDef);
-      const allItems = itemRows.map(mapDbItem);
       const allRevisions = revisionRows.map(mapDbRevision);
       const allComments = commentRows.map(mapDbComment);
 
-      const visibleItems = allItems.filter((item) =>
+      const visibleItems = catalog.items.filter((item) =>
         canInspectItem(item, currentUser, roleDefinitions, allRevisions)
       );
-      const visibleItemsById = new Map(visibleItems.map((i) => [i.id, i]));
-      const visibleItemIds = new Set(visibleItemsById.keys());
-      const combatCalls = mapCallsFromDetails(callDetailRows, visibleItemsById);
-      const gameSignals = mapSignalsFromDetails(signalDetailRows, visibleItemsById);
+      const visibleItemIds = new Set(visibleItems.map((i) => i.id));
 
       const includeHistoryOrCommittee =
         canAccessHistoryPage(currentUser, roleDefinitions) ||
@@ -537,7 +495,7 @@ export function createApp() {
 
       const visibleRevisions = includeHistoryOrCommittee
         ? allRevisions.filter((rev) => {
-            const linked = allItems.find((i) => i.id === rev.itemId);
+            const linked = catalog.items.find((i) => i.id === rev.itemId);
             if (!linked) return canAccessHistoryPage(currentUser, roleDefinitions);
             return visibleItemIds.has(linked.id);
           })
@@ -550,17 +508,12 @@ export function createApp() {
       let visibleUsers: User[] = [];
       if (currentUser) {
         if (hasPermission(currentUser, 'manage_users', roleDefinitions)) {
-          const allUserRows = await db.select().from(usersTable);
-          visibleUsers = allUserRows.map(mapDbUser);
+          visibleUsers = await loadUsersWithRoles(db);
         } else if (canAccessCommitteePage(currentUser, roleDefinitions)) {
-          const allUserRows = await db.select().from(usersTable);
-          visibleUsers = allUserRows.map((u) => ({
-            id: u.id,
-            name: u.name,
+          const allUsers = await loadUsersWithRoles(db);
+          visibleUsers = allUsers.map((u) => ({
+            ...u,
             email: u.id === currentUser.id ? u.email : '',
-            roles: u.roles,
-            status: u.status,
-            createdAt: u.createdAt,
           }));
         } else {
           visibleUsers = [currentUser];
@@ -578,14 +531,14 @@ export function createApp() {
           version: v.version,
           title: v.title,
           status: v.status,
-          releaseDate: v.releaseDate,
+          releaseDate: formatDateOnly(v.releaseDate),
           summary: v.summary,
           editorName: v.editorName,
         })),
         changelogs: changelogRows.map((c) => ({
           id: c.id,
-          rulesetVersion: c.rulesetVersion,
-          releaseDate: c.releaseDate,
+          rulesetVersion: catalog.versionLabelById.get(c.versionId) ?? c.versionId,
+          releaseDate: formatDateOnly(c.releaseDate),
           title: c.title,
           authorName: c.authorName,
           summary: c.summary,
@@ -593,8 +546,8 @@ export function createApp() {
           highlights: c.highlights,
         })),
         items: visibleItems,
-        combatCalls,
-        gameSignals,
+        combatCalls: catalog.combatCalls,
+        gameSignals: catalog.gameSignals,
         comments: visibleComments,
         revisions: visibleRevisions,
         users: visibleUsers,
@@ -606,7 +559,7 @@ export function createApp() {
   });
 
   // ------------------------------------------------------------------
-  // Ruleset Item Proposals, Edits, Status, Voting & Deletion
+  // Domain Entity Proposals, Edits, Status, Voting & Deletion
   // ------------------------------------------------------------------
   app.post('/api/items', async (req, res) => {
     const ctx = await requireAuthedContext(req, res);
@@ -627,6 +580,7 @@ export function createApp() {
       contentNl: string;
       contentEn: string;
       tags: string[];
+      itemKind?: string;
     }>;
 
     const code = typeof body.code === 'string' ? body.code.trim() : '';
@@ -635,8 +589,8 @@ export function createApp() {
     const contentNl = typeof body.contentNl === 'string' ? body.contentNl : '';
     const contentEn = typeof body.contentEn === 'string' ? body.contentEn : '';
     const category = body.category;
-    const sourceBook = typeof body.sourceBook === 'string' ? body.sourceBook : 'Core Rulebook';
-    const version = typeof body.version === 'string' ? body.version : 'V07-Draft';
+    const sectionRef = typeof body.sourceBook === 'string' ? body.sourceBook : 'Core Rulebook';
+    const versionLabel = typeof body.version === 'string' ? body.version : 'V07-Draft';
     const tags = Array.isArray(body.tags)
       ? body.tags.filter((t): t is string => typeof t === 'string')
       : [];
@@ -646,8 +600,82 @@ export function createApp() {
       return;
     }
 
-    const id = `rule-${crypto.randomUUID().slice(0, 12)}`;
-    const stamp = new Date().toISOString().slice(0, 10);
+    const entityType = inferEntityType(code, body.itemKind);
+    const idPrefix =
+      entityType === 'combat_call' ? 'call' : entityType === 'game_signal' ? 'sig' : 'rule';
+    const id = `${idPrefix}-${crypto.randomUUID().slice(0, 12)}`;
+    const versionId = await resolveVersionId(ctx.db, versionLabel);
+    const now = new Date();
+
+    let storedContentNl = contentNl;
+    let storedContentEn = contentEn;
+
+    if (entityType === 'combat_call') {
+      const parsed = parseCallMetaFromText(contentNl, contentEn);
+      storedContentNl = parsed.descriptionNl;
+      storedContentEn = parsed.descriptionEn;
+      await ctx.db.insert(combatCallsTable).values({
+        id,
+        code,
+        name: titleNl,
+        callType: parsed.callType,
+        damageOrDurationNl: parsed.damageOrDurationNl,
+        damageOrDurationEn: parsed.damageOrDurationEn,
+        mindAffecting: parsed.mindAffecting,
+        descriptionNl: storedContentNl,
+        descriptionEn: storedContentEn,
+        categorySlug: category,
+        versionId,
+        sectionRef,
+        status: 'Draft',
+        sortOrder: 999,
+        createdById: ctx.user.id,
+        updatedByName: ctx.user.name,
+        createdAt: now,
+        updatedAt: now,
+      });
+    } else if (entityType === 'game_signal') {
+      const parsed = parseSignalMetaFromText(contentNl, contentEn);
+      storedContentNl = parsed.descriptionNl;
+      storedContentEn = parsed.descriptionEn;
+      await ctx.db.insert(gameSignalsTable).values({
+        id,
+        code,
+        name: titleNl,
+        whoCanCall: parsed.whoCanCall,
+        descriptionNl: storedContentNl,
+        descriptionEn: storedContentEn,
+        categorySlug: category,
+        versionId,
+        sectionRef,
+        status: 'Draft',
+        sortOrder: 999,
+        createdById: ctx.user.id,
+        updatedByName: ctx.user.name,
+        createdAt: now,
+        updatedAt: now,
+      });
+    } else {
+      await ctx.db.insert(rulesTable).values({
+        id,
+        code,
+        titleNl,
+        titleEn: titleEn || titleNl,
+        bodyNl: contentNl,
+        bodyEn: contentEn,
+        categorySlug: category,
+        versionId,
+        sectionRef,
+        status: 'Draft',
+        sortOrder: 999,
+        createdById: ctx.user.id,
+        updatedByName: ctx.user.name,
+        createdAt: now,
+        updatedAt: now,
+      });
+    }
+
+    await syncEntityTags(ctx.db, entityType, id, tags);
 
     const newItem: RulesetItem = {
       id,
@@ -655,13 +683,14 @@ export function createApp() {
       titleNl,
       titleEn: titleEn || titleNl,
       category,
-      sourceBook,
-      version,
+      itemKind: entityType,
+      sourceBook: sectionRef,
+      version: versionLabel,
       status: 'Draft',
-      contentNl,
-      contentEn,
+      contentNl: storedContentNl,
+      contentEn: storedContentEn,
       tags,
-      updatedAt: stamp,
+      updatedAt: formatDateOnly(now),
       updatedBy: ctx.user.name,
       createdById: ctx.user.id,
       votesFor: 0,
@@ -674,41 +703,34 @@ export function createApp() {
       code.toUpperCase().endsWith('-DEL') ||
       tags.some((t) => t.toLowerCase() === 'removal proposal');
 
-    const rev: ItemRevision = {
-      id: `rev-${crypto.randomUUID().slice(0, 12)}`,
-      itemId: id,
+    const revId = `rev-${crypto.randomUUID().slice(0, 12)}`;
+    const revRow = {
+      id: revId,
+      entityType,
+      entityId: id,
       itemCode: newItem.code,
       itemTitle: newItem.titleNl,
+      versionId,
       rulesetVersion: newItem.version,
       revisionNumber: 1,
-      changeType: 'Created',
+      changeType: 'Created' as const,
       summary: isDel
         ? `Proposed deletion of existing item (${newItem.code}).`
         : `Proposed new draft ruling (${newItem.code}).`,
-      beforeValue: isDel ? newItem.contentNl : undefined,
+      beforeValue: isDel ? newItem.contentNl : null,
       afterValue: isDel ? '' : newItem.contentNl,
+      previousSnapshot: null,
       authorId: ctx.user.id,
       authorName: ctx.user.name,
       authorRoles: ctx.user.roles,
-      createdAt: nowStamp(),
-    };
-
-    await ctx.db.insert(rulesetItemsTable).values({
-      ...newItem,
-      createdById: newItem.createdById ?? null,
-      votedBy: {},
-    });
-    await ctx.db.insert(itemRevisionsTable).values({
-      ...rev,
-      beforeValue: rev.beforeValue ?? null,
-      afterValue: rev.afterValue ?? null,
-      previousSnapshot: null,
-      reverted: null,
+      reverted: false,
       revertedBy: null,
       revertReason: null,
-    });
+      createdAt: now,
+    };
 
-    res.status(201).json({ id, item: newItem, revision: rev });
+    await ctx.db.insert(itemRevisionsTable).values(revRow);
+    res.status(201).json({ id, item: newItem, revision: mapDbRevision(revRow) });
   });
 
   app.patch('/api/items/:id', async (req, res) => {
@@ -716,24 +738,23 @@ export function createApp() {
     if (!ctx) return;
 
     const itemId = String(req.params['id'] || '');
-    const [targetRow] = await ctx.db
-      .select()
-      .from(rulesetItemsTable)
-      .where(eq(rulesetItemsTable.id, itemId));
-
-    if (!targetRow) {
+    const located = await findDomainEntityById(ctx.db, itemId);
+    if (!located) {
       res.status(404).json({ error: 'Rule item not found.' });
       return;
     }
 
-    const target = mapDbItem(targetRow);
+    const { entityType, item: target, versionId } = located;
     if (target.status !== 'Draft') {
       res.status(400).json({ error: 'Only Draft items can be edited.' });
       return;
     }
 
     const itemRevs = (
-      await ctx.db.select().from(itemRevisionsTable).where(eq(itemRevisionsTable.itemId, itemId))
+      await ctx.db
+        .select()
+        .from(itemRevisionsTable)
+        .where(eq(itemRevisionsTable.entityId, itemId))
     ).map(mapDbRevision);
 
     const owner = isItemOwner(target, ctx.user, itemRevs);
@@ -761,17 +782,101 @@ export function createApp() {
     const nextRevNum =
       itemRevs.length === 0 ? 1 : Math.max(...itemRevs.map((r) => r.revisionNumber)) + 1;
 
-    const rev: ItemRevision = {
+    const nextTitleNl = typeof updates.titleNl === 'string' ? updates.titleNl : target.titleNl;
+    const nextTitleEn = typeof updates.titleEn === 'string' ? updates.titleEn : target.titleEn;
+    const nextContentNl =
+      typeof updates.contentNl === 'string' ? updates.contentNl : target.contentNl;
+    const nextContentEn =
+      typeof updates.contentEn === 'string' ? updates.contentEn : target.contentEn;
+    const nextCategory = updates.category ?? target.category;
+    const nextSectionRef =
+      typeof updates.sourceBook === 'string' ? updates.sourceBook : target.sourceBook;
+    const now = new Date();
+
+    if (entityType === 'combat_call') {
+      const parsed = parseCallMetaFromText(nextContentNl, nextContentEn, {
+        callType: located.callRow?.callType,
+        damageOrDurationNl: located.callRow?.damageOrDurationNl,
+        damageOrDurationEn: located.callRow?.damageOrDurationEn,
+        mindAffecting: located.callRow?.mindAffecting,
+      });
+      await ctx.db
+        .update(combatCallsTable)
+        .set({
+          name: nextTitleNl,
+          callType: parsed.callType,
+          damageOrDurationNl: parsed.damageOrDurationNl,
+          damageOrDurationEn: parsed.damageOrDurationEn,
+          descriptionNl: parsed.descriptionNl,
+          descriptionEn: parsed.descriptionEn,
+          categorySlug: nextCategory,
+          sectionRef: nextSectionRef,
+          updatedAt: now,
+          updatedByName: ctx.user.name,
+        })
+        .where(eq(combatCallsTable.id, itemId));
+    } else if (entityType === 'game_signal') {
+      const parsed = parseSignalMetaFromText(nextContentNl, nextContentEn, {
+        whoCanCall: located.signalRow?.whoCanCall,
+      });
+      await ctx.db
+        .update(gameSignalsTable)
+        .set({
+          name: nextTitleNl,
+          whoCanCall: parsed.whoCanCall,
+          descriptionNl: parsed.descriptionNl,
+          descriptionEn: parsed.descriptionEn,
+          categorySlug: nextCategory,
+          sectionRef: nextSectionRef,
+          updatedAt: now,
+          updatedByName: ctx.user.name,
+        })
+        .where(eq(gameSignalsTable.id, itemId));
+    } else {
+      await ctx.db
+        .update(rulesTable)
+        .set({
+          titleNl: nextTitleNl,
+          titleEn: nextTitleEn,
+          bodyNl: nextContentNl,
+          bodyEn: nextContentEn,
+          categorySlug: nextCategory,
+          sectionRef: nextSectionRef,
+          updatedAt: now,
+          updatedByName: ctx.user.name,
+        })
+        .where(eq(rulesTable.id, itemId));
+    }
+
+    if (Array.isArray(updates.tags)) {
+      await syncEntityTags(ctx.db, entityType, itemId, updates.tags);
+    }
+
+    // Reset votes cleanly in normalized review_votes table on content edit
+    if (hadVotes) {
+      await ctx.db
+        .delete(reviewVotesTable)
+        .where(
+          and(
+            eq(reviewVotesTable.entityType, entityType),
+            eq(reviewVotesTable.entityId, itemId)
+          )
+        );
+    }
+
+    await ctx.db.insert(itemRevisionsTable).values({
       id: `rev-${crypto.randomUUID().slice(0, 12)}`,
-      itemId: target.id,
+      entityType,
+      entityId: itemId,
       itemCode: target.code,
-      itemTitle: typeof updates.titleNl === 'string' ? updates.titleNl : target.titleNl,
+      itemTitle: nextTitleNl,
+      versionId,
       rulesetVersion: target.version,
       revisionNumber: nextRevNum,
       changeType: 'Content Edit',
       summary: hadVotes ? `${changeSummary} (Vote tally reset)` : changeSummary,
       beforeValue: target.contentNl,
-      afterValue: typeof updates.contentNl === 'string' ? updates.contentNl : target.contentNl,
+      afterValue: nextContentNl,
       previousSnapshot: {
         titleNl: target.titleNl,
         titleEn: target.titleEn,
@@ -790,37 +895,10 @@ export function createApp() {
       authorId: ctx.user.id,
       authorName: ctx.user.name,
       authorRoles: ctx.user.roles,
-      createdAt: nowStamp(),
-    };
-
-    const stamp = new Date().toISOString().slice(0, 10);
-    await ctx.db
-      .update(rulesetItemsTable)
-      .set({
-        titleNl: typeof updates.titleNl === 'string' ? updates.titleNl : target.titleNl,
-        titleEn: typeof updates.titleEn === 'string' ? updates.titleEn : target.titleEn,
-        contentNl: typeof updates.contentNl === 'string' ? updates.contentNl : target.contentNl,
-        contentEn: typeof updates.contentEn === 'string' ? updates.contentEn : target.contentEn,
-        category: updates.category ?? target.category,
-        sourceBook: typeof updates.sourceBook === 'string' ? updates.sourceBook : target.sourceBook,
-        tags: Array.isArray(updates.tags) ? updates.tags : target.tags,
-        votesFor: 0,
-        votesAgainst: 0,
-        votesAbstain: 0,
-        votedBy: {},
-        updatedAt: stamp,
-        updatedBy: ctx.user.name,
-      })
-      .where(eq(rulesetItemsTable.id, itemId));
-
-    await ctx.db.insert(itemRevisionsTable).values({
-      ...rev,
-      beforeValue: rev.beforeValue ?? null,
-      afterValue: rev.afterValue ?? null,
-      previousSnapshot: rev.previousSnapshot ?? null,
-      reverted: null,
+      reverted: false,
       revertedBy: null,
       revertReason: null,
+      createdAt: now,
     });
 
     res.json({ ok: true, hadVotes });
@@ -845,23 +923,23 @@ export function createApp() {
       return;
     }
 
-    const [targetRow] = await ctx.db
-      .select()
-      .from(rulesetItemsTable)
-      .where(eq(rulesetItemsTable.id, itemId));
-    if (!targetRow) {
+    const located = await findDomainEntityById(ctx.db, itemId);
+    if (!located) {
       res.status(404).json({ error: 'Rule item not found.' });
       return;
     }
 
-    const target = mapDbItem(targetRow);
+    const { entityType, item: target, versionId } = located;
     if (target.status === newStatus) {
       res.json({ ok: true });
       return;
     }
 
     const itemRevs = (
-      await ctx.db.select().from(itemRevisionsTable).where(eq(itemRevisionsTable.itemId, itemId))
+      await ctx.db
+        .select()
+        .from(itemRevisionsTable)
+        .where(eq(itemRevisionsTable.entityId, itemId))
     ).map(mapDbRevision);
 
     const canRefereeTransition =
@@ -889,11 +967,15 @@ export function createApp() {
     const nextRevNum =
       itemRevs.length === 0 ? 1 : Math.max(...itemRevs.map((r) => r.revisionNumber)) + 1;
 
-    const rev: ItemRevision = {
+    await updateDomainStatus(ctx.db, entityType, itemId, newStatus, ctx.user.name);
+
+    await ctx.db.insert(itemRevisionsTable).values({
       id: `rev-${crypto.randomUUID().slice(0, 12)}`,
-      itemId: target.id,
+      entityType,
+      entityId: itemId,
       itemCode: target.code,
       itemTitle: target.titleNl,
+      versionId,
       rulesetVersion: target.version,
       revisionNumber: nextRevNum,
       changeType,
@@ -904,23 +986,10 @@ export function createApp() {
       authorId: ctx.user.id,
       authorName: ctx.user.name,
       authorRoles: ctx.user.roles,
-      createdAt: nowStamp(),
-    };
-
-    const stamp = new Date().toISOString().slice(0, 10);
-    await ctx.db
-      .update(rulesetItemsTable)
-      .set({ status: newStatus, updatedAt: stamp, updatedBy: ctx.user.name })
-      .where(eq(rulesetItemsTable.id, itemId));
-
-    await ctx.db.insert(itemRevisionsTable).values({
-      ...rev,
-      beforeValue: rev.beforeValue ?? null,
-      afterValue: rev.afterValue ?? null,
-      previousSnapshot: rev.previousSnapshot ?? null,
-      reverted: null,
+      reverted: false,
       revertedBy: null,
       revertReason: null,
+      createdAt: new Date(),
     });
 
     res.json({ ok: true });
@@ -942,39 +1011,52 @@ export function createApp() {
     }
 
     const itemId = String(req.params['id'] || '');
-    const [targetRow] = await ctx.db
-      .select()
-      .from(rulesetItemsTable)
-      .where(eq(rulesetItemsTable.id, itemId));
-
-    if (!targetRow || targetRow.status !== 'Under Review') {
+    const located = await findDomainEntityById(ctx.db, itemId);
+    if (!located || located.item.status !== 'Under Review') {
       res.status(400).json({ error: 'Voting is only permitted on Under Review items.' });
       return;
     }
 
-    const votedBy = { ...(targetRow.votedBy ?? {}) };
-    const previous = votedBy[ctx.user.id];
-    let votesFor = targetRow.votesFor;
-    let votesAgainst = targetRow.votesAgainst;
-    let votesAbstain = targetRow.votesAbstain;
+    const [existingVote] = await ctx.db
+      .select()
+      .from(reviewVotesTable)
+      .where(
+        and(
+          eq(reviewVotesTable.entityType, located.entityType),
+          eq(reviewVotesTable.entityId, itemId),
+          eq(reviewVotesTable.userId, ctx.user.id)
+        )
+      );
 
-    if (previous === 'for') votesFor = Math.max(0, votesFor - 1);
-    if (previous === 'against') votesAgainst = Math.max(0, votesAgainst - 1);
-    if (previous === 'abstain') votesAbstain = Math.max(0, votesAbstain - 1);
-
-    if (previous === vote) {
-      delete votedBy[ctx.user.id];
+    if (existingVote?.vote === vote) {
+      await ctx.db
+        .delete(reviewVotesTable)
+        .where(
+          and(
+            eq(reviewVotesTable.entityType, located.entityType),
+            eq(reviewVotesTable.entityId, itemId),
+            eq(reviewVotesTable.userId, ctx.user.id)
+          )
+        );
+    } else if (existingVote) {
+      await ctx.db
+        .update(reviewVotesTable)
+        .set({ vote, updatedAt: new Date() })
+        .where(
+          and(
+            eq(reviewVotesTable.entityType, located.entityType),
+            eq(reviewVotesTable.entityId, itemId),
+            eq(reviewVotesTable.userId, ctx.user.id)
+          )
+        );
     } else {
-      votedBy[ctx.user.id] = vote;
-      if (vote === 'for') votesFor += 1;
-      if (vote === 'against') votesAgainst += 1;
-      if (vote === 'abstain') votesAbstain += 1;
+      await ctx.db.insert(reviewVotesTable).values({
+        entityType: located.entityType,
+        entityId: itemId,
+        userId: ctx.user.id,
+        vote,
+      });
     }
-
-    await ctx.db
-      .update(rulesetItemsTable)
-      .set({ votesFor, votesAgainst, votesAbstain, votedBy })
-      .where(eq(rulesetItemsTable.id, itemId));
 
     res.json({ ok: true });
   });
@@ -984,18 +1066,18 @@ export function createApp() {
     if (!ctx) return;
 
     const itemId = String(req.params['id'] || '');
-    const [targetRow] = await ctx.db
-      .select()
-      .from(rulesetItemsTable)
-      .where(eq(rulesetItemsTable.id, itemId));
-    if (!targetRow) {
+    const located = await findDomainEntityById(ctx.db, itemId);
+    if (!located) {
       res.status(404).json({ error: 'Rule item not found.' });
       return;
     }
 
-    const target = mapDbItem(targetRow);
+    const { entityType, item: target, versionId } = located;
     const itemRevs = (
-      await ctx.db.select().from(itemRevisionsTable).where(eq(itemRevisionsTable.itemId, itemId))
+      await ctx.db
+        .select()
+        .from(itemRevisionsTable)
+        .where(eq(itemRevisionsTable.entityId, itemId))
     ).map(mapDbRevision);
 
     const isModOrAdmin =
@@ -1019,32 +1101,37 @@ export function createApp() {
     const nextRevNum =
       itemRevs.length === 0 ? 1 : Math.max(...itemRevs.map((r) => r.revisionNumber)) + 1;
 
-    const rev: ItemRevision = {
+    await deleteDomainEntity(ctx.db, entityType, itemId);
+    await ctx.db
+      .delete(committeeCommentsTable)
+      .where(
+        and(
+          eq(committeeCommentsTable.entityType, entityType),
+          eq(committeeCommentsTable.entityId, itemId)
+        )
+      );
+
+    await ctx.db.insert(itemRevisionsTable).values({
       id: `rev-${crypto.randomUUID().slice(0, 12)}`,
-      itemId: target.id,
+      entityType,
+      entityId: itemId,
       itemCode: target.code,
       itemTitle: target.titleNl,
+      versionId,
       rulesetVersion: target.version,
       revisionNumber: nextRevNum,
       changeType: 'Deleted',
-      summary: `Removed ${target.code} from active catalog.`,
+      summary: `Removed ${target.code} from ${entityType} catalog.`,
       beforeValue: target.contentNl,
+      afterValue: null,
+      previousSnapshot: null,
       authorId: ctx.user.id,
       authorName: ctx.user.name,
       authorRoles: ctx.user.roles,
-      createdAt: nowStamp(),
-    };
-
-    await ctx.db.delete(rulesetItemsTable).where(eq(rulesetItemsTable.id, itemId));
-    await ctx.db.delete(committeeCommentsTable).where(eq(committeeCommentsTable.itemId, itemId));
-    await ctx.db.insert(itemRevisionsTable).values({
-      ...rev,
-      beforeValue: rev.beforeValue ?? null,
-      afterValue: null,
-      previousSnapshot: null,
-      reverted: null,
+      reverted: false,
       revertedBy: null,
       revertReason: null,
+      createdAt: new Date(),
     });
 
     res.json({ ok: true });
@@ -1063,57 +1150,58 @@ export function createApp() {
     }
 
     const itemId = String(req.params['id'] || '');
-    const content = typeof (req.body as { content?: string }).content === 'string'
-      ? (req.body as { content: string }).content.trim()
-      : '';
+    const content =
+      typeof (req.body as { content?: string }).content === 'string'
+        ? (req.body as { content: string }).content.trim()
+        : '';
     if (!content) {
       res.status(400).json({ error: 'Comment content cannot be empty.' });
       return;
     }
 
-    const [targetRow] = await ctx.db
-      .select()
-      .from(rulesetItemsTable)
-      .where(eq(rulesetItemsTable.id, itemId));
-    if (!targetRow) {
+    const located = await findDomainEntityById(ctx.db, itemId);
+    if (!located) {
       res.status(404).json({ error: 'Rule item not found.' });
       return;
     }
 
-    const target = mapDbItem(targetRow);
     const itemRevs = (
-      await ctx.db.select().from(itemRevisionsTable).where(eq(itemRevisionsTable.itemId, itemId))
+      await ctx.db
+        .select()
+        .from(itemRevisionsTable)
+        .where(eq(itemRevisionsTable.entityId, itemId))
     ).map(mapDbRevision);
 
     if (
-      target.status === 'Published' ||
-      target.status === 'Archived' ||
-      !canInspectItem(target, ctx.user, ctx.roleDefinitions, itemRevs)
+      located.item.status === 'Published' ||
+      located.item.status === 'Archived' ||
+      !canInspectItem(located.item, ctx.user, ctx.roleDefinitions, itemRevs)
     ) {
-      res.status(403).json({ error: 'Comments are only allowed on active review proposals you can inspect.' });
+      res
+        .status(403)
+        .json({ error: 'Comments are only allowed on active review proposals you can inspect.' });
       return;
     }
 
-    const comment: CommitteeComment = {
+    const now = new Date();
+    const row = {
       id: `cmt-${crypto.randomUUID().slice(0, 12)}`,
-      itemId,
+      entityType: located.entityType,
+      entityId: itemId,
       authorId: ctx.user.id,
       authorName: ctx.user.name,
       authorRoles: ctx.user.roles,
       content,
-      createdAt: nowStamp(),
-    };
-
-    await ctx.db.insert(committeeCommentsTable).values({
-      ...comment,
       originalContent: null,
-      moderated: null,
+      moderated: false,
       moderatedBy: null,
       moderatedReason: null,
       moderatedAt: null,
-    });
+      createdAt: now,
+    };
 
-    res.status(201).json({ ok: true, comment });
+    await ctx.db.insert(committeeCommentsTable).values(row);
+    res.status(201).json({ ok: true, comment: mapDbComment(row) });
   });
 
   app.patch('/api/comments/:id', async (req, res) => {
@@ -1150,7 +1238,7 @@ export function createApp() {
         moderated: true,
         moderatedBy: ctx.user.name,
         moderatedReason: reason,
-        moderatedAt: nowStamp(),
+        moderatedAt: new Date(),
       })
       .where(eq(committeeCommentsTable.id, commentId));
 
@@ -1184,70 +1272,107 @@ export function createApp() {
     }
 
     const revisionId = String(req.params['id'] || '');
-    const reason = typeof (req.body as { reason?: string }).reason === 'string'
-      ? (req.body as { reason: string }).reason.trim()
-      : '';
+    const reason =
+      typeof (req.body as { reason?: string }).reason === 'string'
+        ? (req.body as { reason: string }).reason.trim()
+        : '';
     if (!reason) {
       res.status(400).json({ error: 'A revert reason is required.' });
       return;
     }
 
-    const [allRevRows, allItemRows, allVerRows] = await Promise.all([
+    const [allRevRows, catalog, allVerRows] = await Promise.all([
       ctx.db.select().from(itemRevisionsTable),
-      ctx.db.select().from(rulesetItemsTable),
+      loadDomainCatalog(ctx.db),
       ctx.db.select().from(rulesetVersionsTable),
     ]);
 
     const allRevisions = allRevRows.map(mapDbRevision);
-    const allItems = allItemRows.map(mapDbItem);
+    const targetRevRow = allRevRows.find((r) => r.id === revisionId);
     const targetRev = allRevisions.find((r) => r.id === revisionId);
 
-    if (!targetRev || !canRevertRevision(targetRev, allRevisions, allItems, allVerRows)) {
+    const formattedVersions = allVerRows.map((v) => ({
+      ...v,
+      releaseDate: formatDateOnly(v.releaseDate),
+    }));
+
+    if (
+      !targetRev ||
+      !targetRevRow ||
+      !canRevertRevision(targetRev, allRevisions, catalog.items, formattedVersions)
+    ) {
       res.status(400).json({ error: 'This revision cannot be reverted.' });
       return;
     }
 
-    const itemRevs = allRevisions.filter((r) => r.itemId === targetRev.itemId);
-    const nextRevNum =
-      itemRevs.length === 0 ? 1 : Math.max(...itemRevs.map((r) => r.revisionNumber)) + 1;
-
-    const revertEntry: ItemRevision = {
-      id: `rev-${crypto.randomUUID().slice(0, 12)}`,
-      itemId: targetRev.itemId,
-      itemCode: targetRev.itemCode,
-      itemTitle: targetRev.itemTitle,
-      rulesetVersion: targetRev.rulesetVersion,
-      revisionNumber: nextRevNum,
-      changeType: 'Reverted',
-      summary: `Reverted changes from revision v${targetRev.revisionNumber}. Reason: ${reason}`,
-      beforeValue: targetRev.afterValue,
-      afterValue: targetRev.beforeValue,
-      authorId: ctx.user.id,
-      authorName: ctx.user.name,
-      authorRoles: ctx.user.roles,
-      createdAt: nowStamp(),
-      revertReason: reason,
-    };
-
-    const stamp = new Date().toISOString().slice(0, 10);
     const snap = targetRev.previousSnapshot ?? {};
-    await ctx.db
-      .update(rulesetItemsTable)
-      .set({
-        ...(snap.titleNl !== undefined ? { titleNl: snap.titleNl } : {}),
-        ...(snap.titleEn !== undefined ? { titleEn: snap.titleEn } : {}),
-        ...(snap.contentNl !== undefined ? { contentNl: snap.contentNl } : {}),
-        ...(snap.contentEn !== undefined ? { contentEn: snap.contentEn } : {}),
-        ...(snap.tags !== undefined ? { tags: snap.tags } : {}),
-        ...(snap.status !== undefined ? { status: snap.status } : {}),
-        ...(snap.votesFor !== undefined ? { votesFor: snap.votesFor } : {}),
-        ...(snap.votesAgainst !== undefined ? { votesAgainst: snap.votesAgainst } : {}),
-        ...(snap.votesAbstain !== undefined ? { votesAbstain: snap.votesAbstain } : {}),
-        ...(snap.votedBy !== undefined ? { votedBy: snap.votedBy } : {}),
-        updatedAt: stamp,
-        updatedBy: ctx.user.name,
-      })
-      .where(eq(rulesetItemsTable.id, targetRev.itemId));
+    const now = new Date();
+    const entityType = targetRevRow.entityType;
+
+    if (entityType === 'combat_call') {
+      await ctx.db
+        .update(combatCallsTable)
+        .set({
+          ...(snap.titleNl !== undefined ? { name: snap.titleNl } : {}),
+          ...(snap.contentNl !== undefined ? { descriptionNl: snap.contentNl } : {}),
+          ...(snap.contentEn !== undefined ? { descriptionEn: snap.contentEn } : {}),
+          ...(snap.status !== undefined ? { status: snap.status } : {}),
+          updatedAt: now,
+          updatedByName: ctx.user.name,
+        })
+        .where(eq(combatCallsTable.id, targetRevRow.entityId));
+    } else if (entityType === 'game_signal') {
+      await ctx.db
+        .update(gameSignalsTable)
+        .set({
+          ...(snap.titleNl !== undefined ? { name: snap.titleNl } : {}),
+          ...(snap.contentNl !== undefined ? { descriptionNl: snap.contentNl } : {}),
+          ...(snap.contentEn !== undefined ? { descriptionEn: snap.contentEn } : {}),
+          ...(snap.status !== undefined ? { status: snap.status } : {}),
+          updatedAt: now,
+          updatedByName: ctx.user.name,
+        })
+        .where(eq(gameSignalsTable.id, targetRevRow.entityId));
+    } else {
+      await ctx.db
+        .update(rulesTable)
+        .set({
+          ...(snap.titleNl !== undefined ? { titleNl: snap.titleNl } : {}),
+          ...(snap.titleEn !== undefined ? { titleEn: snap.titleEn } : {}),
+          ...(snap.contentNl !== undefined ? { bodyNl: snap.contentNl } : {}),
+          ...(snap.contentEn !== undefined ? { bodyEn: snap.contentEn } : {}),
+          ...(snap.status !== undefined ? { status: snap.status } : {}),
+          updatedAt: now,
+          updatedByName: ctx.user.name,
+        })
+        .where(eq(rulesTable.id, targetRevRow.entityId));
+    }
+
+    if (snap.tags !== undefined) {
+      await syncEntityTags(ctx.db, entityType, targetRevRow.entityId, snap.tags);
+    }
+
+    if (snap.votedBy && typeof snap.votedBy === 'object') {
+      const existingUsers = new Set(
+        (await ctx.db.select({ id: usersTable.id }).from(usersTable)).map((u) => u.id)
+      );
+      await ctx.db
+        .delete(reviewVotesTable)
+        .where(
+          and(
+            eq(reviewVotesTable.entityType, entityType),
+            eq(reviewVotesTable.entityId, targetRevRow.entityId)
+          )
+        );
+      for (const [uid, vote] of Object.entries(snap.votedBy)) {
+        if (existingUsers.has(uid) && (vote === 'for' || vote === 'against' || vote === 'abstain')) {
+          await ctx.db
+            .insert(reviewVotesTable)
+            .values({ entityType, entityId: targetRevRow.entityId, userId: uid, vote })
+            .onConflictDoNothing();
+        }
+      }
+    }
 
     await ctx.db
       .update(itemRevisionsTable)
@@ -1258,14 +1383,31 @@ export function createApp() {
       })
       .where(eq(itemRevisionsTable.id, revisionId));
 
+    const itemRevs = allRevisions.filter((r) => r.itemId === targetRev.itemId);
+    const nextRevNum =
+      itemRevs.length === 0 ? 1 : Math.max(...itemRevs.map((r) => r.revisionNumber)) + 1;
+
     await ctx.db.insert(itemRevisionsTable).values({
-      ...revertEntry,
-      beforeValue: revertEntry.beforeValue ?? null,
-      afterValue: revertEntry.afterValue ?? null,
+      id: `rev-${crypto.randomUUID().slice(0, 12)}`,
+      entityType,
+      entityId: targetRevRow.entityId,
+      itemCode: targetRev.itemCode,
+      itemTitle: targetRev.itemTitle,
+      versionId: targetRevRow.versionId,
+      rulesetVersion: targetRev.rulesetVersion,
+      revisionNumber: nextRevNum,
+      changeType: 'Reverted',
+      summary: `Reverted changes from revision v${targetRev.revisionNumber}. Reason: ${reason}`,
+      beforeValue: targetRev.afterValue ?? null,
+      afterValue: targetRev.beforeValue ?? null,
       previousSnapshot: null,
-      reverted: null,
+      authorId: ctx.user.id,
+      authorName: ctx.user.name,
+      authorRoles: ctx.user.roles,
+      reverted: false,
       revertedBy: null,
-      revertReason: revertEntry.revertReason ?? null,
+      revertReason: reason,
+      createdAt: now,
     });
 
     res.json({ ok: true });
@@ -1325,38 +1467,31 @@ export function createApp() {
     }
 
     const targetId = String(req.params['id'] || '');
-    const role = typeof (req.body as { role?: string }).role === 'string'
-      ? (req.body as { role: string }).role.trim()
-      : '';
+    const role =
+      typeof (req.body as { role?: string }).role === 'string'
+        ? (req.body as { role: string }).role.trim()
+        : '';
     if (!role) {
       res.status(400).json({ error: 'Missing role name.' });
       return;
     }
 
-    const [targetRow] = await ctx.db
-      .select()
-      .from(usersTable)
-      .where(eq(usersTable.id, targetId));
-    if (!targetRow) {
+    const targetUser = await loadUserById(ctx.db, targetId);
+    if (!targetUser) {
       res.status(404).json({ error: 'User not found.' });
       return;
     }
 
-    if (targetId === ctx.user.id && role === 'Admin' && targetRow.roles.includes('Admin')) {
+    if (targetId === ctx.user.id && role === 'Admin' && targetUser.roles.includes('Admin')) {
       res.status(400).json({ error: 'You cannot remove your own Admin role.' });
       return;
     }
 
-    const exists = targetRow.roles.includes(role);
-    let nextRoles = exists
-      ? targetRow.roles.filter((r) => r !== role)
-      : [...targetRow.roles, role];
-    if (nextRoles.length === 0) nextRoles = ['Player'];
-
-    await ctx.db
-      .update(usersTable)
-      .set({ roles: nextRoles })
-      .where(eq(usersTable.id, targetId));
+    const exists = targetUser.roles.includes(role);
+    const nextCandidate: Role[] = exists
+      ? targetUser.roles.filter((r) => r !== role)
+      : [...targetUser.roles, role];
+    const nextRoles = await setUserRoles(ctx.db, targetId, nextCandidate);
 
     res.json({ ok: true, roles: nextRoles });
   });
@@ -1478,14 +1613,14 @@ export function createApp() {
 
     await ctx.db.delete(roleDefinitionsTable).where(eq(roleDefinitionsTable.name, roleName));
 
-    const allUsers = await ctx.db.select().from(usersTable);
+    // Ensure no user is left without a role after cascade delete
+    const allUsers = await loadUsersWithRoles(ctx.db);
     for (const u of allUsers) {
-      if (u.roles.includes(roleName)) {
-        const remaining = u.roles.filter((r) => r !== roleName);
+      if (u.roles.length === 1 && u.roles[0] === 'Player') {
         await ctx.db
-          .update(usersTable)
-          .set({ roles: remaining.length > 0 ? remaining : ['Player'] })
-          .where(eq(usersTable.id, u.id));
+          .insert(userRolesTable)
+          .values({ userId: u.id, roleName: 'Player' })
+          .onConflictDoNothing();
       }
     }
 

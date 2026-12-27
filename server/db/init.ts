@@ -1,7 +1,9 @@
 import { count, eq } from 'drizzle-orm';
+import type { Pool } from 'pg';
 import {
-  buildCombatCallSeedEntries,
-  buildGameSignalSeedEntries,
+  buildCombatCallSeeds,
+  buildGameSignalSeeds,
+  inferEntityType,
 } from '../../src/data/callsSignalsSeed.js';
 import {
   INITIAL_COMMENTS,
@@ -12,18 +14,27 @@ import {
 } from '../../src/data/larpData.js';
 import { DEFAULT_ROLE_DEFINITIONS } from '../../src/types.js';
 import {
-  combatCallDetailsTable,
+  DomainEntityType,
+  combatCallsTable,
   committeeCommentsTable,
-  gameSignalDetailsTable,
+  gameSignalsTable,
   itemRevisionsTable,
+  reviewVotesTable,
   roleDefinitionsTable,
   ruleCategoriesTable,
+  rulesTable,
   rulesetChangelogsTable,
-  rulesetItemsTable,
   rulesetVersionsTable,
+  userRolesTable,
   usersTable,
 } from '../../src/db/schema.js';
 import { CodexDatabase, getPool } from './client.js';
+import {
+  parseCallMetaFromText,
+  parseSignalMetaFromText,
+  resolveVersionId,
+  syncEntityTags,
+} from './entities.js';
 
 const CANONICAL_CATEGORIES = [
   { slug: 'Spelregels', labelNl: 'Spelregels', labelEn: 'General Rules', sortOrder: 1 },
@@ -36,7 +47,12 @@ const CANONICAL_CATEGORIES = [
     sortOrder: 4,
   },
   { slug: 'Alchemie', labelNl: 'Alchemie', labelEn: 'Alchemy', sortOrder: 5 },
-  { slug: 'Ambacht & Imbues', labelNl: 'Ambacht & Imbues', labelEn: 'Crafting & Imbues', sortOrder: 6 },
+  {
+    slug: 'Ambacht & Imbues',
+    labelNl: 'Ambacht & Imbues',
+    labelEn: 'Crafting & Imbues',
+    sortOrder: 6,
+  },
   {
     slug: 'Landerijen & Legers',
     labelNl: 'Landerijen & Legers',
@@ -53,11 +69,103 @@ export function getAdminBootstrapEmail(): string {
   return (process.env['ADMIN_BOOTSTRAP_EMAIL']?.trim() || 'j.vanrest@gmail.com').toLowerCase();
 }
 
+async function tableExists(pool: Pool, tableName: string): Promise<boolean> {
+  const res = await pool.query<{ exists: boolean }>(
+    `SELECT to_regclass($1) IS NOT NULL AS exists`,
+    [`public.${tableName}`]
+  );
+  return Boolean(res.rows[0]?.exists);
+}
+
+async function columnInfo(
+  pool: Pool,
+  tableName: string,
+  columnName: string
+): Promise<{ dataType: string } | null> {
+  const res = await pool.query<{ data_type: string }>(
+    `SELECT data_type FROM information_schema.columns WHERE table_schema = 'public' AND table_name = $1 AND column_name = $2`,
+    [tableName, columnName]
+  );
+  return res.rows[0] ? { dataType: res.rows[0].data_type } : null;
+}
+
+async function convertTextColumnToTimestamptz(
+  pool: Pool,
+  tableName: string,
+  columnName: string,
+  nullable: boolean
+): Promise<void> {
+  const info = await columnInfo(pool, tableName, columnName);
+  if (!info || info.dataType !== 'text') return;
+
+  await pool.query(`ALTER TABLE ${tableName} ALTER COLUMN ${columnName} DROP DEFAULT`);
+  if (nullable) {
+    await pool.query(`
+      ALTER TABLE ${tableName}
+      ALTER COLUMN ${columnName} TYPE TIMESTAMPTZ
+      USING CASE
+        WHEN ${columnName} IS NULL OR trim(${columnName}) = '' THEN NULL
+        WHEN ${columnName} ~ '^\\d{4}-\\d{2}-\\d{2}' THEN ${columnName}::timestamptz
+        ELSE NULL
+      END
+    `);
+  } else {
+    await pool.query(`
+      ALTER TABLE ${tableName}
+      ALTER COLUMN ${columnName} TYPE TIMESTAMPTZ
+      USING CASE
+        WHEN ${columnName} IS NULL OR trim(${columnName}) = '' THEN NOW()
+        WHEN ${columnName} ~ '^\\d{4}-\\d{2}-\\d{2}' THEN ${columnName}::timestamptz
+        ELSE NOW()
+      END
+    `);
+    await pool.query(`ALTER TABLE ${tableName} ALTER COLUMN ${columnName} SET DEFAULT NOW()`);
+    await pool.query(`ALTER TABLE ${tableName} ALTER COLUMN ${columnName} SET NOT NULL`);
+  }
+}
+
+async function convertTextColumnToDate(
+  pool: Pool,
+  tableName: string,
+  columnName: string
+): Promise<void> {
+  const info = await columnInfo(pool, tableName, columnName);
+  if (!info || info.dataType !== 'text') return;
+
+  await pool.query(`ALTER TABLE ${tableName} ALTER COLUMN ${columnName} DROP DEFAULT`);
+  await pool.query(`
+    ALTER TABLE ${tableName}
+    ALTER COLUMN ${columnName} TYPE DATE
+    USING CASE
+      WHEN ${columnName} IS NULL OR trim(${columnName}) = '' THEN CURRENT_DATE
+      WHEN ${columnName} ~ '^\\d{4}-\\d{2}-\\d{2}' THEN substring(${columnName} from 1 for 10)::date
+      ELSE CURRENT_DATE
+    END
+  `);
+  await pool.query(`ALTER TABLE ${tableName} ALTER COLUMN ${columnName} SET NOT NULL`);
+}
+
+function parseTimestampOrNow(raw: string | null | undefined): Date {
+  if (!raw) return new Date();
+  const normalized = raw.includes('T') ? raw : raw.replace(' ', 'T');
+  const parsed = new Date(normalized);
+  return Number.isNaN(parsed.getTime()) ? new Date() : parsed;
+}
+
 async function runSchemaAndSeed(db: CodexDatabase): Promise<void> {
   const pool = getPool();
   if (!pool) return;
 
+  // 1. Create clean base reference, auth, and audit tables (fresh DB friendly)
   await pool.query(`
+    CREATE TABLE IF NOT EXISTS rule_categories (
+      slug TEXT PRIMARY KEY,
+      label_nl TEXT NOT NULL,
+      label_en TEXT NOT NULL,
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      is_system BOOLEAN NOT NULL DEFAULT TRUE
+    );
+
     CREATE TABLE IF NOT EXISTS role_definitions (
       name TEXT PRIMARY KEY,
       description TEXT NOT NULL,
@@ -72,139 +180,74 @@ async function runSchemaAndSeed(db: CodexDatabase): Promise<void> {
       plin TEXT,
       auth_provider TEXT NOT NULL DEFAULT 'google',
       auth_subject TEXT,
-      roles JSONB NOT NULL,
-      status TEXT NOT NULL DEFAULT 'Pending',
-      created_at TEXT NOT NULL,
-      last_active TEXT
+      status TEXT NOT NULL DEFAULT 'Pending'
+        CHECK (status IN ('Active', 'Pending', 'Denied', 'Inactive')),
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      last_active TIMESTAMPTZ
+    );
+
+    CREATE TABLE IF NOT EXISTS user_roles (
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      role_name TEXT NOT NULL REFERENCES role_definitions(name) ON DELETE CASCADE,
+      PRIMARY KEY (user_id, role_name)
     );
 
     CREATE TABLE IF NOT EXISTS user_sessions (
       id TEXT PRIMARY KEY,
       user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       provider TEXT NOT NULL,
-      expires_at TEXT NOT NULL,
-      created_at TEXT NOT NULL
+      expires_at TIMESTAMPTZ NOT NULL,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
 
     CREATE TABLE IF NOT EXISTS ruleset_versions (
       id TEXT PRIMARY KEY,
-      version TEXT NOT NULL,
+      version TEXT NOT NULL UNIQUE,
       title TEXT NOT NULL,
-      status TEXT NOT NULL,
-      release_date TEXT NOT NULL,
-      summary TEXT NOT NULL,
+      status TEXT NOT NULL CHECK (status IN ('Active', 'Draft', 'Archived')),
+      release_date DATE NOT NULL,
+      summary TEXT NOT NULL DEFAULT '',
       editor_name TEXT NOT NULL
-    );
-
-    CREATE TABLE IF NOT EXISTS ruleset_items (
-      id TEXT PRIMARY KEY,
-      code TEXT NOT NULL,
-      title_nl TEXT NOT NULL,
-      title_en TEXT NOT NULL,
-      category TEXT NOT NULL,
-      source_book TEXT NOT NULL,
-      version TEXT NOT NULL,
-      status TEXT NOT NULL,
-      content_nl TEXT NOT NULL,
-      content_en TEXT NOT NULL,
-      tags JSONB NOT NULL,
-      updated_at TEXT NOT NULL,
-      updated_by TEXT NOT NULL,
-      created_by_id TEXT,
-      votes_for INTEGER NOT NULL DEFAULT 0,
-      votes_against INTEGER NOT NULL DEFAULT 0,
-      votes_abstain INTEGER NOT NULL DEFAULT 0,
-      voted_by JSONB NOT NULL
-    );
-
-    CREATE TABLE IF NOT EXISTS item_revisions (
-      id TEXT PRIMARY KEY,
-      item_id TEXT NOT NULL,
-      item_code TEXT NOT NULL,
-      item_title TEXT NOT NULL,
-      ruleset_version TEXT NOT NULL,
-      revision_number INTEGER NOT NULL,
-      change_type TEXT NOT NULL,
-      summary TEXT NOT NULL,
-      before_value TEXT,
-      after_value TEXT,
-      previous_snapshot JSONB,
-      author_id TEXT NOT NULL,
-      author_name TEXT NOT NULL,
-      author_roles JSONB NOT NULL,
-      created_at TEXT NOT NULL,
-      reverted BOOLEAN,
-      reverted_by TEXT,
-      revert_reason TEXT
-    );
-
-    CREATE TABLE IF NOT EXISTS committee_comments (
-      id TEXT PRIMARY KEY,
-      item_id TEXT NOT NULL,
-      author_id TEXT NOT NULL,
-      author_name TEXT NOT NULL,
-      author_roles JSONB NOT NULL,
-      content TEXT NOT NULL,
-      original_content TEXT,
-      created_at TEXT NOT NULL,
-      moderated BOOLEAN,
-      moderated_by TEXT,
-      moderated_reason TEXT,
-      moderated_at TEXT
     );
 
     CREATE TABLE IF NOT EXISTS ruleset_changelogs (
       id TEXT PRIMARY KEY,
-      ruleset_version TEXT NOT NULL,
-      release_date TEXT NOT NULL,
+      version_id TEXT NOT NULL REFERENCES ruleset_versions(id) ON DELETE RESTRICT,
+      release_date DATE NOT NULL,
       title TEXT NOT NULL,
       author_name TEXT NOT NULL,
-      summary TEXT NOT NULL,
-      changed_item_codes JSONB NOT NULL,
-      highlights JSONB NOT NULL
-    );
-
-    CREATE TABLE IF NOT EXISTS rule_categories (
-      slug TEXT PRIMARY KEY,
-      label_nl TEXT NOT NULL,
-      label_en TEXT NOT NULL,
-      sort_order INTEGER NOT NULL DEFAULT 0,
-      is_system BOOLEAN NOT NULL DEFAULT TRUE
+      summary TEXT NOT NULL DEFAULT '',
+      changed_item_codes JSONB NOT NULL DEFAULT '[]'::jsonb,
+      highlights JSONB NOT NULL DEFAULT '[]'::jsonb
     );
 
     CREATE TABLE IF NOT EXISTS import_batches (
       id TEXT PRIMARY KEY,
       label TEXT NOT NULL,
-      mode TEXT NOT NULL,
-      imported_by_id TEXT NOT NULL,
+      mode TEXT NOT NULL CHECK (mode IN ('additive', 'upsert')),
+      imported_by_id TEXT REFERENCES users(id) ON DELETE SET NULL,
       imported_by_name TEXT NOT NULL,
       items_added INTEGER NOT NULL DEFAULT 0,
       items_updated INTEGER NOT NULL DEFAULT 0,
       items_skipped INTEGER NOT NULL DEFAULT 0,
-      created_at TEXT NOT NULL
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
-
-    CREATE TABLE IF NOT EXISTS combat_call_details (
-      item_id TEXT PRIMARY KEY REFERENCES ruleset_items(id) ON DELETE CASCADE,
-      name TEXT NOT NULL,
-      damage_or_duration TEXT NOT NULL,
-      damage_or_duration_en TEXT NOT NULL,
-      call_type TEXT NOT NULL,
-      mind_affecting BOOLEAN NOT NULL DEFAULT FALSE,
-      sort_order INTEGER NOT NULL DEFAULT 0
-    );
-
-    CREATE TABLE IF NOT EXISTS game_signal_details (
-      item_id TEXT PRIMARY KEY REFERENCES ruleset_items(id) ON DELETE CASCADE,
-      name TEXT NOT NULL,
-      who_can_call TEXT NOT NULL,
-      sort_order INTEGER NOT NULL DEFAULT 0
-    );
-
-    ALTER TABLE ruleset_items ADD COLUMN IF NOT EXISTS item_kind TEXT NOT NULL DEFAULT 'rule';
-    ALTER TABLE ruleset_items ADD COLUMN IF NOT EXISTS import_batch_id TEXT;
   `);
 
+  // 2. Upgrade pre-existing legacy tables (types, normalized user_roles, version FKs)
+  await convertTextColumnToTimestamptz(pool, 'users', 'created_at', false);
+  await convertTextColumnToTimestamptz(pool, 'users', 'last_active', true);
+  await convertTextColumnToTimestamptz(pool, 'user_sessions', 'expires_at', false);
+  await convertTextColumnToTimestamptz(pool, 'user_sessions', 'created_at', false);
+  await convertTextColumnToDate(pool, 'ruleset_versions', 'release_date');
+  await convertTextColumnToTimestamptz(pool, 'import_batches', 'created_at', false);
+
+  await pool.query(`
+    CREATE UNIQUE INDEX IF NOT EXISTS ruleset_versions_version_uidx
+    ON ruleset_versions (version)
+  `);
+
+  // Seed core reference rows first so FKs always resolve cleanly
   await db
     .insert(ruleCategoriesTable)
     .values(
@@ -221,140 +264,44 @@ async function runSchemaAndSeed(db: CodexDatabase): Promise<void> {
   const [{ value: roleCount }] = await db
     .select({ value: count() })
     .from(roleDefinitionsTable);
-
   if (roleCount === 0) {
-    await db.insert(roleDefinitionsTable).values(
-      DEFAULT_ROLE_DEFINITIONS.map((def) => ({
-        name: def.name,
-        description: def.description,
-        permissions: def.permissions,
-        isSystem: Boolean(def.isSystem),
-      }))
-    );
+    await db
+      .insert(roleDefinitionsTable)
+      .values(
+        DEFAULT_ROLE_DEFINITIONS.map((def) => ({
+          name: def.name,
+          description: def.description,
+          permissions: def.permissions,
+          isSystem: Boolean(def.isSystem),
+        }))
+      )
+      .onConflictDoNothing();
   }
 
-  const [{ value: versionCount }] = await db
-    .select({ value: count() })
-    .from(rulesetVersionsTable);
-
-  if (versionCount === 0) {
-    await db.insert(rulesetVersionsTable).values(
-      INITIAL_VERSIONS.map((v) => ({
-        id: v.id,
-        version: v.version,
-        title: v.title,
-        status: v.status,
-        releaseDate: v.releaseDate,
-        summary: v.summary,
-        editorName: v.editorName,
-      }))
+  // Migrate legacy users.roles JSONB -> user_roles join table
+  if (await columnInfo(pool, 'users', 'roles')) {
+    const legacyUsers = await pool.query<{ id: string; roles: string[] | null }>(
+      `SELECT id, roles FROM users`
     );
+    const validRoles = await db.select({ name: roleDefinitionsTable.name }).from(roleDefinitionsTable);
+    const validSet = new Set(validRoles.map((r) => r.name));
+    for (const u of legacyUsers.rows) {
+      const roles = Array.isArray(u.roles) ? u.roles.filter((r) => validSet.has(r)) : [];
+      const toInsert = roles.length > 0 ? roles : ['Player'];
+      for (const roleName of toInsert) {
+        if (validSet.has(roleName)) {
+          await db
+            .insert(userRolesTable)
+            .values({ userId: u.id, roleName })
+            .onConflictDoNothing();
+        }
+      }
+    }
+    await pool.query(`ALTER TABLE users DROP COLUMN IF EXISTS roles`);
   }
 
-  const [{ value: itemCount }] = await db
-    .select({ value: count() })
-    .from(rulesetItemsTable);
-
-  if (itemCount === 0) {
-    await db.insert(rulesetItemsTable).values(
-      INITIAL_RULES_ITEMS.map((item) => ({
-        id: item.id,
-        code: item.code,
-        titleNl: item.titleNl,
-        titleEn: item.titleEn,
-        category: item.category,
-        sourceBook: item.sourceBook,
-        version: item.version,
-        status: item.status,
-        contentNl: item.contentNl,
-        contentEn: item.contentEn,
-        tags: item.tags,
-        updatedAt: item.updatedAt,
-        updatedBy: item.updatedBy,
-        createdById: item.createdById ?? null,
-        votesFor: item.votesFor,
-        votesAgainst: item.votesAgainst,
-        votesAbstain: item.votesAbstain,
-        votedBy: item.votedBy ?? {},
-      }))
-    );
-  }
-
-  const [{ value: revCount }] = await db
-    .select({ value: count() })
-    .from(itemRevisionsTable);
-
-  if (revCount === 0 && INITIAL_ITEM_REVISIONS.length > 0) {
-    await db.insert(itemRevisionsTable).values(
-      INITIAL_ITEM_REVISIONS.map((rev) => ({
-        id: rev.id,
-        itemId: rev.itemId,
-        itemCode: rev.itemCode,
-        itemTitle: rev.itemTitle,
-        rulesetVersion: rev.rulesetVersion,
-        revisionNumber: rev.revisionNumber,
-        changeType: rev.changeType,
-        summary: rev.summary,
-        beforeValue: rev.beforeValue ?? null,
-        afterValue: rev.afterValue ?? null,
-        previousSnapshot: rev.previousSnapshot ?? null,
-        authorId: rev.authorId,
-        authorName: rev.authorName,
-        authorRoles: rev.authorRoles,
-        createdAt: rev.createdAt,
-        reverted: rev.reverted ?? null,
-        revertedBy: rev.revertedBy ?? null,
-        revertReason: rev.revertReason ?? null,
-      }))
-    );
-  }
-
-  const [{ value: commentCount }] = await db
-    .select({ value: count() })
-    .from(committeeCommentsTable);
-
-  if (commentCount === 0 && INITIAL_COMMENTS.length > 0) {
-    await db.insert(committeeCommentsTable).values(
-      INITIAL_COMMENTS.map((c) => ({
-        id: c.id,
-        itemId: c.itemId,
-        authorId: c.authorId,
-        authorName: c.authorName,
-        authorRoles: c.authorRoles,
-        content: c.content,
-        originalContent: c.originalContent ?? null,
-        createdAt: c.createdAt,
-        moderated: c.moderated ?? null,
-        moderatedBy: c.moderatedBy ?? null,
-        moderatedReason: c.moderatedReason ?? null,
-        moderatedAt: c.moderatedAt ?? null,
-      }))
-    );
-  }
-
-  const [{ value: changelogCount }] = await db
-    .select({ value: count() })
-    .from(rulesetChangelogsTable);
-
-  if (changelogCount === 0 && INITIAL_RULESET_CHANGELOGS.length > 0) {
-    await db.insert(rulesetChangelogsTable).values(
-      INITIAL_RULESET_CHANGELOGS.map((log) => ({
-        id: log.id,
-        rulesetVersion: log.rulesetVersion,
-        releaseDate: log.releaseDate,
-        title: log.title,
-        authorName: log.authorName,
-        summary: log.summary,
-        changedItemCodes: log.changedItemCodes,
-        highlights: log.highlights,
-      }))
-    );
-  }
-
-  const [{ value: userCount }] = await db
-    .select({ value: count() })
-    .from(usersTable);
-
+  // Ensure bootstrap Admin exists if users table is empty
+  const [{ value: userCount }] = await db.select({ value: count() }).from(usersTable);
   if (userCount === 0) {
     const adminEmail = getAdminBootstrapEmail();
     await db.insert(usersTable).values({
@@ -362,126 +309,818 @@ async function runSchemaAndSeed(db: CodexDatabase): Promise<void> {
       name: 'Codex Admin',
       email: adminEmail,
       authProvider: 'google',
-      roles: ['Admin'],
       status: 'Active',
-      createdAt: new Date().toISOString().slice(0, 10),
     });
+    await db
+      .insert(userRolesTable)
+      .values({ userId: 'u-admin-bootstrap', roleName: 'Admin' })
+      .onConflictDoNothing();
   }
 
-  // Add unique index on (lower(code), lower(version)) only if no legacy duplicates exist
-  const dupCheck = await pool.query<{ cnt: string }>(`
-    SELECT count(*)::text AS cnt FROM (
-      SELECT lower(code), lower(version) FROM ruleset_items GROUP BY lower(code), lower(version) HAVING count(*) > 1
-    ) d
+  // Seed ruleset_versions if empty
+  const [{ value: versionCount }] = await db
+    .select({ value: count() })
+    .from(rulesetVersionsTable);
+  if (versionCount === 0) {
+    await db
+      .insert(rulesetVersionsTable)
+      .values(
+        INITIAL_VERSIONS.map((v) => ({
+          id: v.id,
+          version: v.version,
+          title: v.title,
+          status: v.status,
+          releaseDate: v.releaseDate,
+          summary: v.summary,
+          editorName: v.editorName,
+        }))
+      )
+      .onConflictDoNothing();
+  }
+
+  // Upgrade legacy ruleset_changelogs (add version_id, convert release_date)
+  if (await columnInfo(pool, 'ruleset_changelogs', 'ruleset_version')) {
+    await pool.query(
+      `ALTER TABLE ruleset_changelogs ADD COLUMN IF NOT EXISTS version_id TEXT`
+    );
+    await convertTextColumnToDate(pool, 'ruleset_changelogs', 'release_date');
+    const logs = await pool.query<{ id: string; ruleset_version: string }>(
+      `SELECT id, ruleset_version FROM ruleset_changelogs WHERE version_id IS NULL`
+    );
+    for (const log of logs.rows) {
+      const vid = await resolveVersionId(db, log.ruleset_version);
+      await pool.query(`UPDATE ruleset_changelogs SET version_id = $1 WHERE id = $2`, [
+        vid,
+        log.id,
+      ]);
+    }
+    await pool.query(
+      `ALTER TABLE ruleset_changelogs ALTER COLUMN version_id SET NOT NULL`
+    );
+    await pool.query(`ALTER TABLE ruleset_changelogs DROP COLUMN IF EXISTS ruleset_version`);
+  }
+
+  // 3. Create normalized, self-contained domain tables + tagging + governance layer
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS rules (
+      id TEXT PRIMARY KEY,
+      code TEXT NOT NULL,
+      title_nl TEXT NOT NULL,
+      title_en TEXT NOT NULL,
+      body_nl TEXT NOT NULL DEFAULT '',
+      body_en TEXT NOT NULL DEFAULT '',
+      category_slug TEXT NOT NULL REFERENCES rule_categories(slug) ON DELETE RESTRICT,
+      version_id TEXT NOT NULL REFERENCES ruleset_versions(id) ON DELETE RESTRICT,
+      section_ref TEXT,
+      status TEXT NOT NULL DEFAULT 'Draft'
+        CHECK (status IN ('Draft', 'Under Review', 'Approved', 'Published', 'Archived')),
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      import_batch_id TEXT REFERENCES import_batches(id) ON DELETE SET NULL,
+      created_by_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+      updated_by_name TEXT NOT NULL,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS rules_code_version_uidx
+      ON rules (lower(code), version_id);
+
+    CREATE TABLE IF NOT EXISTS combat_calls (
+      id TEXT PRIMARY KEY,
+      code TEXT NOT NULL,
+      name TEXT NOT NULL,
+      call_type TEXT NOT NULL DEFAULT 'Direct'
+        CHECK (call_type IN ('Direct', 'Enchantment', 'Modifier', 'Response')),
+      damage_or_duration_nl TEXT NOT NULL DEFAULT '',
+      damage_or_duration_en TEXT NOT NULL DEFAULT '',
+      mind_affecting BOOLEAN NOT NULL DEFAULT FALSE,
+      description_nl TEXT NOT NULL DEFAULT '',
+      description_en TEXT NOT NULL DEFAULT '',
+      category_slug TEXT NOT NULL REFERENCES rule_categories(slug) ON DELETE RESTRICT,
+      version_id TEXT NOT NULL REFERENCES ruleset_versions(id) ON DELETE RESTRICT,
+      section_ref TEXT,
+      status TEXT NOT NULL DEFAULT 'Draft'
+        CHECK (status IN ('Draft', 'Under Review', 'Approved', 'Published', 'Archived')),
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      import_batch_id TEXT REFERENCES import_batches(id) ON DELETE SET NULL,
+      created_by_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+      updated_by_name TEXT NOT NULL,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS combat_calls_code_version_uidx
+      ON combat_calls (lower(code), version_id);
+
+    CREATE TABLE IF NOT EXISTS game_signals (
+      id TEXT PRIMARY KEY,
+      code TEXT NOT NULL,
+      name TEXT NOT NULL,
+      who_can_call TEXT NOT NULL DEFAULT '',
+      description_nl TEXT NOT NULL DEFAULT '',
+      description_en TEXT NOT NULL DEFAULT '',
+      category_slug TEXT NOT NULL REFERENCES rule_categories(slug) ON DELETE RESTRICT,
+      version_id TEXT NOT NULL REFERENCES ruleset_versions(id) ON DELETE RESTRICT,
+      section_ref TEXT,
+      status TEXT NOT NULL DEFAULT 'Draft'
+        CHECK (status IN ('Draft', 'Under Review', 'Approved', 'Published', 'Archived')),
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      import_batch_id TEXT REFERENCES import_batches(id) ON DELETE SET NULL,
+      created_by_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+      updated_by_name TEXT NOT NULL,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS game_signals_code_version_uidx
+      ON game_signals (lower(code), version_id);
+
+    CREATE TABLE IF NOT EXISTS tags (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL UNIQUE
+    );
+
+    CREATE TABLE IF NOT EXISTS entity_tags (
+      entity_type TEXT NOT NULL CHECK (entity_type IN ('rule', 'combat_call', 'game_signal')),
+      entity_id TEXT NOT NULL,
+      tag_id TEXT NOT NULL REFERENCES tags(id) ON DELETE CASCADE,
+      PRIMARY KEY (entity_type, entity_id, tag_id)
+    );
+
+    CREATE TABLE IF NOT EXISTS review_votes (
+      entity_type TEXT NOT NULL CHECK (entity_type IN ('rule', 'combat_call', 'game_signal')),
+      entity_id TEXT NOT NULL,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      vote TEXT NOT NULL CHECK (vote IN ('for', 'against', 'abstain')),
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      PRIMARY KEY (entity_type, entity_id, user_id)
+    );
+
+    CREATE TABLE IF NOT EXISTS committee_comments (
+      id TEXT PRIMARY KEY,
+      entity_type TEXT NOT NULL CHECK (entity_type IN ('rule', 'combat_call', 'game_signal')),
+      entity_id TEXT NOT NULL,
+      author_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+      author_name TEXT NOT NULL,
+      author_roles JSONB NOT NULL DEFAULT '[]'::jsonb,
+      content TEXT NOT NULL,
+      original_content TEXT,
+      moderated BOOLEAN NOT NULL DEFAULT FALSE,
+      moderated_by TEXT,
+      moderated_reason TEXT,
+      moderated_at TIMESTAMPTZ,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+
+    CREATE TABLE IF NOT EXISTS item_revisions (
+      id TEXT PRIMARY KEY,
+      entity_type TEXT NOT NULL CHECK (entity_type IN ('rule', 'combat_call', 'game_signal')),
+      entity_id TEXT NOT NULL,
+      item_code TEXT NOT NULL,
+      item_title TEXT NOT NULL,
+      version_id TEXT REFERENCES ruleset_versions(id) ON DELETE SET NULL,
+      ruleset_version TEXT NOT NULL,
+      revision_number INTEGER NOT NULL,
+      change_type TEXT NOT NULL CHECK (change_type IN ('Created', 'Content Edit', 'Status Change', 'Approved', 'Published', 'Reverted', 'Deleted')),
+      summary TEXT NOT NULL,
+      before_value TEXT,
+      after_value TEXT,
+      previous_snapshot JSONB,
+      author_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+      author_name TEXT NOT NULL,
+      author_roles JSONB NOT NULL DEFAULT '[]'::jsonb,
+      reverted BOOLEAN NOT NULL DEFAULT FALSE,
+      reverted_by TEXT,
+      revert_reason TEXT,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
   `);
-  if (dupCheck.rows[0]?.cnt === '0') {
-    await pool.query(`
-      CREATE UNIQUE INDEX IF NOT EXISTS ruleset_items_code_version_uidx
-      ON ruleset_items (lower(code), lower(version))
-    `);
-  }
 
-  // Non-destructively seed Combat Calls & Game Signals into ruleset_items + detail tables
-  await seedMissingCallsAndSignals(db);
-}
-
-async function seedMissingCallsAndSignals(db: CodexDatabase): Promise<number> {
-  const callSeeds = buildCombatCallSeedEntries();
-  const signalSeeds = buildGameSignalSeedEntries();
-
-  const existingItems = await db
-    .select({
-      id: rulesetItemsTable.id,
-      code: rulesetItemsTable.code,
-      version: rulesetItemsTable.version,
-      itemKind: rulesetItemsTable.itemKind,
-    })
-    .from(rulesetItemsTable);
-
-  const byId = new Map(existingItems.map((i) => [i.id, i]));
-  const byCodeVersion = new Map(
-    existingItems.map((i) => [`${i.code.trim().toLowerCase()}::${i.version.trim().toLowerCase()}`, i])
+  // 4. Non-destructively migrate legacy ruleset_items -> rules / combat_calls / game_signals
+  const hasLegacyItems = await tableExists(pool, 'ruleset_items');
+  const existingUserIds = new Set(
+    (await db.select({ id: usersTable.id }).from(usersTable)).map((u) => u.id)
+  );
+  const existingCategorySlugs = new Set(
+    (await db.select({ slug: ruleCategoriesTable.slug }).from(ruleCategoriesTable)).map(
+      (c) => c.slug
+    )
+  );
+  const validImportBatches = new Set(
+    (await pool.query<{ id: string }>(`SELECT id FROM import_batches`)).rows.map((r) => r.id)
   );
 
+  const migratedEntityTypeById = new Map<string, DomainEntityType>();
+
+  if (hasLegacyItems) {
+    const hasCallDetails = await tableExists(pool, 'combat_call_details');
+    const hasSignalDetails = await tableExists(pool, 'game_signal_details');
+    const hasItemKindCol = Boolean(await columnInfo(pool, 'ruleset_items', 'item_kind'));
+    const hasBatchCol = Boolean(await columnInfo(pool, 'ruleset_items', 'import_batch_id'));
+
+    const callDetailsMap = new Map<
+      string,
+      {
+        name: string;
+        damage_or_duration: string;
+        damage_or_duration_en: string;
+        call_type: 'Direct' | 'Enchantment' | 'Modifier' | 'Response';
+        mind_affecting: boolean;
+        sort_order: number;
+      }
+    >();
+    if (hasCallDetails) {
+      const res = await pool.query<{
+        item_id: string;
+        name: string;
+        damage_or_duration: string;
+        damage_or_duration_en: string;
+        call_type: 'Direct' | 'Enchantment' | 'Modifier' | 'Response';
+        mind_affecting: boolean;
+        sort_order: number;
+      }>(`SELECT * FROM combat_call_details`);
+      for (const r of res.rows) callDetailsMap.set(r.item_id, r);
+    }
+
+    const signalDetailsMap = new Map<
+      string,
+      {
+        name: string;
+        who_can_call: string;
+        sort_order: number;
+      }
+    >();
+    if (hasSignalDetails) {
+      const res = await pool.query<{
+        item_id: string;
+        name: string;
+        who_can_call: string;
+        sort_order: number;
+      }>(`SELECT * FROM game_signal_details`);
+      for (const r of res.rows) signalDetailsMap.set(r.item_id, r);
+    }
+
+    const legacyRows = await pool.query<{
+      id: string;
+      code: string;
+      title_nl: string;
+      title_en: string;
+      category: string;
+      item_kind?: string;
+      source_book: string;
+      import_batch_id?: string | null;
+      version: string;
+      status: 'Draft' | 'Under Review' | 'Approved' | 'Published' | 'Archived';
+      content_nl: string;
+      content_en: string;
+      tags: string[] | null;
+      updated_at: string;
+      updated_by: string;
+      created_by_id: string | null;
+      voted_by: Record<string, 'for' | 'against' | 'abstain'> | null;
+    }>(`
+      SELECT
+        id, code, title_nl, title_en, category,
+        ${hasItemKindCol ? 'item_kind' : "'rule' AS item_kind"},
+        source_book,
+        ${hasBatchCol ? 'import_batch_id' : 'NULL AS import_batch_id'},
+        version, status, content_nl, content_en, tags, updated_at, updated_by, created_by_id, voted_by
+      FROM ruleset_items
+    `);
+
+    const callSeedByCode = new Map(
+      buildCombatCallSeeds().map((s) => [s.code.toLowerCase(), s])
+    );
+    const signalSeedByCode = new Map(
+      buildGameSignalSeeds().map((s) => [s.code.toLowerCase(), s])
+    );
+
+    let sortIdx = 0;
+    for (const row of legacyRows.rows) {
+      sortIdx += 1;
+      const versionId = await resolveVersionId(db, row.version);
+      const categorySlug = existingCategorySlugs.has(row.category) ? row.category : 'Spelregels';
+      const createdById =
+        row.created_by_id && existingUserIds.has(row.created_by_id) ? row.created_by_id : null;
+      const importBatchId =
+        row.import_batch_id && validImportBatches.has(row.import_batch_id)
+          ? row.import_batch_id
+          : null;
+      const updatedAt = parseTimestampOrNow(row.updated_at);
+      const tags = Array.isArray(row.tags) ? row.tags : [];
+
+      const entityType: DomainEntityType = callDetailsMap.has(row.id)
+        ? 'combat_call'
+        : signalDetailsMap.has(row.id)
+        ? 'game_signal'
+        : inferEntityType(row.code, row.item_kind);
+
+      migratedEntityTypeById.set(row.id, entityType);
+
+      if (entityType === 'combat_call') {
+        const det = callDetailsMap.get(row.id);
+        const seedFallback = callSeedByCode.get(row.code.toLowerCase());
+        const parsed = parseCallMetaFromText(row.content_nl, row.content_en, {
+          callType: det?.call_type ?? seedFallback?.callType ?? 'Direct',
+          damageOrDurationNl:
+            det?.damage_or_duration ?? seedFallback?.damageOrDurationNl ?? '',
+          damageOrDurationEn:
+            det?.damage_or_duration_en ?? seedFallback?.damageOrDurationEn ?? '',
+          mindAffecting: det?.mind_affecting ?? seedFallback?.mindAffecting ?? false,
+        });
+
+        await db
+          .insert(combatCallsTable)
+          .values({
+            id: row.id,
+            code: row.code,
+            name: det?.name || row.title_nl,
+            callType: parsed.callType,
+            damageOrDurationNl: parsed.damageOrDurationNl,
+            damageOrDurationEn: parsed.damageOrDurationEn,
+            mindAffecting: parsed.mindAffecting,
+            descriptionNl: parsed.descriptionNl,
+            descriptionEn: parsed.descriptionEn,
+            categorySlug,
+            versionId,
+            sectionRef: row.source_book || null,
+            status: row.status,
+            sortOrder: det?.sort_order ?? seedFallback?.sortOrder ?? sortIdx,
+            importBatchId,
+            createdById,
+            updatedByName: row.updated_by || 'Codex Canon',
+            createdAt: updatedAt,
+            updatedAt,
+          })
+          .onConflictDoNothing();
+      } else if (entityType === 'game_signal') {
+        const det = signalDetailsMap.get(row.id);
+        const seedFallback = signalSeedByCode.get(row.code.toLowerCase());
+        const parsed = parseSignalMetaFromText(row.content_nl, row.content_en, {
+          whoCanCall: det?.who_can_call ?? seedFallback?.whoCanCall ?? '',
+        });
+
+        await db
+          .insert(gameSignalsTable)
+          .values({
+            id: row.id,
+            code: row.code,
+            name: det?.name || row.title_nl,
+            whoCanCall: parsed.whoCanCall,
+            descriptionNl: parsed.descriptionNl,
+            descriptionEn: parsed.descriptionEn,
+            categorySlug,
+            versionId,
+            sectionRef: row.source_book || null,
+            status: row.status,
+            sortOrder: det?.sort_order ?? seedFallback?.sortOrder ?? sortIdx,
+            importBatchId,
+            createdById,
+            updatedByName: row.updated_by || 'Codex Canon',
+            createdAt: updatedAt,
+            updatedAt,
+          })
+          .onConflictDoNothing();
+      } else {
+        await db
+          .insert(rulesTable)
+          .values({
+            id: row.id,
+            code: row.code,
+            titleNl: row.title_nl,
+            titleEn: row.title_en,
+            bodyNl: row.content_nl,
+            bodyEn: row.content_en,
+            categorySlug,
+            versionId,
+            sectionRef: row.source_book || null,
+            status: row.status,
+            sortOrder: sortIdx,
+            importBatchId,
+            createdById,
+            updatedByName: row.updated_by || 'Codex Canon',
+            createdAt: updatedAt,
+            updatedAt,
+          })
+          .onConflictDoNothing();
+      }
+
+      if (tags.length > 0) {
+        await syncEntityTags(db, entityType, row.id, tags);
+      }
+
+      // Preserve only valid user votes referencing real rows in `users`
+      if (row.voted_by && typeof row.voted_by === 'object') {
+        for (const [uid, vote] of Object.entries(row.voted_by)) {
+          if (
+            existingUserIds.has(uid) &&
+            (vote === 'for' || vote === 'against' || vote === 'abstain')
+          ) {
+            await db
+              .insert(reviewVotesTable)
+              .values({ entityType, entityId: row.id, userId: uid, vote })
+              .onConflictDoNothing();
+          }
+        }
+      }
+    }
+  }
+
+  // 5. Upgrade legacy committee_comments & item_revisions columns -> entity_type / entity_id
+  if (await columnInfo(pool, 'committee_comments', 'item_id')) {
+    await pool.query(
+      `ALTER TABLE committee_comments ADD COLUMN IF NOT EXISTS entity_type TEXT NOT NULL DEFAULT 'rule'`
+    );
+    await pool.query(`ALTER TABLE committee_comments ADD COLUMN IF NOT EXISTS entity_id TEXT`);
+    await pool.query(
+      `UPDATE committee_comments SET entity_id = item_id WHERE entity_id IS NULL`
+    );
+    for (const [eid, etype] of migratedEntityTypeById.entries()) {
+      await pool.query(
+        `UPDATE committee_comments SET entity_type = $1 WHERE entity_id = $2`,
+        [etype, eid]
+      );
+    }
+    await pool.query(
+      `UPDATE committee_comments SET moderated = FALSE WHERE moderated IS NULL`
+    );
+    await pool.query(
+      `ALTER TABLE committee_comments ALTER COLUMN moderated SET DEFAULT FALSE`
+    );
+    await pool.query(`ALTER TABLE committee_comments ALTER COLUMN moderated SET NOT NULL`);
+    await pool.query(`ALTER TABLE committee_comments ALTER COLUMN entity_id SET NOT NULL`);
+    await convertTextColumnToTimestamptz(pool, 'committee_comments', 'created_at', false);
+    await convertTextColumnToTimestamptz(pool, 'committee_comments', 'moderated_at', true);
+    await pool.query(`ALTER TABLE committee_comments DROP COLUMN IF EXISTS item_id`);
+  }
+
+  if (await columnInfo(pool, 'item_revisions', 'item_id')) {
+    await pool.query(
+      `ALTER TABLE item_revisions ADD COLUMN IF NOT EXISTS entity_type TEXT NOT NULL DEFAULT 'rule'`
+    );
+    await pool.query(`ALTER TABLE item_revisions ADD COLUMN IF NOT EXISTS entity_id TEXT`);
+    await pool.query(
+      `ALTER TABLE item_revisions ADD COLUMN IF NOT EXISTS version_id TEXT`
+    );
+    await pool.query(`UPDATE item_revisions SET entity_id = item_id WHERE entity_id IS NULL`);
+    for (const [eid, etype] of migratedEntityTypeById.entries()) {
+      await pool.query(`UPDATE item_revisions SET entity_type = $1 WHERE entity_id = $2`, [
+        etype,
+        eid,
+      ]);
+    }
+    const revsNeedingVid = await pool.query<{ id: string; ruleset_version: string }>(
+      `SELECT id, ruleset_version FROM item_revisions WHERE version_id IS NULL`
+    );
+    for (const r of revsNeedingVid.rows) {
+      const vid = await resolveVersionId(db, r.ruleset_version);
+      await pool.query(`UPDATE item_revisions SET version_id = $1 WHERE id = $2`, [
+        vid,
+        r.id,
+      ]);
+    }
+    await pool.query(`UPDATE item_revisions SET reverted = FALSE WHERE reverted IS NULL`);
+    await pool.query(`ALTER TABLE item_revisions ALTER COLUMN reverted SET DEFAULT FALSE`);
+    await pool.query(`ALTER TABLE item_revisions ALTER COLUMN reverted SET NOT NULL`);
+    await pool.query(`ALTER TABLE item_revisions ALTER COLUMN entity_id SET NOT NULL`);
+    await convertTextColumnToTimestamptz(pool, 'item_revisions', 'created_at', false);
+    await pool.query(`ALTER TABLE item_revisions DROP COLUMN IF EXISTS item_id`);
+  }
+
+  // 6. Seed missing base rules, Combat Calls, Game Signals, comments, revisions, changelogs
+  await seedMissingDomainCanon(db);
+
+  // 7. Remove obsolete/superseded tables so Neon Console stays spotless
+  await pool.query(`DROP TABLE IF EXISTS combat_call_details`);
+  await pool.query(`DROP TABLE IF EXISTS game_signal_details`);
+  await pool.query(`DROP TABLE IF EXISTS source_documents`);
+
+  if (hasLegacyItems) {
+    // Only drop ruleset_items if every legacy row is accounted for across the 3 new tables
+    const [{ rows: legacyCntRows }, { rows: migratedCntRows }] = await Promise.all([
+      pool.query<{ cnt: string }>(`SELECT count(*)::text AS cnt FROM ruleset_items`),
+      pool.query<{ cnt: string }>(
+        `SELECT (
+          (SELECT count(*) FROM rules) +
+          (SELECT count(*) FROM combat_calls) +
+          (SELECT count(*) FROM game_signals)
+        )::text AS cnt`
+      ),
+    ]);
+    const legacyCnt = Number(legacyCntRows[0]?.cnt ?? '0');
+    const migratedCnt = Number(migratedCntRows[0]?.cnt ?? '0');
+    if (migratedCnt >= legacyCnt) {
+      await pool.query(`DROP TABLE IF EXISTS ruleset_items`);
+    }
+  }
+}
+
+async function seedMissingDomainCanon(db: CodexDatabase): Promise<{
+  itemsAdded: number;
+  changelogsAdded: number;
+}> {
   let itemsAdded = 0;
 
-  for (const entry of callSeeds) {
-    const key = `${entry.item.code.trim().toLowerCase()}::${entry.item.version.trim().toLowerCase()}`;
-    let existing = byId.get(entry.item.id) ?? byCodeVersion.get(key);
+  const [{ value: ruleCnt }] = await db.select({ value: count() }).from(rulesTable);
+  const [{ value: callCnt }] = await db.select({ value: count() }).from(combatCallsTable);
+  const [{ value: sigCnt }] = await db.select({ value: count() }).from(gameSignalsTable);
 
-    if (!existing) {
-      await db
-        .insert(rulesetItemsTable)
-        .values({
-          ...entry.item,
-          createdById: null,
-          importBatchId: null,
-        })
-        .onConflictDoNothing();
+  const callSeeds = buildCombatCallSeeds();
+  const signalSeeds = buildGameSignalSeeds();
+  const callSeedByCode = new Map(callSeeds.map((s) => [s.code.toLowerCase(), s]));
+  const signalSeedByCode = new Map(signalSeeds.map((s) => [s.code.toLowerCase(), s]));
+
+  // Seed INITIAL_RULES_ITEMS only when catalog is empty (or via explicit sync)
+  if (ruleCnt === 0 && callCnt === 0 && sigCnt === 0) {
+    let idx = 0;
+    for (const item of INITIAL_RULES_ITEMS) {
+      idx += 1;
+      const versionId = await resolveVersionId(db, item.version);
+      const entityType = inferEntityType(item.code, item.itemKind);
+      const updatedAt = parseTimestampOrNow(item.updatedAt);
+
+      if (entityType === 'combat_call') {
+        const seedFallback = callSeedByCode.get(item.code.toLowerCase());
+        const parsed = parseCallMetaFromText(item.contentNl, item.contentEn, {
+          callType: seedFallback?.callType ?? 'Direct',
+          damageOrDurationNl: seedFallback?.damageOrDurationNl ?? '',
+          damageOrDurationEn: seedFallback?.damageOrDurationEn ?? '',
+          mindAffecting: seedFallback?.mindAffecting ?? false,
+        });
+        await db
+          .insert(combatCallsTable)
+          .values({
+            id: item.id,
+            code: item.code,
+            name: seedFallback?.name ?? item.titleNl,
+            callType: parsed.callType,
+            damageOrDurationNl: parsed.damageOrDurationNl,
+            damageOrDurationEn: parsed.damageOrDurationEn,
+            mindAffecting: parsed.mindAffecting,
+            descriptionNl: parsed.descriptionNl,
+            descriptionEn: parsed.descriptionEn,
+            categorySlug: item.category,
+            versionId,
+            sectionRef: item.sourceBook,
+            status: item.status,
+            sortOrder: seedFallback?.sortOrder ?? idx,
+            updatedByName: item.updatedBy,
+            createdAt: updatedAt,
+            updatedAt,
+          })
+          .onConflictDoNothing();
+      } else if (entityType === 'game_signal') {
+        const seedFallback = signalSeedByCode.get(item.code.toLowerCase());
+        const parsed = parseSignalMetaFromText(item.contentNl, item.contentEn, {
+          whoCanCall: seedFallback?.whoCanCall ?? '',
+        });
+        await db
+          .insert(gameSignalsTable)
+          .values({
+            id: item.id,
+            code: item.code,
+            name: seedFallback?.name ?? item.titleNl,
+            whoCanCall: parsed.whoCanCall,
+            descriptionNl: parsed.descriptionNl,
+            descriptionEn: parsed.descriptionEn,
+            categorySlug: item.category,
+            versionId,
+            sectionRef: item.sourceBook,
+            status: item.status,
+            sortOrder: seedFallback?.sortOrder ?? idx,
+            updatedByName: item.updatedBy,
+            createdAt: updatedAt,
+            updatedAt,
+          })
+          .onConflictDoNothing();
+      } else {
+        await db
+          .insert(rulesTable)
+          .values({
+            id: item.id,
+            code: item.code,
+            titleNl: item.titleNl,
+            titleEn: item.titleEn,
+            bodyNl: item.contentNl,
+            bodyEn: item.contentEn,
+            categorySlug: item.category,
+            versionId,
+            sectionRef: item.sourceBook,
+            status: item.status,
+            sortOrder: idx,
+            updatedByName: item.updatedBy,
+            createdAt: updatedAt,
+            updatedAt,
+          })
+          .onConflictDoNothing();
+      }
+      await syncEntityTags(db, entityType, item.id, item.tags);
       itemsAdded += 1;
-      existing = {
-        id: entry.item.id,
-        code: entry.item.code,
-        version: entry.item.version,
-        itemKind: 'combat_call',
-      };
-      byId.set(existing.id, existing);
-      byCodeVersion.set(key, existing);
-    } else if (existing.itemKind === 'rule') {
-      await db
-        .update(rulesetItemsTable)
-        .set({ itemKind: 'combat_call' })
-        .where(eq(rulesetItemsTable.id, existing.id));
     }
-
-    await db
-      .insert(combatCallDetailsTable)
-      .values({
-        ...entry.detail,
-        itemId: existing.id,
-      })
-      .onConflictDoNothing({ target: combatCallDetailsTable.itemId });
   }
 
-  for (const entry of signalSeeds) {
-    const key = `${entry.item.code.trim().toLowerCase()}::${entry.item.version.trim().toLowerCase()}`;
-    let existing = byId.get(entry.item.id) ?? byCodeVersion.get(key);
+  // Always ensure all 24 Combat Calls exist in combat_calls (non-destructive)
+  const existingCalls = await db
+    .select({
+      id: combatCallsTable.id,
+      code: combatCallsTable.code,
+      versionId: combatCallsTable.versionId,
+    })
+    .from(combatCallsTable);
+  const existingCallIds = new Set(existingCalls.map((c) => c.id));
+  const existingCallKeys = new Set(
+    existingCalls.map((c) => `${c.code.trim().toLowerCase()}::${c.versionId}`)
+  );
 
-    if (!existing) {
-      await db
-        .insert(rulesetItemsTable)
-        .values({
-          ...entry.item,
-          createdById: null,
-          importBatchId: null,
-        })
-        .onConflictDoNothing();
-      itemsAdded += 1;
-      existing = {
-        id: entry.item.id,
-        code: entry.item.code,
-        version: entry.item.version,
-        itemKind: 'game_signal',
-      };
-      byId.set(existing.id, existing);
-      byCodeVersion.set(key, existing);
-    } else if (existing.itemKind === 'rule') {
-      await db
-        .update(rulesetItemsTable)
-        .set({ itemKind: 'game_signal' })
-        .where(eq(rulesetItemsTable.id, existing.id));
-    }
-
+  for (const seed of callSeeds) {
+    const versionId = await resolveVersionId(db, seed.version);
+    const k = `${seed.code.trim().toLowerCase()}::${versionId}`;
+    if (existingCallIds.has(seed.id) || existingCallKeys.has(k)) continue;
     await db
-      .insert(gameSignalDetailsTable)
+      .insert(combatCallsTable)
       .values({
-        ...entry.detail,
-        itemId: existing.id,
+        id: seed.id,
+        code: seed.code,
+        name: seed.name,
+        callType: seed.callType,
+        damageOrDurationNl: seed.damageOrDurationNl,
+        damageOrDurationEn: seed.damageOrDurationEn,
+        mindAffecting: seed.mindAffecting,
+        descriptionNl: seed.descriptionNl,
+        descriptionEn: seed.descriptionEn,
+        categorySlug: seed.categorySlug,
+        versionId,
+        sectionRef: seed.sectionRef,
+        status: seed.status,
+        sortOrder: seed.sortOrder,
+        updatedByName: 'Codex Canon',
       })
-      .onConflictDoNothing({ target: gameSignalDetailsTable.itemId });
+      .onConflictDoNothing();
+    await syncEntityTags(db, 'combat_call', seed.id, seed.tags);
+    existingCallIds.add(seed.id);
+    existingCallKeys.add(k);
+    itemsAdded += 1;
   }
 
-  return itemsAdded;
+  // Always ensure all 5 Game Signals exist in game_signals (non-destructive)
+  const existingSignals = await db
+    .select({
+      id: gameSignalsTable.id,
+      code: gameSignalsTable.code,
+      versionId: gameSignalsTable.versionId,
+    })
+    .from(gameSignalsTable);
+  const existingSigIds = new Set(existingSignals.map((s) => s.id));
+  const existingSigKeys = new Set(
+    existingSignals.map((s) => `${s.code.trim().toLowerCase()}::${s.versionId}`)
+  );
+
+  for (const seed of signalSeeds) {
+    const versionId = await resolveVersionId(db, seed.version);
+    const k = `${seed.code.trim().toLowerCase()}::${versionId}`;
+    if (existingSigIds.has(seed.id) || existingSigKeys.has(k)) continue;
+    await db
+      .insert(gameSignalsTable)
+      .values({
+        id: seed.id,
+        code: seed.code,
+        name: seed.name,
+        whoCanCall: seed.whoCanCall,
+        descriptionNl: seed.descriptionNl,
+        descriptionEn: seed.descriptionEn,
+        categorySlug: seed.categorySlug,
+        versionId,
+        sectionRef: seed.sectionRef,
+        status: seed.status,
+        sortOrder: seed.sortOrder,
+        updatedByName: 'Codex Canon',
+      })
+      .onConflictDoNothing();
+    await syncEntityTags(db, 'game_signal', seed.id, seed.tags);
+    existingSigIds.add(seed.id);
+    existingSigKeys.add(k);
+    itemsAdded += 1;
+  }
+
+  // Seed initial revisions / comments / changelogs if empty
+  const [{ value: revCount }] = await db
+    .select({ value: count() })
+    .from(itemRevisionsTable);
+  if (revCount === 0 && INITIAL_ITEM_REVISIONS.length > 0) {
+    const existingUsers = new Set(
+      (await db.select({ id: usersTable.id }).from(usersTable)).map((u) => u.id)
+    );
+    for (const rev of INITIAL_ITEM_REVISIONS) {
+      const versionId = await resolveVersionId(db, rev.rulesetVersion);
+      await db
+        .insert(itemRevisionsTable)
+        .values({
+          id: rev.id,
+          entityType: inferEntityType(rev.itemCode),
+          entityId: rev.itemId,
+          itemCode: rev.itemCode,
+          itemTitle: rev.itemTitle,
+          versionId,
+          rulesetVersion: rev.rulesetVersion,
+          revisionNumber: rev.revisionNumber,
+          changeType: rev.changeType,
+          summary: rev.summary,
+          beforeValue: rev.beforeValue ?? null,
+          afterValue: rev.afterValue ?? null,
+          previousSnapshot: rev.previousSnapshot ?? null,
+          authorId: existingUsers.has(rev.authorId) ? rev.authorId : null,
+          authorName: rev.authorName,
+          authorRoles: rev.authorRoles,
+          reverted: Boolean(rev.reverted),
+          revertedBy: rev.revertedBy ?? null,
+          revertReason: rev.revertReason ?? null,
+          createdAt: parseTimestampOrNow(rev.createdAt),
+        })
+        .onConflictDoNothing();
+    }
+  }
+
+  const [{ value: commentCount }] = await db
+    .select({ value: count() })
+    .from(committeeCommentsTable);
+  if (commentCount === 0 && INITIAL_COMMENTS.length > 0) {
+    const existingUsers = new Set(
+      (await db.select({ id: usersTable.id }).from(usersTable)).map((u) => u.id)
+    );
+    const ruleMap = new Map(
+      (await db.select({ id: rulesTable.id, code: rulesTable.code }).from(rulesTable)).map(
+        (r) => [r.id, r.code]
+      )
+    );
+    const callSet = new Set(
+      (await db.select({ id: combatCallsTable.id }).from(combatCallsTable)).map((c) => c.id)
+    );
+    for (const c of INITIAL_COMMENTS) {
+      const entityType: DomainEntityType = callSet.has(c.itemId)
+        ? 'combat_call'
+        : inferEntityType(ruleMap.get(c.itemId) ?? '');
+      await db
+        .insert(committeeCommentsTable)
+        .values({
+          id: c.id,
+          entityType,
+          entityId: c.itemId,
+          authorId: existingUsers.has(c.authorId) ? c.authorId : null,
+          authorName: c.authorName,
+          authorRoles: c.authorRoles,
+          content: c.content,
+          originalContent: c.originalContent ?? null,
+          moderated: Boolean(c.moderated),
+          moderatedBy: c.moderatedBy ?? null,
+          moderatedReason: c.moderatedReason ?? null,
+          moderatedAt: c.moderatedAt ? parseTimestampOrNow(c.moderatedAt) : null,
+          createdAt: parseTimestampOrNow(c.createdAt),
+        })
+        .onConflictDoNothing();
+    }
+  }
+
+  let changelogsAdded = 0;
+  const [{ value: changelogCount }] = await db
+    .select({ value: count() })
+    .from(rulesetChangelogsTable);
+  if (changelogCount === 0 && INITIAL_RULESET_CHANGELOGS.length > 0) {
+    for (const log of INITIAL_RULESET_CHANGELOGS) {
+      const versionId = await resolveVersionId(db, log.rulesetVersion);
+      const inserted = await db
+        .insert(rulesetChangelogsTable)
+        .values({
+          id: log.id,
+          versionId,
+          releaseDate: log.releaseDate,
+          title: log.title,
+          authorName: log.authorName,
+          summary: log.summary,
+          changedItemCodes: log.changedItemCodes,
+          highlights: log.highlights,
+        })
+        .onConflictDoNothing()
+        .returning({ id: rulesetChangelogsTable.id });
+      changelogsAdded += inserted.length;
+    }
+  }
+
+  // Ensure any Combat Call in rules table gets its proper entity/tags (no duplicates)
+  const ruleWithCallCode = await db
+    .select({ id: rulesTable.id, code: rulesTable.code })
+    .from(rulesTable);
+  for (const r of ruleWithCallCode) {
+    if (r.code.toUpperCase() === 'VA-CALL-SHATTER') {
+      // Keep clean if already migrated in legacy path
+      const existing = await db
+        .select({ id: combatCallsTable.id })
+        .from(combatCallsTable)
+        .where(eq(combatCallsTable.id, r.id));
+      if (existing.length > 0) {
+        await db.delete(rulesTable).where(eq(rulesTable.id, r.id));
+      }
+    }
+  }
+
+  return { itemsAdded, changelogsAdded };
 }
 
 export async function syncMissingBundledCanon(db: CodexDatabase): Promise<{
@@ -519,86 +1158,133 @@ export async function syncMissingBundledCanon(db: CodexDatabase): Promise<{
     .onConflictDoNothing({ target: rulesetVersionsTable.id })
     .returning({ id: rulesetVersionsTable.id });
 
-  const existingItems = await db
-    .select({
-      id: rulesetItemsTable.id,
-      code: rulesetItemsTable.code,
-      version: rulesetItemsTable.version,
-    })
-    .from(rulesetItemsTable);
-
-  const existingIds = new Set(existingItems.map((i) => i.id));
-  const existingCodeVersions = new Set(
-    existingItems.map((i) => `${i.code.trim().toLowerCase()}::${i.version.trim().toLowerCase()}`)
-  );
-
-  const candidateItems = INITIAL_RULES_ITEMS.filter(
-    (item) =>
-      !existingIds.has(item.id) &&
-      !existingCodeVersions.has(
-        `${item.code.trim().toLowerCase()}::${item.version.trim().toLowerCase()}`
-      )
-  );
-
+  // Also add any missing INITIAL_RULES_ITEMS non-destructively
   let itemsAdded = 0;
-  if (candidateItems.length > 0) {
-    const itemsInserted = await db
-      .insert(rulesetItemsTable)
-      .values(
-        candidateItems.map((item) => ({
+  const existingRuleIds = new Set(
+    (await db.select({ id: rulesTable.id }).from(rulesTable)).map((r) => r.id)
+  );
+  const existingRuleKeys = new Set(
+    (
+      await db
+        .select({ code: rulesTable.code, versionId: rulesTable.versionId })
+        .from(rulesTable)
+    ).map((r) => `${r.code.trim().toLowerCase()}::${r.versionId}`)
+  );
+  const callSeedByCode = new Map(
+    buildCombatCallSeeds().map((s) => [s.code.toLowerCase(), s])
+  );
+  const signalSeedByCode = new Map(
+    buildGameSignalSeeds().map((s) => [s.code.toLowerCase(), s])
+  );
+
+  for (const item of INITIAL_RULES_ITEMS) {
+    const entityType = inferEntityType(item.code, item.itemKind);
+    if (entityType !== 'rule') continue;
+    const versionId = await resolveVersionId(db, item.version);
+    const key = `${item.code.trim().toLowerCase()}::${versionId}`;
+    if (existingRuleIds.has(item.id) || existingRuleKeys.has(key)) continue;
+    const updatedAt = parseTimestampOrNow(item.updatedAt);
+    await db
+      .insert(rulesTable)
+      .values({
+        id: item.id,
+        code: item.code,
+        titleNl: item.titleNl,
+        titleEn: item.titleEn,
+        bodyNl: item.contentNl,
+        bodyEn: item.contentEn,
+        categorySlug: item.category,
+        versionId,
+        sectionRef: item.sourceBook,
+        status: item.status,
+        sortOrder: 0,
+        updatedByName: item.updatedBy,
+        createdAt: updatedAt,
+        updatedAt,
+      })
+      .onConflictDoNothing();
+    await syncEntityTags(db, 'rule', item.id, item.tags);
+    existingRuleIds.add(item.id);
+    existingRuleKeys.add(key);
+    itemsAdded += 1;
+  }
+
+  // Ensure any call/signal in INITIAL_RULES_ITEMS (like rule-shatter) is present in combat_calls
+  for (const item of INITIAL_RULES_ITEMS) {
+    const entityType = inferEntityType(item.code, item.itemKind);
+    if (entityType !== 'combat_call' && entityType !== 'game_signal') continue;
+    const versionId = await resolveVersionId(db, item.version);
+    if (entityType === 'combat_call') {
+      const seedFallback = callSeedByCode.get(item.code.toLowerCase());
+      const parsed = parseCallMetaFromText(item.contentNl, item.contentEn, {
+        callType: seedFallback?.callType ?? 'Direct',
+        damageOrDurationNl: seedFallback?.damageOrDurationNl ?? '',
+        damageOrDurationEn: seedFallback?.damageOrDurationEn ?? '',
+        mindAffecting: seedFallback?.mindAffecting ?? false,
+      });
+      const inserted = await db
+        .insert(combatCallsTable)
+        .values({
           id: item.id,
           code: item.code,
-          titleNl: item.titleNl,
-          titleEn: item.titleEn,
-          category: item.category,
-          sourceBook: item.sourceBook,
-          version: item.version,
+          name: seedFallback?.name ?? item.titleNl,
+          callType: parsed.callType,
+          damageOrDurationNl: parsed.damageOrDurationNl,
+          damageOrDurationEn: parsed.damageOrDurationEn,
+          mindAffecting: parsed.mindAffecting,
+          descriptionNl: parsed.descriptionNl,
+          descriptionEn: parsed.descriptionEn,
+          categorySlug: item.category,
+          versionId,
+          sectionRef: item.sourceBook,
           status: item.status,
-          contentNl: item.contentNl,
-          contentEn: item.contentEn,
-          tags: item.tags,
-          updatedAt: item.updatedAt,
-          updatedBy: item.updatedBy,
-          createdById: item.createdById ?? null,
-          votesFor: item.votesFor,
-          votesAgainst: item.votesAgainst,
-          votesAbstain: item.votesAbstain,
-          votedBy: item.votedBy ?? {},
-        }))
-      )
-      .onConflictDoNothing({ target: rulesetItemsTable.id })
-      .returning({ id: rulesetItemsTable.id });
-    itemsAdded = itemsInserted.length;
+          sortOrder: seedFallback?.sortOrder ?? 99,
+          updatedByName: item.updatedBy,
+        })
+        .onConflictDoNothing()
+        .returning({ id: combatCallsTable.id });
+      if (inserted.length > 0) {
+        await syncEntityTags(db, 'combat_call', item.id, item.tags);
+        itemsAdded += 1;
+      }
+    } else {
+      const seedFallback = signalSeedByCode.get(item.code.toLowerCase());
+      const parsed = parseSignalMetaFromText(item.contentNl, item.contentEn, {
+        whoCanCall: seedFallback?.whoCanCall ?? '',
+      });
+      const inserted = await db
+        .insert(gameSignalsTable)
+        .values({
+          id: item.id,
+          code: item.code,
+          name: seedFallback?.name ?? item.titleNl,
+          whoCanCall: parsed.whoCanCall,
+          descriptionNl: parsed.descriptionNl,
+          descriptionEn: parsed.descriptionEn,
+          categorySlug: item.category,
+          versionId,
+          sectionRef: item.sourceBook,
+          status: item.status,
+          sortOrder: seedFallback?.sortOrder ?? 99,
+          updatedByName: item.updatedBy,
+        })
+        .onConflictDoNothing()
+        .returning({ id: gameSignalsTable.id });
+      if (inserted.length > 0) {
+        await syncEntityTags(db, 'game_signal', item.id, item.tags);
+        itemsAdded += 1;
+      }
+    }
   }
 
-  let changelogsAdded = 0;
-  if (INITIAL_RULESET_CHANGELOGS.length > 0) {
-    const changelogsInserted = await db
-      .insert(rulesetChangelogsTable)
-      .values(
-        INITIAL_RULESET_CHANGELOGS.map((log) => ({
-          id: log.id,
-          rulesetVersion: log.rulesetVersion,
-          releaseDate: log.releaseDate,
-          title: log.title,
-          authorName: log.authorName,
-          summary: log.summary,
-          changedItemCodes: log.changedItemCodes,
-          highlights: log.highlights,
-        }))
-      )
-      .onConflictDoNothing({ target: rulesetChangelogsTable.id })
-      .returning({ id: rulesetChangelogsTable.id });
-    changelogsAdded = changelogsInserted.length;
-  }
-
-  itemsAdded += await seedMissingCallsAndSignals(db);
+  const seeded = await seedMissingDomainCanon(db);
+  itemsAdded += seeded.itemsAdded;
 
   return {
     rolesAdded: rolesInserted.length,
     versionsAdded: versionsInserted.length,
     itemsAdded,
-    changelogsAdded,
+    changelogsAdded: seeded.changelogsAdded,
   };
 }
 
