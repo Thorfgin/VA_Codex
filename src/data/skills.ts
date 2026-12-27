@@ -1,4 +1,4 @@
-import type { SpellTypeEntry } from './spellTypes';
+import type { SpellTypeEntry } from './spellTypes.js';
 
 export type SkillCategoryType = 'basic' | 'extra';
 export type SkillLevel = 'A' | 'B' | 'C' | 'D';

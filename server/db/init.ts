@@ -5,8 +5,8 @@ import {
   INITIAL_RULESET_CHANGELOGS,
   INITIAL_RULES_ITEMS,
   INITIAL_VERSIONS,
-} from '../../src/data/larpData';
-import { DEFAULT_ROLE_DEFINITIONS } from '../../src/types';
+} from '../../src/data/larpData.js';
+import { DEFAULT_ROLE_DEFINITIONS } from '../../src/types.js';
 import {
   committeeCommentsTable,
   itemRevisionsTable,
@@ -15,8 +15,8 @@ import {
   rulesetItemsTable,
   rulesetVersionsTable,
   usersTable,
-} from '../../src/db/schema';
-import { CodexDatabase, getPool } from './client';
+} from '../../src/db/schema.js';
+import { CodexDatabase, getPool } from './client.js';
 
 const globalInit = globalThis as typeof globalThis & {
   __codexSchemaInitPromise?: Promise<void>;

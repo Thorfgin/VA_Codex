@@ -1,6 +1,6 @@
 import { drizzle, NodePgDatabase } from 'drizzle-orm/node-postgres';
 import pg from 'pg';
-import * as schema from '../../src/db/schema';
+import * as schema from '../../src/db/schema.js';
 
 export type CodexDatabase = NodePgDatabase<typeof schema>;
 
@@ -9,12 +9,16 @@ const globalDb = globalThis as typeof globalThis & {
   __codexDrizzleDb?: CodexDatabase;
 };
 
+function getConnectionString(): string | undefined {
+  return process.env['DATABASE_URL']?.trim() || process.env['POSTGRES_URL']?.trim() || undefined;
+}
+
 export function isDatabaseConfigured(): boolean {
-  return Boolean(process.env['DATABASE_URL']?.trim());
+  return Boolean(getConnectionString());
 }
 
 export function getPool(): pg.Pool | null {
-  const connectionString = process.env['DATABASE_URL']?.trim();
+  const connectionString = getConnectionString();
   if (!connectionString) return null;
 
   if (!globalDb.__codexPgPool) {

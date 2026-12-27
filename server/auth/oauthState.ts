@@ -16,7 +16,8 @@ function getSigningSecret(): string {
   const configured =
     process.env['AUTH_SESSION_SECRET']?.trim() ||
     process.env['GOOGLE_CLIENT_SECRET']?.trim() ||
-    process.env['DATABASE_URL']?.trim();
+    process.env['DATABASE_URL']?.trim() ||
+    process.env['POSTGRES_URL']?.trim();
   if (configured) return configured;
 
   if (!globalSecretStore.__codexFallbackSecret) {

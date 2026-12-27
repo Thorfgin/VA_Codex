@@ -20,14 +20,14 @@ import {
   canRevertRevision,
   hasPermission,
   isItemOwner,
-} from '../src/types';
+} from '../src/types.js';
 import {
   INITIAL_COMMENTS,
   INITIAL_ITEM_REVISIONS,
   INITIAL_RULESET_CHANGELOGS,
   INITIAL_RULES_ITEMS,
   INITIAL_VERSIONS,
-} from '../src/data/larpData';
+} from '../src/data/larpData.js';
 import {
   committeeCommentsTable,
   itemRevisionsTable,
@@ -37,10 +37,10 @@ import {
   rulesetVersionsTable,
   userSessionsTable,
   usersTable,
-} from '../src/db/schema';
-import { CodexDatabase, getDb, isDatabaseConfigured } from './db/client';
-import { ensureSchemaAndSeed, getAdminBootstrapEmail } from './db/init';
-import { getAuthProvider, listAuthProviders } from './auth/registry';
+} from '../src/db/schema.js';
+import { CodexDatabase, getDb, isDatabaseConfigured } from './db/client.js';
+import { ensureSchemaAndSeed, getAdminBootstrapEmail } from './db/init.js';
+import { getAuthProvider, listAuthProviders } from './auth/registry.js';
 import {
   AUTH_NOTICE_COOKIE_NAME,
   SESSION_COOKIE_NAME,
@@ -56,7 +56,7 @@ import {
   verifyNoticePayload,
   verifySignedOAuthState,
   verifySignedSessionCookie,
-} from './auth/oauthState';
+} from './auth/oauthState.js';
 
 function nowStamp(): string {
   const d = new Date();

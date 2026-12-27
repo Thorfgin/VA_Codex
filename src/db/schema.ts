@@ -8,7 +8,7 @@ import type {
   RulesetChangelog,
   RulesetItem,
   UserStatus,
-} from '../types';
+} from '../types.js';
 
 export const roleDefinitionsTable = pgTable('role_definitions', {
   name: text('name').primaryKey(),

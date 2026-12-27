@@ -1,5 +1,5 @@
-import { googleAuthProvider } from './googleProvider';
-import type { AuthProviderAdapter, AuthProviderInfo } from './types';
+import { googleAuthProvider } from './googleProvider.js';
+import type { AuthProviderAdapter, AuthProviderInfo } from './types.js';
 
 // Register active authentication providers here.
 // Future UMS integrations (e.g., Eru OIDC / OAuth2) plug into this array

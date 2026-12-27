@@ -83,8 +83,8 @@ AI Studio Commit ──► GitHub `development` branch
   "buildCommand": "npm run lint && npm run build",
   "outputDirectory": "dist",
   "rewrites": [
-    { "source": "/api/(.*)", "destination": "/api/index" },
-    { "source": "/auth/callback(.*)", "destination": "/api/index" },
+    { "source": "/api/(.*)", "destination": "/api/index?__path=/api/$1" },
+    { "source": "/auth/callback(.*)", "destination": "/api/index?__path=/auth/callback$1" },
     { "source": "/((?!api/|auth/|assets/|src/assets/).*)", "destination": "/index.html" }
   ],
   "headers": [

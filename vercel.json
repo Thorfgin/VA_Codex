@@ -6,11 +6,11 @@
   "rewrites": [
     {
       "source": "/api/(.*)",
-      "destination": "/api/index"
+      "destination": "/api/index?__path=/api/$1"
     },
     {
       "source": "/auth/callback(.*)",
-      "destination": "/api/index"
+      "destination": "/api/index?__path=/auth/callback$1"
     },
     {
       "source": "/((?!api/|auth/|assets/|src/assets/).*)",

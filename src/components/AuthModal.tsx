@@ -19,6 +19,7 @@ interface AuthModalProps {
   onClose: () => void;
   dbConfigured: boolean;
   authProviders: AuthProviderOption[];
+  apiError?: string | null;
   pendingNotice: PendingAuthNotice | null;
   onClearNotice: () => void;
   onAuthCompleted: () => Promise<void>;
@@ -30,6 +31,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   onClose,
   dbConfigured,
   authProviders,
+  apiError,
   pendingNotice,
   onClearNotice,
   onAuthCompleted,
@@ -220,21 +222,28 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                 </div>
               )}
 
-              {(!dbConfigured || !googleProvider.configured) && (
-                <div className="mt-4 space-y-1.5 rounded-sm border border-[#EBE6DF] bg-[#FAF9F7] p-3.5 text-xs text-[#444444]">
-                  <p className="font-semibold text-[#1C1917]">Environment Setup Required</p>
-                  {!dbConfigured && (
-                    <p>
-                      • Connect Neon PostgreSQL in Vercel (<span className="font-mono">DATABASE_URL</span>) to enable user accounts and shared persistence.
-                    </p>
-                  )}
-                  {!googleProvider.configured && (
-                    <p>
-                      • Add <span className="font-mono">GOOGLE_CLIENT_ID</span> and{' '}
-                      <span className="font-mono">GOOGLE_CLIENT_SECRET</span> in Vercel Project Settings → Environment Variables.
-                    </p>
-                  )}
+              {apiError ? (
+                <div className="mt-4 space-y-1.5 rounded-sm border border-[#DC2626]/30 bg-[#DC2626]/5 p-3.5 text-xs text-[#991B1B]">
+                  <p className="font-semibold">API Connection Issue</p>
+                  <p>{apiError}</p>
                 </div>
+              ) : (
+                (!dbConfigured || !googleProvider.configured) && (
+                  <div className="mt-4 space-y-1.5 rounded-sm border border-[#EBE6DF] bg-[#FAF9F7] p-3.5 text-xs text-[#444444]">
+                    <p className="font-semibold text-[#1C1917]">Environment Setup Required</p>
+                    {!dbConfigured && (
+                      <p>
+                        • Connect Neon PostgreSQL in Vercel (<span className="font-mono">DATABASE_URL</span>) to enable user accounts and shared persistence.
+                      </p>
+                    )}
+                    {!googleProvider.configured && (
+                      <p>
+                        • Add <span className="font-mono">GOOGLE_CLIENT_ID</span> and{' '}
+                        <span className="font-mono">GOOGLE_CLIENT_SECRET</span> in Vercel Project Settings → Environment Variables (for both Production and Preview).
+                      </p>
+                    )}
+                  </div>
+                )
               )}
 
               <div className="mt-6 space-y-3">

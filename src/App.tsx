@@ -95,6 +95,7 @@ export default function App() {
   const [openCreateSignal, setOpenCreateSignal] = useState(0);
   const [isAuthOpen, setIsAuthOpen] = useState(false);
   const [isPdfOpen, setIsPdfOpen] = useState(false);
+  const [bootstrapError, setBootstrapError] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [legalPage, setLegalPage] = useState<LegalPageType | null>(() =>
     resolveLegalPageFromPath(window.location.pathname)
@@ -145,8 +146,19 @@ export default function App() {
   const refreshBootstrap = useCallback(async (): Promise<AppState | null> => {
     try {
       const response = await fetch('/api/bootstrap', { credentials: 'include' });
-      if (!response.ok) return null;
+      const contentType = response.headers.get('content-type') || '';
+      if (!response.ok || !contentType.includes('application/json')) {
+        const errBody = contentType.includes('application/json')
+          ? ((await response.json().catch(() => ({}))) as { error?: string })
+          : null;
+        setBootstrapError(
+          errBody?.error ||
+            `Backend API responded with HTTP ${response.status}. Check Vercel Deployment Logs.`
+        );
+        return null;
+      }
       const data = (await response.json()) as Partial<AppState>;
+      setBootstrapError(null);
       const nextState: AppState = {
         dbConfigured: Boolean(data.dbConfigured),
         authProviders: Array.isArray(data.authProviders)
@@ -177,6 +189,7 @@ export default function App() {
       }
       return nextState;
     } catch {
+      setBootstrapError('Could not reach /api/bootstrap. Check that the API server is running.');
       return null;
     }
   }, []);
@@ -1147,6 +1160,7 @@ export default function App() {
         onClose={() => setIsAuthOpen(false)}
         dbConfigured={state.dbConfigured}
         authProviders={state.authProviders}
+        apiError={bootstrapError}
         pendingNotice={state.pendingNotice}
         onClearNotice={handleClearPendingNotice}
         onAuthCompleted={handleAuthCompleted}

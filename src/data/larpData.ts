@@ -14,8 +14,8 @@ import {
   RulesetItem,
   RulesetVersion,
   User,
-} from '../types';
-import { getAlchemySkillId, getCraftingSkillId } from './skills';
+} from '../types.js';
+import { getAlchemySkillId, getCraftingSkillId } from './skills.js';
 
 export const INITIAL_USERS: User[] = [
   {

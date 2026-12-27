@@ -1,4 +1,4 @@
-import { RulesetItem } from '../types';
+import { RulesetItem } from '../types.js';
 
 export const SKILL_POINTS_SEED_ITEMS: RulesetItem[] = [
   {
