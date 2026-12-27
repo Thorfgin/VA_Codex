@@ -24,6 +24,7 @@ import {
 import {
   COMBAT_CALLS,
   GAME_SIGNALS,
+  HERBS_DATA,
   INITIAL_ITEM_REVISIONS,
   INITIAL_RULESET_CHANGELOGS,
   INITIAL_RULES_ITEMS,
@@ -34,6 +35,7 @@ import {
   combatCallsTable,
   committeeCommentsTable,
   gameSignalsTable,
+  herbsTable,
   itemRevisionsTable,
   reviewVotesTable,
   roleDefinitionsTable,
@@ -59,6 +61,7 @@ import {
   loadUserById,
   loadUsersWithRoles,
   parseCallMetaFromText,
+  parseHerbMetaFromText,
   parseSignalMetaFromText,
   resolveVersionId,
   setUserRoles,
@@ -456,6 +459,7 @@ export function createApp() {
         items: publicItems,
         combatCalls: COMBAT_CALLS,
         gameSignals: GAME_SIGNALS,
+        herbs: HERBS_DATA,
         comments: [],
         revisions: [],
         users: [],
@@ -548,6 +552,7 @@ export function createApp() {
         items: visibleItems,
         combatCalls: catalog.combatCalls,
         gameSignals: catalog.gameSignals,
+        herbs: catalog.herbs,
         comments: visibleComments,
         revisions: visibleRevisions,
         users: visibleUsers,
@@ -602,7 +607,13 @@ export function createApp() {
 
     const entityType = inferEntityType(code, body.itemKind);
     const idPrefix =
-      entityType === 'combat_call' ? 'call' : entityType === 'game_signal' ? 'sig' : 'rule';
+      entityType === 'combat_call'
+        ? 'call'
+        : entityType === 'game_signal'
+        ? 'sig'
+        : entityType === 'herb'
+        ? 'herb'
+        : 'rule';
     const id = `${idPrefix}-${crypto.randomUUID().slice(0, 12)}`;
     const versionId = await resolveVersionId(ctx.db, versionLabel);
     const now = new Date();
@@ -645,6 +656,29 @@ export function createApp() {
         whoCanCall: parsed.whoCanCall,
         descriptionNl: storedContentNl,
         descriptionEn: storedContentEn,
+        categorySlug: category,
+        versionId,
+        sectionRef,
+        status: 'Draft',
+        sortOrder: 999,
+        createdById: ctx.user.id,
+        updatedByName: ctx.user.name,
+        createdAt: now,
+        updatedAt: now,
+      });
+    } else if (entityType === 'herb') {
+      const parsed = parseHerbMetaFromText(contentNl, contentEn);
+      storedContentNl = parsed.loreNl;
+      storedContentEn = parsed.loreEn;
+      await ctx.db.insert(herbsTable).values({
+        id,
+        code,
+        name: titleNl.replace(/^Nieuw Kruid:\s*/i, '').trim() || titleNl,
+        rarity: parsed.rarity,
+        primarySkill: parsed.primarySkill,
+        replacesInspirationAt: parsed.replacesInspirationAt,
+        loreNl: storedContentNl,
+        loreEn: storedContentEn,
         categorySlug: category,
         versionId,
         sectionRef,
@@ -832,6 +866,27 @@ export function createApp() {
           updatedByName: ctx.user.name,
         })
         .where(eq(gameSignalsTable.id, itemId));
+    } else if (entityType === 'herb') {
+      const parsed = parseHerbMetaFromText(nextContentNl, nextContentEn, {
+        rarity: located.herbRow?.rarity,
+        primarySkill: located.herbRow?.primarySkill,
+        replacesInspirationAt: located.herbRow?.replacesInspirationAt ?? null,
+      });
+      await ctx.db
+        .update(herbsTable)
+        .set({
+          name: nextTitleNl.replace(/^Nieuw Kruid:\s*/i, '').trim() || nextTitleNl,
+          rarity: parsed.rarity,
+          primarySkill: parsed.primarySkill,
+          replacesInspirationAt: parsed.replacesInspirationAt,
+          loreNl: parsed.loreNl,
+          loreEn: parsed.loreEn,
+          categorySlug: nextCategory,
+          sectionRef: nextSectionRef,
+          updatedAt: now,
+          updatedByName: ctx.user.name,
+        })
+        .where(eq(herbsTable.id, itemId));
     } else {
       await ctx.db
         .update(rulesTable)
@@ -1333,6 +1388,18 @@ export function createApp() {
           updatedByName: ctx.user.name,
         })
         .where(eq(gameSignalsTable.id, targetRevRow.entityId));
+    } else if (entityType === 'herb') {
+      await ctx.db
+        .update(herbsTable)
+        .set({
+          ...(snap.titleNl !== undefined ? { name: snap.titleNl } : {}),
+          ...(snap.contentNl !== undefined ? { loreNl: snap.contentNl } : {}),
+          ...(snap.contentEn !== undefined ? { loreEn: snap.contentEn } : {}),
+          ...(snap.status !== undefined ? { status: snap.status } : {}),
+          updatedAt: now,
+          updatedByName: ctx.user.name,
+        })
+        .where(eq(herbsTable.id, targetRevRow.entityId));
     } else {
       await ctx.db
         .update(rulesTable)

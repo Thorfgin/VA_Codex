@@ -10,6 +10,8 @@ import {
   CombatCall,
   CombatCallSnapshot,
   GameSignalSnapshot,
+  HerbInfo,
+  HerbSnapshot,
   Permission,
   RoleDefinition,
   RuleCategory,
@@ -22,6 +24,7 @@ import {
 import {
   combatCallsTable,
   gameSignalsTable,
+  herbsTable,
   importBatchesTable,
   itemRevisionsTable,
   roleDefinitionsTable,
@@ -37,6 +40,7 @@ import {
   formatDateOnly,
   loadDomainCatalog,
   parseCallMetaFromText,
+  parseHerbMetaFromText,
   parseSignalMetaFromText,
   resolveVersionId,
   syncEntityTags,
@@ -114,6 +118,25 @@ export async function buildCanonSnapshot(
       tags: catalog.tagsByEntity.get(`game_signal::${s.id}`) ?? [],
     }));
 
+  const herbs: HerbSnapshot[] = catalog.rawHerbs
+    .filter((h) => filterStatus(h.status))
+    .map((h) => ({
+      id: h.id,
+      code: h.code,
+      name: h.name,
+      rarity: h.rarity,
+      primarySkill: h.primarySkill,
+      replacesInspirationAt: h.replacesInspirationAt ?? null,
+      loreNl: h.loreNl,
+      loreEn: h.loreEn,
+      category: h.categorySlug as RuleCategory,
+      version: catalog.versionLabelById.get(h.versionId) ?? h.versionId,
+      sectionRef: h.sectionRef ?? undefined,
+      status: h.status,
+      sortOrder: h.sortOrder,
+      tags: catalog.tagsByEntity.get(`herb::${h.id}`) ?? [],
+    }));
+
   return {
     schemaVersion: 1,
     exportedAt: new Date().toISOString(),
@@ -154,6 +177,7 @@ export async function buildCanonSnapshot(
       })),
       combatCalls,
       gameSignals,
+      herbs,
     },
   };
 }
@@ -182,12 +206,13 @@ export function validateCanonSnapshotPayload(
   const rawItems = Array.isArray(data['items']) ? data['items'] : [];
   const rawCalls = Array.isArray(data['combatCalls']) ? data['combatCalls'] : [];
   const rawSignals = Array.isArray(data['gameSignals']) ? data['gameSignals'] : [];
+  const rawHerbs = Array.isArray(data['herbs']) ? data['herbs'] : [];
 
   if (
     rawRoles.length > MAX_META_ROWS ||
     rawVersions.length > MAX_META_ROWS ||
     rawChangelogs.length > MAX_META_ROWS ||
-    rawItems.length + rawCalls.length + rawSignals.length > MAX_ITEMS
+    rawItems.length + rawCalls.length + rawSignals.length + rawHerbs.length > MAX_ITEMS
   ) {
     return { ok: false, error: 'Snapshot exceeds maximum allowed record limits.' };
   }
@@ -392,6 +417,44 @@ export function validateCanonSnapshotPayload(
     });
   }
 
+  const herbs: HerbSnapshot[] = [];
+  for (const entry of rawHerbs) {
+    if (!entry || typeof entry !== 'object') continue;
+    const h = entry as Record<string, unknown>;
+    const id = asNonEmptyString(h['id']);
+    const code = asNonEmptyString(h['code']);
+    const name = asNonEmptyString(h['name']);
+    const category = (h['category'] ?? 'Alchemie') as RuleCategory;
+    const rarityRaw = h['rarity'];
+    const rarity: HerbInfo['rarity'] =
+      rarityRaw === 'Common' || rarityRaw === 'Scarce' || rarityRaw === 'Rare'
+        ? rarityRaw
+        : 'Common';
+    const swapRaw = h['replacesInspirationAt'];
+    const replacesInspirationAt =
+      typeof swapRaw === 'number' && Number.isFinite(swapRaw) ? swapRaw : null;
+    if (!id || !code || !name || !ALL_RULE_CATEGORIES.includes(category)) continue;
+    herbs.push({
+      id,
+      code,
+      name,
+      rarity,
+      primarySkill: asNonEmptyString(h['primarySkill'], 'Meerdere vaardigheden'),
+      replacesInspirationAt,
+      loreNl: typeof h['loreNl'] === 'string' ? h['loreNl'] : '',
+      loreEn: typeof h['loreEn'] === 'string' ? h['loreEn'] : '',
+      category,
+      version: asNonEmptyString(h['version'], 'V06') || 'V06',
+      sectionRef: asNonEmptyString(h['sectionRef']) || undefined,
+      status: ALL_RULE_STATUSES.includes(h['status'] as RuleStatus)
+        ? (h['status'] as RuleStatus)
+        : 'Draft',
+      sortOrder:
+        typeof h['sortOrder'] === 'number' && Number.isFinite(h['sortOrder']) ? h['sortOrder'] : 0,
+      tags: asStringArray(h['tags']),
+    });
+  }
+
   return {
     ok: true,
     snapshot: {
@@ -406,6 +469,7 @@ export function validateCanonSnapshotPayload(
         items,
         ...(combatCalls.length > 0 ? { combatCalls } : {}),
         ...(gameSignals.length > 0 ? { gameSignals } : {}),
+        ...(herbs.length > 0 ? { herbs } : {}),
       },
     },
   };
@@ -460,11 +524,19 @@ export async function applyCanonSnapshot(
       s,
     ])
   );
+  const herbById = new Map(catalog.rawHerbs.map((h) => [h.id, h]));
+  const herbByKey = new Map(
+    catalog.rawHerbs.map((h) => [
+      codeVersionKey(h.code, catalog.versionLabelById.get(h.versionId) ?? h.versionId),
+      h,
+    ])
+  );
 
-  // Merge standalone combatCalls / gameSignals + any legacy items[] routed by entityType
+  // Merge standalone domain arrays + any legacy items[] routed by entityType
   const incomingRules: RulesetItem[] = [];
   const incomingCalls: CombatCallSnapshot[] = [...(snapshot.data.combatCalls ?? [])];
   const incomingSignals: GameSignalSnapshot[] = [...(snapshot.data.gameSignals ?? [])];
+  const incomingHerbs: HerbSnapshot[] = [...(snapshot.data.herbs ?? [])];
 
   for (const item of snapshot.data.items) {
     const et = inferEntityType(item.code, item.itemKind);
@@ -496,6 +568,26 @@ export async function applyCanonSnapshot(
         whoCanCall: parsed.whoCanCall,
         descriptionNl: parsed.descriptionNl,
         descriptionEn: parsed.descriptionEn,
+        category: item.category,
+        version: item.version,
+        sectionRef: item.sourceBook,
+        status: 'Draft',
+        sortOrder: 0,
+        tags: item.tags,
+      });
+    } else if (et === 'herb') {
+      const parsed = parseHerbMetaFromText(item.contentNl, item.contentEn);
+      incomingHerbs.push({
+        id: item.id,
+        code: item.code.toUpperCase().startsWith('VA-HRB-')
+          ? `VA-HERB-${item.code.slice('VA-HRB-'.length)}`
+          : item.code,
+        name: item.titleNl.replace(/^Nieuw Kruid:\s*/i, '').trim() || item.titleNl,
+        rarity: parsed.rarity,
+        primarySkill: parsed.primarySkill,
+        replacesInspirationAt: parsed.replacesInspirationAt,
+        loreNl: parsed.loreNl,
+        loreEn: parsed.loreEn,
         category: item.category,
         version: item.version,
         sectionRef: item.sourceBook,
@@ -556,6 +648,12 @@ export async function applyCanonSnapshot(
   }
   for (const s of incomingSignals) {
     const match = sigById.get(s.id) ?? sigByKey.get(codeVersionKey(s.code, s.version));
+    if (!match) summary.itemsAdded += 1;
+    else if (mode === 'upsert') summary.itemsUpdated += 1;
+    else summary.itemsSkipped += 1;
+  }
+  for (const h of incomingHerbs) {
+    const match = herbById.get(h.id) ?? herbByKey.get(codeVersionKey(h.code, h.version));
     if (!match) summary.itemsAdded += 1;
     else if (mode === 'upsert') summary.itemsUpdated += 1;
     else summary.itemsSkipped += 1;
@@ -660,7 +758,7 @@ export async function applyCanonSnapshot(
     }
 
     const recordRev = async (
-      entityType: 'rule' | 'combat_call' | 'game_signal',
+      entityType: 'rule' | 'combat_call' | 'game_signal' | 'herb',
       entityId: string,
       code: string,
       title: string,
@@ -859,11 +957,71 @@ export async function applyCanonSnapshot(
           })
           .where(eq(gameSignalsTable.id, match.id));
         await syncEntityTags(tx, 'game_signal', match.id, s.tags);
-        await recordRev('game_signal', s.id, s.code, s.name, versionId, s.version, true, match.descriptionNl, s.descriptionNl, {
+        await recordRev('game_signal', match.id, s.code, s.name, versionId, s.version, true, match.descriptionNl, s.descriptionNl, {
           titleNl: match.name,
           titleEn: match.name,
           contentNl: match.descriptionNl,
           contentEn: match.descriptionEn,
+          status: match.status,
+        });
+      }
+    }
+
+    // Apply Herbs (always land as Draft)
+    for (const h of incomingHerbs) {
+      const match = herbById.get(h.id) ?? herbByKey.get(codeVersionKey(h.code, h.version));
+      const versionId = await resolveVersionId(tx, h.version);
+      if (!match) {
+        await tx
+          .insert(herbsTable)
+          .values({
+            id: h.id,
+            code: h.code,
+            name: h.name,
+            rarity: h.rarity,
+            primarySkill: h.primarySkill,
+            replacesInspirationAt: h.replacesInspirationAt,
+            loreNl: h.loreNl,
+            loreEn: h.loreEn,
+            categorySlug: h.category,
+            versionId,
+            sectionRef: h.sectionRef ?? null,
+            status: 'Draft',
+            sortOrder: h.sortOrder,
+            importBatchId,
+            createdById: actor.id,
+            updatedByName: actor.name,
+          })
+          .onConflictDoNothing();
+        await syncEntityTags(tx, 'herb', h.id, h.tags);
+        await recordRev('herb', h.id, h.code, h.name, versionId, h.version, false, null, h.loreNl, null);
+      } else if (mode === 'upsert') {
+        await tx
+          .update(herbsTable)
+          .set({
+            code: h.code,
+            name: h.name,
+            rarity: h.rarity,
+            primarySkill: h.primarySkill,
+            replacesInspirationAt: h.replacesInspirationAt,
+            loreNl: h.loreNl,
+            loreEn: h.loreEn,
+            categorySlug: h.category,
+            versionId,
+            sectionRef: h.sectionRef ?? match.sectionRef,
+            status: 'Draft',
+            sortOrder: h.sortOrder,
+            importBatchId,
+            updatedByName: actor.name,
+            updatedAt: new Date(),
+          })
+          .where(eq(herbsTable.id, match.id));
+        await syncEntityTags(tx, 'herb', match.id, h.tags);
+        await recordRev('herb', match.id, h.code, h.name, versionId, h.version, true, match.loreNl, h.loreNl, {
+          titleNl: match.name,
+          titleEn: match.name,
+          contentNl: match.loreNl,
+          contentEn: match.loreEn,
           status: match.status,
         });
       }

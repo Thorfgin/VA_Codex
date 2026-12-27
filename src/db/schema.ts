@@ -10,6 +10,7 @@ import {
 } from 'drizzle-orm/pg-core';
 import type {
   CombatCall,
+  HerbInfo,
   Permission,
   RevisionChangeType,
   RuleStatus,
@@ -205,11 +206,40 @@ export const gameSignalsTable = pgTable('game_signals', {
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 });
 
+export const herbsTable = pgTable('herbs', {
+  id: text('id').primaryKey(),
+  code: text('code').notNull(),
+  name: text('name').notNull(),
+  rarity: text('rarity').$type<HerbInfo['rarity']>().notNull().default('Common'),
+  primarySkill: text('primary_skill').notNull(),
+  replacesInspirationAt: integer('replaces_inspiration_at'),
+  loreNl: text('lore_nl').notNull().default(''),
+  loreEn: text('lore_en').notNull().default(''),
+  categorySlug: text('category_slug')
+    .notNull()
+    .references(() => ruleCategoriesTable.slug, { onDelete: 'restrict' }),
+  versionId: text('version_id')
+    .notNull()
+    .references(() => rulesetVersionsTable.id, { onDelete: 'restrict' }),
+  sectionRef: text('section_ref'),
+  status: text('status').$type<RuleStatus>().notNull().default('Draft'),
+  sortOrder: integer('sort_order').notNull().default(0),
+  importBatchId: text('import_batch_id').references(() => importBatchesTable.id, {
+    onDelete: 'set null',
+  }),
+  createdById: text('created_by_id').references(() => usersTable.id, {
+    onDelete: 'set null',
+  }),
+  updatedByName: text('updated_by_name').notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
 // ---------------------------------------------------------------------------
 // 5. Normalized Tagging
 // ---------------------------------------------------------------------------
 
-export type DomainEntityType = 'rule' | 'combat_call' | 'game_signal';
+export type DomainEntityType = 'rule' | 'combat_call' | 'game_signal' | 'herb';
 
 export const tagsTable = pgTable('tags', {
   id: text('id').primaryKey(),

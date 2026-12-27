@@ -5,6 +5,7 @@ import {
   buildGameSignalSeeds,
   inferEntityType,
 } from '../../src/data/callsSignalsSeed.js';
+import { buildHerbSeeds } from '../../src/data/herbsSeed.js';
 import {
   INITIAL_COMMENTS,
   INITIAL_ITEM_REVISIONS,
@@ -18,6 +19,7 @@ import {
   combatCallsTable,
   committeeCommentsTable,
   gameSignalsTable,
+  herbsTable,
   itemRevisionsTable,
   reviewVotesTable,
   roleDefinitionsTable,
@@ -31,6 +33,7 @@ import {
 import { CodexDatabase, getPool } from './client.js';
 import {
   parseCallMetaFromText,
+  parseHerbMetaFromText,
   parseSignalMetaFromText,
   resolveVersionId,
   syncEntityTags,
@@ -432,20 +435,45 @@ async function runSchemaAndSeed(db: CodexDatabase): Promise<void> {
     CREATE UNIQUE INDEX IF NOT EXISTS game_signals_code_version_uidx
       ON game_signals (lower(code), version_id);
 
+    CREATE TABLE IF NOT EXISTS herbs (
+      id TEXT PRIMARY KEY,
+      code TEXT NOT NULL,
+      name TEXT NOT NULL,
+      rarity TEXT NOT NULL DEFAULT 'Common'
+        CHECK (rarity IN ('Common', 'Scarce', 'Rare')),
+      primary_skill TEXT NOT NULL,
+      replaces_inspiration_at INTEGER,
+      lore_nl TEXT NOT NULL DEFAULT '',
+      lore_en TEXT NOT NULL DEFAULT '',
+      category_slug TEXT NOT NULL REFERENCES rule_categories(slug) ON DELETE RESTRICT,
+      version_id TEXT NOT NULL REFERENCES ruleset_versions(id) ON DELETE RESTRICT,
+      section_ref TEXT,
+      status TEXT NOT NULL DEFAULT 'Draft'
+        CHECK (status IN ('Draft', 'Under Review', 'Approved', 'Published', 'Archived')),
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      import_batch_id TEXT REFERENCES import_batches(id) ON DELETE SET NULL,
+      created_by_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+      updated_by_name TEXT NOT NULL,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS herbs_code_version_uidx
+      ON herbs (lower(code), version_id);
+
     CREATE TABLE IF NOT EXISTS tags (
       id TEXT PRIMARY KEY,
       name TEXT NOT NULL UNIQUE
     );
 
     CREATE TABLE IF NOT EXISTS entity_tags (
-      entity_type TEXT NOT NULL CHECK (entity_type IN ('rule', 'combat_call', 'game_signal')),
+      entity_type TEXT NOT NULL CHECK (entity_type IN ('rule', 'combat_call', 'game_signal', 'herb')),
       entity_id TEXT NOT NULL,
       tag_id TEXT NOT NULL REFERENCES tags(id) ON DELETE CASCADE,
       PRIMARY KEY (entity_type, entity_id, tag_id)
     );
 
     CREATE TABLE IF NOT EXISTS review_votes (
-      entity_type TEXT NOT NULL CHECK (entity_type IN ('rule', 'combat_call', 'game_signal')),
+      entity_type TEXT NOT NULL CHECK (entity_type IN ('rule', 'combat_call', 'game_signal', 'herb')),
       entity_id TEXT NOT NULL,
       user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       vote TEXT NOT NULL CHECK (vote IN ('for', 'against', 'abstain')),
@@ -456,7 +484,7 @@ async function runSchemaAndSeed(db: CodexDatabase): Promise<void> {
 
     CREATE TABLE IF NOT EXISTS committee_comments (
       id TEXT PRIMARY KEY,
-      entity_type TEXT NOT NULL CHECK (entity_type IN ('rule', 'combat_call', 'game_signal')),
+      entity_type TEXT NOT NULL CHECK (entity_type IN ('rule', 'combat_call', 'game_signal', 'herb')),
       entity_id TEXT NOT NULL,
       author_id TEXT REFERENCES users(id) ON DELETE SET NULL,
       author_name TEXT NOT NULL,
@@ -472,7 +500,7 @@ async function runSchemaAndSeed(db: CodexDatabase): Promise<void> {
 
     CREATE TABLE IF NOT EXISTS item_revisions (
       id TEXT PRIMARY KEY,
-      entity_type TEXT NOT NULL CHECK (entity_type IN ('rule', 'combat_call', 'game_signal')),
+      entity_type TEXT NOT NULL CHECK (entity_type IN ('rule', 'combat_call', 'game_signal', 'herb')),
       entity_id TEXT NOT NULL,
       item_code TEXT NOT NULL,
       item_title TEXT NOT NULL,
@@ -492,6 +520,30 @@ async function runSchemaAndSeed(db: CodexDatabase): Promise<void> {
       revert_reason TEXT,
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
+  `);
+
+  // Widen entity_type CHECK constraints on pre-existing DBs so 'herb' is accepted
+  await pool.query(`
+    DO $$
+    DECLARE
+      tbl TEXT;
+      con RECORD;
+    BEGIN
+      FOREACH tbl IN ARRAY ARRAY['entity_tags', 'review_votes', 'committee_comments', 'item_revisions'] LOOP
+        FOR con IN
+          SELECT conname FROM pg_constraint
+          WHERE conrelid = ('public.' || tbl)::regclass
+            AND contype = 'c'
+            AND pg_get_constraintdef(oid) LIKE '%entity_type%'
+        LOOP
+          EXECUTE format('ALTER TABLE public.%I DROP CONSTRAINT %I', tbl, con.conname);
+        END LOOP;
+        EXECUTE format(
+          'ALTER TABLE public.%I ADD CONSTRAINT %I CHECK (entity_type IN (''rule'', ''combat_call'', ''game_signal'', ''herb''))',
+          tbl, tbl || '_entity_type_check'
+        );
+      END LOOP;
+    END $$;
   `);
 
   // 4. Non-destructively migrate legacy ruleset_items -> rules / combat_calls / game_signals
@@ -997,6 +1049,102 @@ async function seedMissingDomainCanon(db: CodexDatabase): Promise<{
     await syncEntityTags(db, 'game_signal', seed.id, seed.tags);
     existingSigIds.add(seed.id);
     existingSigKeys.add(k);
+    itemsAdded += 1;
+  }
+
+  // Always ensure all 11 Herbs exist in herbs & promote any legacy VA-HERB-* rows out of rules
+  const herbSeeds = buildHerbSeeds();
+  const herbSeedByCode = new Map(herbSeeds.map((h) => [h.code.toLowerCase(), h]));
+
+  const rulesWithHerbs = await db.select().from(rulesTable);
+  for (const r of rulesWithHerbs) {
+    const upper = r.code.trim().toUpperCase();
+    const isHerbRow =
+      (upper.startsWith('VA-HERB-') || upper.startsWith('VA-HRB-')) && !upper.endsWith('-DEL');
+    if (!isHerbRow) continue;
+
+    const normalizedCode = upper.startsWith('VA-HRB-')
+      ? `VA-HERB-${upper.slice('VA-HRB-'.length)}`
+      : r.code;
+    const seedFallback = herbSeedByCode.get(normalizedCode.toLowerCase());
+    const parsed = parseHerbMetaFromText(r.bodyNl, r.bodyEn, {
+      rarity: seedFallback?.rarity ?? 'Common',
+      primarySkill: seedFallback?.primarySkill ?? 'Meerdere vaardigheden',
+      replacesInspirationAt: seedFallback?.replacesInspirationAt ?? null,
+    });
+
+    await db
+      .insert(herbsTable)
+      .values({
+        id: r.id,
+        code: normalizedCode,
+        name: seedFallback?.name ?? r.titleNl,
+        rarity: parsed.rarity,
+        primarySkill: parsed.primarySkill,
+        replacesInspirationAt: parsed.replacesInspirationAt,
+        loreNl: parsed.loreNl,
+        loreEn: parsed.loreEn,
+        categorySlug: r.categorySlug,
+        versionId: r.versionId,
+        sectionRef: r.sectionRef,
+        status: r.status,
+        sortOrder: seedFallback?.sortOrder ?? 99,
+        importBatchId: r.importBatchId,
+        createdById: r.createdById,
+        updatedByName: r.updatedByName,
+        createdAt: r.createdAt,
+        updatedAt: r.updatedAt,
+      })
+      .onConflictDoNothing();
+
+    const pool = getPool();
+    if (pool) {
+      await pool.query(`UPDATE entity_tags SET entity_type = 'herb' WHERE entity_id = $1 AND entity_type = 'rule'`, [r.id]);
+      await pool.query(`UPDATE review_votes SET entity_type = 'herb' WHERE entity_id = $1 AND entity_type = 'rule'`, [r.id]);
+      await pool.query(`UPDATE committee_comments SET entity_type = 'herb' WHERE entity_id = $1 AND entity_type = 'rule'`, [r.id]);
+      await pool.query(`UPDATE item_revisions SET entity_type = 'herb' WHERE entity_id = $1 AND entity_type = 'rule'`, [r.id]);
+    }
+    await db.delete(rulesTable).where(eq(rulesTable.id, r.id));
+  }
+
+  const existingHerbs = await db
+    .select({
+      id: herbsTable.id,
+      code: herbsTable.code,
+      versionId: herbsTable.versionId,
+    })
+    .from(herbsTable);
+  const existingHerbIds = new Set(existingHerbs.map((h) => h.id));
+  const existingHerbKeys = new Set(
+    existingHerbs.map((h) => `${h.code.trim().toLowerCase()}::${h.versionId}`)
+  );
+
+  for (const seed of herbSeeds) {
+    const versionId = await resolveVersionId(db, seed.version);
+    const k = `${seed.code.trim().toLowerCase()}::${versionId}`;
+    if (existingHerbIds.has(seed.id) || existingHerbKeys.has(k)) continue;
+    await db
+      .insert(herbsTable)
+      .values({
+        id: seed.id,
+        code: seed.code,
+        name: seed.name,
+        rarity: seed.rarity,
+        primarySkill: seed.primarySkill,
+        replacesInspirationAt: seed.replacesInspirationAt,
+        loreNl: seed.loreNl,
+        loreEn: seed.loreEn,
+        categorySlug: seed.categorySlug,
+        versionId,
+        sectionRef: seed.sectionRef,
+        status: seed.status,
+        sortOrder: seed.sortOrder,
+        updatedByName: 'Codex Canon',
+      })
+      .onConflictDoNothing();
+    await syncEntityTags(db, 'herb', seed.id, seed.tags);
+    existingHerbIds.add(seed.id);
+    existingHerbKeys.add(k);
     itemsAdded += 1;
   }
 

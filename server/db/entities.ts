@@ -2,6 +2,7 @@ import { and, eq } from 'drizzle-orm';
 import type {
   CombatCall,
   GameSignal,
+  HerbInfo,
   RuleCategory,
   RuleStatus,
   RulesetItem,
@@ -12,6 +13,7 @@ import {
   combatCallsTable,
   entityTagsTable,
   gameSignalsTable,
+  herbsTable,
   reviewVotesTable,
   roleDefinitionsTable,
   rulesTable,
@@ -105,6 +107,52 @@ export function parseSignalMetaFromText(
     whoCanCall: whoMatch?.[1]?.trim() ?? fallback?.whoCanCall ?? '',
     descriptionNl: whoMatch ? stripMeta(contentNl) : contentNl,
     descriptionEn: /^Who can call:/im.test(contentEn) ? stripMeta(contentEn) : contentEn,
+  };
+}
+
+export function parseHerbMetaFromText(
+  contentNl: string,
+  contentEn: string,
+  fallback?: Partial<{
+    rarity: HerbInfo['rarity'];
+    primarySkill: string;
+    replacesInspirationAt: number | null;
+  }>
+): {
+  rarity: HerbInfo['rarity'];
+  primarySkill: string;
+  replacesInspirationAt: number | null;
+  loreNl: string;
+  loreEn: string;
+} {
+  const rarityMatch = contentNl.match(/^(?:Zeldzaamheid|Rarity):\s*(Common|Scarce|Rare)\s*$/im);
+  const skillMatch = contentNl.match(
+    /^(?:Primaire vaardigheid|Primair boek|Primary skill):\s*(.+)$/im
+  );
+  const swapMatch = contentNl.match(/^(?:Inspiratie-ruil|Inspiration swap):\s*(.+)$/im);
+
+  let replacesInspirationAt: number | null = fallback?.replacesInspirationAt ?? null;
+  if (swapMatch?.[1]) {
+    const num = swapMatch[1].match(/(\d+)\s*:\s*1/);
+    replacesInspirationAt = num ? Number(num[1]) : null;
+  }
+
+  const stripMeta = (text: string) =>
+    text
+      .replace(/^(?:Zeldzaamheid|Rarity):\s*.*\n?/gim, '')
+      .replace(/^(?:Primaire vaardigheid|Primair boek|Primary skill):\s*.*\n?/gim, '')
+      .replace(/^(?:Inspiratie-ruil|Inspiration swap):\s*.*\n?/gim, '')
+      .replace(/^\s+/, '');
+
+  const hasMetaNl = Boolean(rarityMatch || skillMatch || swapMatch);
+  const hasMetaEn = /^(?:Rarity|Primary skill|Inspiration swap):/im.test(contentEn);
+
+  return {
+    rarity: (rarityMatch?.[1] as HerbInfo['rarity'] | undefined) ?? fallback?.rarity ?? 'Common',
+    primarySkill: skillMatch?.[1]?.trim() ?? fallback?.primarySkill ?? 'Meerdere vaardigheden',
+    replacesInspirationAt,
+    loreNl: hasMetaNl ? stripMeta(contentNl) : contentNl,
+    loreEn: hasMetaEn ? stripMeta(contentEn) : contentEn,
   };
 }
 
@@ -259,25 +307,36 @@ export interface LoadedDomainCatalog {
   items: RulesetItem[];
   combatCalls: CombatCall[];
   gameSignals: GameSignal[];
+  herbs: HerbInfo[];
   entityTypeById: Map<string, DomainEntityType>;
   versionLabelById: Map<string, string>;
   rawRules: (typeof rulesTable.$inferSelect)[];
   rawCalls: (typeof combatCallsTable.$inferSelect)[];
   rawSignals: (typeof gameSignalsTable.$inferSelect)[];
+  rawHerbs: (typeof herbsTable.$inferSelect)[];
   tagsByEntity: Map<string, string[]>;
 }
 
 export async function loadDomainCatalog(db: CodexDatabase): Promise<LoadedDomainCatalog> {
-  const [versionRows, ruleRows, callRows, signalRows, tagRows, entityTagRows, voteRows] =
-    await Promise.all([
-      db.select().from(rulesetVersionsTable),
-      db.select().from(rulesTable),
-      db.select().from(combatCallsTable),
-      db.select().from(gameSignalsTable),
-      db.select().from(tagsTable),
-      db.select().from(entityTagsTable),
-      db.select().from(reviewVotesTable),
-    ]);
+  const [
+    versionRows,
+    ruleRows,
+    callRows,
+    signalRows,
+    herbRows,
+    tagRows,
+    entityTagRows,
+    voteRows,
+  ] = await Promise.all([
+    db.select().from(rulesetVersionsTable),
+    db.select().from(rulesTable),
+    db.select().from(combatCallsTable),
+    db.select().from(gameSignalsTable),
+    db.select().from(herbsTable),
+    db.select().from(tagsTable),
+    db.select().from(entityTagsTable),
+    db.select().from(reviewVotesTable),
+  ]);
 
   const versionLabelById = new Map(versionRows.map((v) => [v.id, v.version]));
   const tagNameById = new Map(tagRows.map((t) => [t.id, t.name]));
@@ -414,6 +473,38 @@ export async function loadDomainCatalog(db: CodexDatabase): Promise<LoadedDomain
     };
   });
 
+  const sortedHerbs = herbRows
+    .slice()
+    .sort((a, b) => a.sortOrder - b.sortOrder || a.name.localeCompare(b.name));
+
+  const herbItems: RulesetItem[] = sortedHerbs.map((row) => {
+    entityTypeById.set(row.id, 'herb');
+    const k = entityKey('herb', row.id);
+    const votes = votesByEntity.get(k);
+    return {
+      id: row.id,
+      code: row.code,
+      titleNl: row.name,
+      titleEn: row.name,
+      category: row.categorySlug as RuleCategory,
+      itemKind: 'herb',
+      sourceBook: row.sectionRef || 'Alchemy Herbs Reference V06',
+      importBatchId: row.importBatchId ?? undefined,
+      version: versionLabelById.get(row.versionId) ?? row.versionId,
+      status: row.status,
+      contentNl: row.loreNl,
+      contentEn: row.loreEn,
+      tags: tagsByEntity.get(k) ?? [],
+      updatedAt: formatDateOnly(row.updatedAt),
+      updatedBy: row.updatedByName,
+      createdById: row.createdById ?? undefined,
+      votesFor: votes?.votesFor ?? 0,
+      votesAgainst: votes?.votesAgainst ?? 0,
+      votesAbstain: votes?.votesAbstain ?? 0,
+      votedBy: votes?.votedBy ?? {},
+    };
+  });
+
   // Only show the canonical published baseline (or latest non-draft) in the reference tables;
   // Draft / Under Review proposals are attached via inspectableItems in the UI.
   const combatCalls: CombatCall[] = sortedCalls
@@ -443,15 +534,31 @@ export async function loadDomainCatalog(db: CodexDatabase): Promise<LoadedDomain
       descriptionEn: row.descriptionEn,
     }));
 
+  const herbs: HerbInfo[] = sortedHerbs
+    .filter((row) => row.status === 'Published')
+    .map((row) => ({
+      itemId: row.id,
+      code: row.code,
+      status: row.status,
+      name: row.name,
+      rarity: row.rarity,
+      primarySkill: row.primarySkill,
+      replacesInspirationAt: row.replacesInspirationAt ?? null,
+      loreNl: row.loreNl,
+      loreEn: row.loreEn,
+    }));
+
   return {
-    items: [...ruleItems, ...callItems, ...signalItems],
+    items: [...ruleItems, ...callItems, ...signalItems, ...herbItems],
     combatCalls,
     gameSignals,
+    herbs,
     entityTypeById,
     versionLabelById,
     rawRules: ruleRows,
     rawCalls: sortedCalls,
     rawSignals: sortedSignals,
+    rawHerbs: sortedHerbs,
     tagsByEntity,
   };
 }
@@ -463,6 +570,7 @@ export interface LocatedDomainEntity {
   versionId: string;
   callRow?: typeof combatCallsTable.$inferSelect;
   signalRow?: typeof gameSignalsTable.$inferSelect;
+  herbRow?: typeof herbsTable.$inferSelect;
 }
 
 export async function findDomainEntityById(
@@ -483,6 +591,12 @@ export async function findDomainEntityById(
     const signalRow = catalog.rawSignals.find((s) => s.id === id);
     return signalRow
       ? { entityType, id, item, versionId: signalRow.versionId, signalRow }
+      : null;
+  }
+  if (entityType === 'herb') {
+    const herbRow = catalog.rawHerbs.find((h) => h.id === id);
+    return herbRow
+      ? { entityType, id, item, versionId: herbRow.versionId, herbRow }
       : null;
   }
   const ruleRow = catalog.rawRules.find((r) => r.id === id);
@@ -507,6 +621,11 @@ export async function updateDomainStatus(
       .update(gameSignalsTable)
       .set({ status, updatedByName, updatedAt: now })
       .where(eq(gameSignalsTable.id, id));
+  } else if (entityType === 'herb') {
+    await db
+      .update(herbsTable)
+      .set({ status, updatedByName, updatedAt: now })
+      .where(eq(herbsTable.id, id));
   } else {
     await db
       .update(rulesTable)
@@ -524,6 +643,8 @@ export async function deleteDomainEntity(
     await db.delete(combatCallsTable).where(eq(combatCallsTable.id, id));
   } else if (entityType === 'game_signal') {
     await db.delete(gameSignalsTable).where(eq(gameSignalsTable.id, id));
+  } else if (entityType === 'herb') {
+    await db.delete(herbsTable).where(eq(herbsTable.id, id));
   } else {
     await db.delete(rulesTable).where(eq(rulesTable.id, id));
   }

@@ -56,6 +56,7 @@ import {
 import {
   CombatCall,
   GameSignal,
+  HerbInfo,
   ItemRevision,
   RuleCategory,
   RoleDefinition,
@@ -134,6 +135,7 @@ interface RulesKnowledgeBaseProps {
   items: RulesetItem[];
   combatCalls?: CombatCall[];
   gameSignals?: GameSignal[];
+  herbs?: HerbInfo[];
   revisions?: ItemRevision[];
   currentUser: User | null;
   roleDefinitions?: RoleDefinition[];
@@ -455,6 +457,7 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
   items,
   combatCalls = COMBAT_CALLS,
   gameSignals = GAME_SIGNALS,
+  herbs = HERBS_DATA,
   revisions = [],
   currentUser,
   roleDefinitions,
@@ -687,7 +690,9 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
   const [newAlcInsp, setNewAlcInsp] = useState('1');
   const [newAlcHerbs, setNewAlcHerbs] = useState<Array<{ name: string; qty: number }>>([]);
   const [newAlcHerbSearch, setNewAlcHerbSearch] = useState('');
-  const [newAlcPickHerb, setNewAlcPickHerb] = useState<string>(HERBS_DATA[0].name);
+  const [newAlcPickHerb, setNewAlcPickHerb] = useState<string>(
+    herbs[0]?.name ?? HERBS_DATA[0].name
+  );
   const [newAlcPickQty, setNewAlcPickQty] = useState<number>(1);
   const [newAlcEffectNl, setNewAlcEffectNl] = useState('');
   const [newAlcEffectEn, setNewAlcEffectEn] = useState('');
@@ -726,7 +731,7 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
     setAlchemyModal({ mode: 'herb', isNew: true });
   };
 
-  const openEditHerbModal = (herb: (typeof HERBS_DATA)[number]) => {
+  const openEditHerbModal = (herb: HerbInfo) => {
     const defaultSwap = defaultSwapForRarity(herb.rarity);
     const currentSwap =
       herb.replacesInspirationAt !== null ? String(herb.replacesInspirationAt) : '';
@@ -763,7 +768,8 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
         ? alchemyBook
         : ALCHEMY_SKILL_OPTIONS[0];
     const defaultTier = alchemyTier !== 'All' ? alchemyTier : 'A';
-    const primaryHerb = PRIMARY_HERB_BY_SKILL[defaultSkill] ?? HERBS_DATA[0].name;
+    const primaryHerb =
+      PRIMARY_HERB_BY_SKILL[defaultSkill] ?? herbs[0]?.name ?? HERBS_DATA[0].name;
     setNewAlcName('');
     setNewAlcCode('VA-ALC-NEW-RECIPE');
     setNewAlcCodeTouched(false);
@@ -780,7 +786,8 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
   };
 
   const openEditConcoctionModal = (rec: (typeof ALCHEMY_RECIPES)[number]) => {
-    const primaryHerb = PRIMARY_HERB_BY_SKILL[rec.skill] ?? HERBS_DATA[0].name;
+    const primaryHerb =
+      PRIMARY_HERB_BY_SKILL[rec.skill] ?? herbs[0]?.name ?? HERBS_DATA[0].name;
     setNewAlcName(rec.name);
     setNewAlcCode(buildEditAlcCode(rec.name));
     setNewAlcCodeTouched(true);
@@ -942,7 +949,7 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
   );
 
   const allAvailableHerbs = useMemo(() => {
-    const base = HERBS_DATA.map((h) => ({
+    const base = herbs.map((h) => ({
       name: h.name,
       rarity: h.rarity as string,
       primarySkill: h.primarySkill,
@@ -970,7 +977,7 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
       })
       .filter((h) => h.name && !existingNames.has(h.name.toLowerCase()));
     return [...base, ...proposedHerbs];
-  }, [inspectableItems]);
+  }, [herbs, inspectableItems]);
 
   const smartHerbGroups = useMemo(() => {
     const q = newAlcHerbSearch.trim().toLowerCase();
@@ -1562,15 +1569,15 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
 
   const recipesByHerb = useMemo(() => {
     const map: Record<string, typeof ALCHEMY_RECIPES> = {};
-    for (const herb of HERBS_DATA) {
+    for (const herb of herbs) {
       map[herb.name] = ALCHEMY_RECIPES.filter((rec) => recipeUsesHerb(rec.herbs, herb.name));
     }
     return map;
-  }, []);
+  }, [herbs]);
 
   const selectedHerb = useMemo(
-    () => HERBS_DATA.find((h) => h.name === selectedHerbName) ?? null,
-    [selectedHerbName]
+    () => herbs.find((h) => h.name === selectedHerbName) ?? null,
+    [herbs, selectedHerbName]
   );
 
   const selectedHerbRecipes = useMemo(
@@ -3583,7 +3590,7 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
             const isCommittee = Boolean(currentUser?.roles.includes('Committee'));
             const showHerbActions =
               isCommittee ||
-              HERBS_DATA.some((herb) => {
+              herbs.some((herb) => {
                 const specificRule = findSpecificRuleItem(herb.name, inspectableItems);
                 return (
                   specificRule &&
@@ -3625,7 +3632,7 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[#EBE6DF]">
-                      {HERBS_DATA.map((herb) => {
+                      {herbs.map((herb) => {
                         const count = recipesByHerb[herb.name]?.length ?? 0;
                         const specificRule = findSpecificRuleItem(herb.name, inspectableItems);
                         const hasProposal =

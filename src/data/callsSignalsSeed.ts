@@ -120,11 +120,13 @@ export function buildGameSignalSeeds(): StandaloneGameSignalSeed[] {
 export function inferEntityType(
   code: string,
   explicitKind?: string | null
-): 'rule' | 'combat_call' | 'game_signal' {
+): 'rule' | 'combat_call' | 'game_signal' | 'herb' {
   if (explicitKind === 'combat_call') return 'combat_call';
   if (explicitKind === 'game_signal') return 'game_signal';
+  if (explicitKind === 'herb') return 'herb';
   const upper = code.trim().toUpperCase();
   if (upper.startsWith('VA-CALL-') && !upper.endsWith('-DEL')) return 'combat_call';
   if (upper.startsWith('VA-SIG-') && !upper.endsWith('-DEL')) return 'game_signal';
+  if (upper.startsWith('VA-HERB-') && !upper.endsWith('-DEL')) return 'herb';
   return 'rule';
 }

@@ -4,6 +4,7 @@ import {
   CommitteeComment,
   DEFAULT_ROLE_DEFINITIONS,
   GameSignal,
+  HerbInfo,
   ItemRevision,
   Permission,
   Role,
@@ -25,6 +26,7 @@ import {
 import {
   COMBAT_CALLS,
   GAME_SIGNALS,
+  HERBS_DATA,
   INITIAL_ITEM_REVISIONS,
   INITIAL_RULESET_CHANGELOGS,
   INITIAL_RULES_ITEMS,
@@ -64,6 +66,7 @@ interface AppState {
   items: RulesetItem[];
   combatCalls: CombatCall[];
   gameSignals: GameSignal[];
+  herbs: HerbInfo[];
   comments: CommitteeComment[];
   revisions: ItemRevision[];
   roleDefinitions: RoleDefinition[];
@@ -89,6 +92,7 @@ function createInitialState(): AppState {
     ),
     combatCalls: COMBAT_CALLS,
     gameSignals: GAME_SIGNALS,
+    herbs: HERBS_DATA,
     comments: [],
     revisions: [],
     roleDefinitions: DEFAULT_ROLE_DEFINITIONS,
@@ -186,6 +190,7 @@ export default function App() {
         items: Array.isArray(data.items) ? data.items : [],
         combatCalls: Array.isArray(data.combatCalls) ? data.combatCalls : COMBAT_CALLS,
         gameSignals: Array.isArray(data.gameSignals) ? data.gameSignals : GAME_SIGNALS,
+        herbs: Array.isArray(data.herbs) ? data.herbs : HERBS_DATA,
         comments: Array.isArray(data.comments) ? data.comments : [],
         revisions: Array.isArray(data.revisions) ? data.revisions : [],
         roleDefinitions:
@@ -1042,6 +1047,7 @@ export default function App() {
                 items={state.items}
                 combatCalls={state.combatCalls}
                 gameSignals={state.gameSignals}
+                herbs={state.herbs}
                 revisions={state.revisions}
                 currentUser={currentUser}
                 roleDefinitions={state.roleDefinitions}

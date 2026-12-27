@@ -477,6 +477,9 @@ export interface GameSignal {
 }
 
 export interface HerbInfo {
+  itemId?: string;
+  code?: string;
+  status?: RuleStatus;
   name: string;
   rarity: 'Common' | 'Scarce' | 'Rare';
   primarySkill: string;
@@ -563,6 +566,23 @@ export interface GameSignalSnapshot {
   tags: string[];
 }
 
+export interface HerbSnapshot {
+  id: string;
+  code: string;
+  name: string;
+  rarity: HerbInfo['rarity'];
+  primarySkill: string;
+  replacesInspirationAt: number | null;
+  loreNl: string;
+  loreEn: string;
+  category: RuleCategory;
+  version: string;
+  sectionRef?: string;
+  status: RuleStatus;
+  sortOrder: number;
+  tags: string[];
+}
+
 export interface CodexCanonSnapshot {
   schemaVersion: 1;
   exportedAt: string;
@@ -575,6 +595,7 @@ export interface CodexCanonSnapshot {
     items: RulesetItem[];
     combatCalls?: CombatCallSnapshot[];
     gameSignals?: GameSignalSnapshot[];
+    herbs?: HerbSnapshot[];
   };
 }
 
