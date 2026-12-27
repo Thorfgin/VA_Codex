@@ -9,16 +9,37 @@ const globalDb = globalThis as typeof globalThis & {
   __codexDrizzleDb?: CodexDatabase;
 };
 
-function getConnectionString(): string | undefined {
-  return process.env['DATABASE_URL']?.trim() || process.env['POSTGRES_URL']?.trim() || undefined;
+export function getDatabaseConnectionString(): string | undefined {
+  const direct =
+    process.env['DATABASE_URL']?.trim() ||
+    process.env['VA_CODEX_DATABASE_URL']?.trim() ||
+    process.env['POSTGRES_URL']?.trim() ||
+    process.env['VA_CODEX_POSTGRES_URL']?.trim() ||
+    process.env['DATABASE_URL_UNPOOLED']?.trim() ||
+    process.env['VA_CODEX_DATABASE_URL_UNPOOLED']?.trim() ||
+    process.env['POSTGRES_URL_NON_POOLING']?.trim();
+  if (direct) return direct;
+
+  for (const [key, value] of Object.entries(process.env)) {
+    const trimmed = value?.trim();
+    if (!trimmed) continue;
+    if (
+      (key.endsWith('_DATABASE_URL') || key.endsWith('_POSTGRES_URL')) &&
+      (trimmed.startsWith('postgres://') || trimmed.startsWith('postgresql://'))
+    ) {
+      return trimmed;
+    }
+  }
+
+  return undefined;
 }
 
 export function isDatabaseConfigured(): boolean {
-  return Boolean(getConnectionString());
+  return Boolean(getDatabaseConnectionString());
 }
 
 export function getPool(): pg.Pool | null {
-  const connectionString = getConnectionString();
+  const connectionString = getDatabaseConnectionString();
   if (!connectionString) return null;
 
   if (!globalDb.__codexPgPool) {

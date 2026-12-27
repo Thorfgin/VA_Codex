@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import type { Request } from 'express';
+import { getDatabaseConnectionString } from '../db/client.js';
 
 export const STATE_COOKIE_NAME = 'oauth_state_nonce';
 export const SESSION_COOKIE_NAME = 'codex_session';
@@ -16,8 +17,7 @@ function getSigningSecret(): string {
   const configured =
     process.env['AUTH_SESSION_SECRET']?.trim() ||
     process.env['GOOGLE_CLIENT_SECRET']?.trim() ||
-    process.env['DATABASE_URL']?.trim() ||
-    process.env['POSTGRES_URL']?.trim();
+    getDatabaseConnectionString();
   if (configured) return configured;
 
   if (!globalSecretStore.__codexFallbackSecret) {
