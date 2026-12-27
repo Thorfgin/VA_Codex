@@ -521,6 +521,7 @@ export const CommitteeWorkbench: React.FC<CommitteeWorkbenchProps> = ({
             <option value="combat_call">Combat Calls</option>
             <option value="game_signal">Game Signals</option>
             <option value="herb">Herbs</option>
+            <option value="alchemy_recipe">Alchemy Recipes</option>
           </select>
         </div>
 
@@ -650,6 +651,8 @@ export const CommitteeWorkbench: React.FC<CommitteeWorkbenchProps> = ({
                             ? 'Game Signal'
                             : item.itemKind === 'herb'
                             ? 'Herb'
+                            : item.itemKind === 'alchemy_recipe'
+                            ? 'Alchemy Recipe'
                             : item.itemKind.replace(/_/g, ' ')}
                         </span>
                       )}

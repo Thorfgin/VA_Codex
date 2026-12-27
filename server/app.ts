@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import express, { NextFunction, Request, Response } from 'express';
 import cookieParser from 'cookie-parser';
-import { and, desc, eq } from 'drizzle-orm';
+import { and, desc, eq, lte, ne } from 'drizzle-orm';
 import {
   ALL_PERMISSIONS,
   CommitteeComment,
@@ -22,6 +22,7 @@ import {
   isItemOwner,
 } from '../src/types.js';
 import {
+  ALCHEMY_RECIPES,
   COMBAT_CALLS,
   GAME_SIGNALS,
   HERBS_DATA,
@@ -32,6 +33,7 @@ import {
 } from '../src/data/larpData.js';
 import { inferEntityType } from '../src/data/callsSignalsSeed.js';
 import {
+  alchemyRecipesTable,
   combatCallsTable,
   committeeCommentsTable,
   gameSignalsTable,
@@ -62,10 +64,12 @@ import {
   loadUsersWithRoles,
   parseCallMetaFromText,
   parseHerbMetaFromText,
+  parseRecipeMetaFromText,
   parseSignalMetaFromText,
   resolveVersionId,
   setUserRoles,
   syncEntityTags,
+  syncRecipeHerbs,
   updateDomainStatus,
 } from './db/entities.js';
 import {
@@ -85,8 +89,10 @@ import {
   isAllowedRequestOrigin,
   renderOAuthCallbackHtml,
   signNoticePayload,
+  signSessionHandoff,
   signSessionId,
   verifyNoticePayload,
+  verifySessionHandoff,
   verifySignedOAuthState,
   verifySignedSessionCookie,
 } from './auth/oauthState.js';
@@ -98,6 +104,14 @@ function getCookieBase(req: Request, path = '/') {
     secure: isHttps,
     sameSite: (isHttps ? 'none' : 'lax') as 'none' | 'lax',
     path,
+  };
+}
+
+function getSessionCookieBase(req: Request, path = '/') {
+  const base = getCookieBase(req, path);
+  return {
+    ...base,
+    ...(base.secure ? { partitioned: true } : {}),
   };
 }
 
@@ -162,13 +176,27 @@ async function resolveSessionUser(req: Request, db: CodexDatabase): Promise<User
 
   if (!session) return null;
 
-  if (session.expiresAt.getTime() <= Date.now()) {
+  const expiresMs =
+    session.expiresAt instanceof Date
+      ? session.expiresAt.getTime()
+      : new Date(session.expiresAt).getTime();
+
+  if (!Number.isFinite(expiresMs) || expiresMs <= Date.now()) {
     await db.delete(userSessionsTable).where(eq(userSessionsTable.id, sessionId));
     return null;
   }
 
   const user = await loadUserById(db, session.userId);
   if (!user || user.status !== 'Active') return null;
+
+  // Slide session expiry forward at most once per day so active sessions stay logged in
+  if (expiresMs - Date.now() < SESSION_TTL_MS - 24 * 60 * 60 * 1000) {
+    await db
+      .update(userSessionsTable)
+      .set({ expiresAt: new Date(Date.now() + SESSION_TTL_MS) })
+      .where(eq(userSessionsTable.id, sessionId));
+  }
+
   return user;
 }
 
@@ -368,6 +396,7 @@ export function createApp() {
       }
 
       if (userStatus !== 'Active') {
+        res.clearCookie(SESSION_COOKIE_NAME, getSessionCookieBase(req, '/'));
         res.clearCookie(SESSION_COOKIE_NAME, getCookieBase(req, '/'));
         res.cookie(
           AUTH_NOTICE_COOKIE_NAME,
@@ -385,22 +414,74 @@ export function createApp() {
         return;
       }
 
-      const sessionId = crypto.randomBytes(32).toString('hex');
+      // Prune expired sessions globally so dead rows never accumulate
+      await db.delete(userSessionsTable).where(lte(userSessionsTable.expiresAt, now));
+
       const expiresAt = new Date(Date.now() + SESSION_TTL_MS);
-      await db.insert(userSessionsTable).values({
-        id: sessionId,
-        userId,
-        provider: identity.provider,
-        expiresAt,
-        createdAt: now,
-      });
+      const existingCookieSessionId = verifySignedSessionCookie(
+        req.cookies?.[SESSION_COOKIE_NAME] as string | undefined
+      );
+
+      let sessionId: string;
+      let reusedSession = false;
+
+      if (existingCookieSessionId) {
+        const [matchingSession] = await db
+          .select()
+          .from(userSessionsTable)
+          .where(
+            and(
+              eq(userSessionsTable.id, existingCookieSessionId),
+              eq(userSessionsTable.userId, userId),
+              eq(userSessionsTable.provider, identity.provider)
+            )
+          );
+        const matchExpiresMs = matchingSession
+          ? matchingSession.expiresAt instanceof Date
+            ? matchingSession.expiresAt.getTime()
+            : new Date(matchingSession.expiresAt).getTime()
+          : 0;
+        if (matchingSession && Number.isFinite(matchExpiresMs) && matchExpiresMs > Date.now()) {
+          sessionId = matchingSession.id;
+          reusedSession = true;
+          await db
+            .update(userSessionsTable)
+            .set({ expiresAt })
+            .where(eq(userSessionsTable.id, sessionId));
+        } else {
+          sessionId = crypto.randomBytes(32).toString('hex');
+        }
+      } else {
+        sessionId = crypto.randomBytes(32).toString('hex');
+      }
+
+      if (!reusedSession) {
+        await db.insert(userSessionsTable).values({
+          id: sessionId,
+          userId,
+          provider: identity.provider,
+          expiresAt,
+          createdAt: now,
+        });
+      }
+
+      // Keep at most one active session per (user, provider) so rows don't stack up
+      await db
+        .delete(userSessionsTable)
+        .where(
+          and(
+            eq(userSessionsTable.userId, userId),
+            eq(userSessionsTable.provider, identity.provider),
+            ne(userSessionsTable.id, sessionId)
+          )
+        );
 
       res.clearCookie(AUTH_NOTICE_COOKIE_NAME, getCookieBase(req, '/'));
       res.cookie(SESSION_COOKIE_NAME, signSessionId(sessionId), {
-        ...getCookieBase(req, '/'),
+        ...getSessionCookieBase(req, '/'),
         maxAge: SESSION_TTL_MS,
       });
-      res.type('html').send(renderOAuthCallbackHtml(true));
+      res.type('html').send(renderOAuthCallbackHtml(true, undefined, signSessionHandoff(sessionId)));
     } catch (err) {
       console.error('OAuth callback error:', err);
       res
@@ -408,6 +489,58 @@ export function createApp() {
         .type('html')
         .send(renderOAuthCallbackHtml(false, 'Sign-in could not be completed.'));
     }
+  });
+
+  // Sets the partitioned HttpOnly session cookie inside the opener window's cookie partition
+  // (needed so embedded previews like AI Studio keep the session across page refreshes).
+  app.post('/api/auth/session/claim', async (req, res) => {
+    if (!isAllowedRequestOrigin(req)) {
+      res.status(403).json({ error: 'Invalid request origin.' });
+      return;
+    }
+
+    const db = getDb();
+    if (!db) {
+      res.status(503).json({ error: 'Database is not configured.' });
+      return;
+    }
+
+    const handoff = (req.body as { handoff?: string } | undefined)?.handoff;
+    const sessionId = verifySessionHandoff(handoff);
+    if (!sessionId) {
+      res.status(401).json({ error: 'Invalid or expired sign-in handoff.' });
+      return;
+    }
+
+    await ensureSchemaAndSeed(db);
+    const [session] = await db
+      .select()
+      .from(userSessionsTable)
+      .where(eq(userSessionsTable.id, sessionId));
+
+    const expiresMs = session
+      ? session.expiresAt instanceof Date
+        ? session.expiresAt.getTime()
+        : new Date(session.expiresAt).getTime()
+      : 0;
+
+    if (!session || !Number.isFinite(expiresMs) || expiresMs <= Date.now()) {
+      res.status(401).json({ error: 'Session is no longer active.' });
+      return;
+    }
+
+    const user = await loadUserById(db, session.userId);
+    if (!user || user.status !== 'Active') {
+      res.status(403).json({ error: 'Account is not active.' });
+      return;
+    }
+
+    res.clearCookie(AUTH_NOTICE_COOKIE_NAME, getCookieBase(req, '/'));
+    res.cookie(SESSION_COOKIE_NAME, signSessionId(sessionId), {
+      ...getSessionCookieBase(req, '/'),
+      maxAge: SESSION_TTL_MS,
+    });
+    res.json({ ok: true });
   });
 
   app.post('/api/auth/logout', async (req, res) => {
@@ -423,6 +556,7 @@ export function createApp() {
       await db.delete(userSessionsTable).where(eq(userSessionsTable.id, sessionId));
     }
 
+    res.clearCookie(SESSION_COOKIE_NAME, getSessionCookieBase(req, '/'));
     res.clearCookie(SESSION_COOKIE_NAME, getCookieBase(req, '/'));
     res.clearCookie(AUTH_NOTICE_COOKIE_NAME, getCookieBase(req, '/'));
     res.json({ ok: true });
@@ -460,6 +594,7 @@ export function createApp() {
         combatCalls: COMBAT_CALLS,
         gameSignals: GAME_SIGNALS,
         herbs: HERBS_DATA,
+        alchemyRecipes: ALCHEMY_RECIPES,
         comments: [],
         revisions: [],
         users: [],
@@ -553,6 +688,7 @@ export function createApp() {
         combatCalls: catalog.combatCalls,
         gameSignals: catalog.gameSignals,
         herbs: catalog.herbs,
+        alchemyRecipes: catalog.alchemyRecipes,
         comments: visibleComments,
         revisions: visibleRevisions,
         users: visibleUsers,
@@ -613,6 +749,8 @@ export function createApp() {
         ? 'sig'
         : entityType === 'herb'
         ? 'herb'
+        : entityType === 'alchemy_recipe'
+        ? 'alc'
         : 'rule';
     const id = `${idPrefix}-${crypto.randomUUID().slice(0, 12)}`;
     const versionId = await resolveVersionId(ctx.db, versionLabel);
@@ -689,6 +827,31 @@ export function createApp() {
         createdAt: now,
         updatedAt: now,
       });
+    } else if (entityType === 'alchemy_recipe') {
+      const parsed = parseRecipeMetaFromText(contentNl, contentEn);
+      storedContentNl = parsed.effectNl;
+      storedContentEn = parsed.effectEn;
+      await ctx.db.insert(alchemyRecipesTable).values({
+        id,
+        code,
+        name: titleNl.replace(/^Nieuw Recept:\s*/i, '').trim() || titleNl,
+        skillId: parsed.skillId,
+        skillName: parsed.skillName,
+        tier: parsed.tier,
+        inspiration: parsed.inspiration,
+        effectNl: storedContentNl,
+        effectEn: storedContentEn,
+        categorySlug: category,
+        versionId,
+        sectionRef,
+        status: 'Draft',
+        sortOrder: 999,
+        createdById: ctx.user.id,
+        updatedByName: ctx.user.name,
+        createdAt: now,
+        updatedAt: now,
+      });
+      await syncRecipeHerbs(ctx.db, id, parsed.ingredients);
     } else {
       await ctx.db.insert(rulesTable).values({
         id,
@@ -887,6 +1050,30 @@ export function createApp() {
           updatedByName: ctx.user.name,
         })
         .where(eq(herbsTable.id, itemId));
+    } else if (entityType === 'alchemy_recipe') {
+      const parsed = parseRecipeMetaFromText(nextContentNl, nextContentEn, {
+        skillName: located.recipeRow?.skillName,
+        tier: located.recipeRow?.tier,
+        inspiration: located.recipeRow?.inspiration,
+        ingredients: located.recipeIngredients,
+      });
+      await ctx.db
+        .update(alchemyRecipesTable)
+        .set({
+          name: nextTitleNl.replace(/^Nieuw Recept:\s*/i, '').trim() || nextTitleNl,
+          skillId: parsed.skillId,
+          skillName: parsed.skillName,
+          tier: parsed.tier,
+          inspiration: parsed.inspiration,
+          effectNl: parsed.effectNl,
+          effectEn: parsed.effectEn,
+          categorySlug: nextCategory,
+          sectionRef: nextSectionRef,
+          updatedAt: now,
+          updatedByName: ctx.user.name,
+        })
+        .where(eq(alchemyRecipesTable.id, itemId));
+      await syncRecipeHerbs(ctx.db, itemId, parsed.ingredients);
     } else {
       await ctx.db
         .update(rulesTable)
@@ -1400,6 +1587,18 @@ export function createApp() {
           updatedByName: ctx.user.name,
         })
         .where(eq(herbsTable.id, targetRevRow.entityId));
+    } else if (entityType === 'alchemy_recipe') {
+      await ctx.db
+        .update(alchemyRecipesTable)
+        .set({
+          ...(snap.titleNl !== undefined ? { name: snap.titleNl } : {}),
+          ...(snap.contentNl !== undefined ? { effectNl: snap.contentNl } : {}),
+          ...(snap.contentEn !== undefined ? { effectEn: snap.contentEn } : {}),
+          ...(snap.status !== undefined ? { status: snap.status } : {}),
+          updatedAt: now,
+          updatedByName: ctx.user.name,
+        })
+        .where(eq(alchemyRecipesTable.id, targetRevRow.entityId));
     } else {
       await ctx.db
         .update(rulesTable)

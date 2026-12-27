@@ -1,5 +1,6 @@
 import { and, eq } from 'drizzle-orm';
 import type {
+  AlchemyRecipe,
   CombatCall,
   GameSignal,
   HerbInfo,
@@ -10,6 +11,8 @@ import type {
 } from '../../src/types.js';
 import {
   DomainEntityType,
+  alchemyRecipeHerbsTable,
+  alchemyRecipesTable,
   combatCallsTable,
   entityTagsTable,
   gameSignalsTable,
@@ -23,6 +26,13 @@ import {
   usersTable,
 } from '../../src/db/schema.js';
 import { slugifyTagId } from '../../src/data/callsSignalsSeed.js';
+import {
+  ALCHEMY_SKILL_NAMES,
+  RecipeHerbIngredient,
+  formatHerbRequirementList,
+  parseHerbRequirementList,
+} from '../../src/data/alchemyRecipesSeed.js';
+import { getAlchemySkillId } from '../../src/data/skills.js';
 import type { CodexDatabase } from './client.js';
 
 type DbExecutor = Pick<
@@ -154,6 +164,111 @@ export function parseHerbMetaFromText(
     loreNl: hasMetaNl ? stripMeta(contentNl) : contentNl,
     loreEn: hasMetaEn ? stripMeta(contentEn) : contentEn,
   };
+}
+
+export function parseRecipeMetaFromText(
+  contentNl: string,
+  contentEn: string,
+  fallback?: Partial<{
+    skillName: AlchemyRecipe['skill'];
+    tier: AlchemyRecipe['tier'];
+    inspiration: number;
+    ingredients: RecipeHerbIngredient[];
+  }>
+): {
+  skillName: AlchemyRecipe['skill'];
+  tier: AlchemyRecipe['tier'];
+  skillId: string;
+  inspiration: number;
+  ingredients: RecipeHerbIngredient[];
+  effectNl: string;
+  effectEn: string;
+} {
+  const skillMatch = contentNl.match(/^(?:Vaardigheid|Boek|Skill):\s*(.+)$/im);
+  const tierMatch = contentNl.match(/^(?:Tier|Niveau):\s*(A|B|C)\s*$/im);
+  const inspMatch = contentNl.match(/^(?:Inspiratie|Inspiration):\s*(\d+)/im);
+  const herbsMatch = contentNl.match(/^(?:Kruiden|Herbs):\s*(.+)$/im);
+
+  const matchedSkillRaw = skillMatch?.[1]?.trim() ?? '';
+  const skillFromText = ALCHEMY_SKILL_NAMES.find((s) =>
+    matchedSkillRaw.toLowerCase().startsWith(s.toLowerCase())
+  );
+  const skillName = skillFromText ?? fallback?.skillName ?? 'Genezende Dranken';
+  const tierFromSkill = matchedSkillRaw.match(/\b(A|B|C)\s*$/i)?.[1]?.toUpperCase();
+  const tier = ((tierMatch?.[1]?.toUpperCase() || tierFromSkill) as AlchemyRecipe['tier'] | undefined) ??
+    fallback?.tier ??
+    'A';
+
+  const inspiration = inspMatch
+    ? Math.max(0, Number(inspMatch[1]) || 0)
+    : (fallback?.inspiration ?? 1);
+
+  let ingredients: RecipeHerbIngredient[] = fallback?.ingredients ?? [];
+  if (herbsMatch?.[1]) {
+    const rawList = herbsMatch[1].trim();
+    if (/^(geen|none|—|-)$/i.test(rawList)) {
+      ingredients = [];
+    } else {
+      ingredients = parseHerbRequirementList(rawList.split(','));
+    }
+  }
+
+  const stripMeta = (text: string) =>
+    text
+      .replace(/^(?:Vaardigheid|Boek|Skill):\s*.*\n?/gim, '')
+      .replace(/^(?:Tier|Niveau):\s*.*\n?/gim, '')
+      .replace(/^(?:Inspiratie|Inspiration):\s*.*\n?/gim, '')
+      .replace(/^(?:Kruiden|Herbs):\s*.*\n?/gim, '')
+      .replace(/^(?:Effect):\s*\n?/gim, '')
+      .replace(/^\s+/, '');
+
+  const hasMetaNl = Boolean(skillMatch || tierMatch || inspMatch || herbsMatch);
+  const hasMetaEn = /^(?:Skill|Tier|Inspiration|Herbs|Effect):/im.test(contentEn);
+
+  return {
+    skillName,
+    tier,
+    skillId: getAlchemySkillId(skillName, tier),
+    inspiration,
+    ingredients,
+    effectNl: hasMetaNl ? stripMeta(contentNl) : contentNl,
+    effectEn: hasMetaEn ? stripMeta(contentEn) : contentEn,
+  };
+}
+
+export async function syncRecipeHerbs(
+  db: DbExecutor,
+  recipeId: string,
+  ingredients: RecipeHerbIngredient[]
+): Promise<void> {
+  await db
+    .delete(alchemyRecipeHerbsTable)
+    .where(eq(alchemyRecipeHerbsTable.recipeId, recipeId));
+
+  if (ingredients.length === 0) return;
+
+  const existingHerbs = await db
+    .select({ id: herbsTable.id, name: herbsTable.name })
+    .from(herbsTable);
+  const herbIdByName = new Map(
+    existingHerbs.map((h) => [h.name.trim().toLowerCase(), h.id])
+  );
+  const validHerbIds = new Set(existingHerbs.map((h) => h.id));
+
+  await db
+    .insert(alchemyRecipeHerbsTable)
+    .values(
+      ingredients.map((ing) => ({
+        recipeId,
+        herbId:
+          (ing.herbId && validHerbIds.has(ing.herbId) ? ing.herbId : null) ??
+          herbIdByName.get(ing.herbName.trim().toLowerCase()) ??
+          null,
+        herbName: ing.herbName,
+        quantity: Math.max(1, Math.floor(ing.quantity || 1)),
+      }))
+    )
+    .onConflictDoNothing();
 }
 
 export async function syncEntityTags(
@@ -308,12 +423,15 @@ export interface LoadedDomainCatalog {
   combatCalls: CombatCall[];
   gameSignals: GameSignal[];
   herbs: HerbInfo[];
+  alchemyRecipes: AlchemyRecipe[];
   entityTypeById: Map<string, DomainEntityType>;
   versionLabelById: Map<string, string>;
   rawRules: (typeof rulesTable.$inferSelect)[];
   rawCalls: (typeof combatCallsTable.$inferSelect)[];
   rawSignals: (typeof gameSignalsTable.$inferSelect)[];
   rawHerbs: (typeof herbsTable.$inferSelect)[];
+  rawRecipes: (typeof alchemyRecipesTable.$inferSelect)[];
+  recipeHerbsById: Map<string, RecipeHerbIngredient[]>;
   tagsByEntity: Map<string, string[]>;
 }
 
@@ -324,6 +442,8 @@ export async function loadDomainCatalog(db: CodexDatabase): Promise<LoadedDomain
     callRows,
     signalRows,
     herbRows,
+    recipeRows,
+    recipeHerbRows,
     tagRows,
     entityTagRows,
     voteRows,
@@ -333,6 +453,8 @@ export async function loadDomainCatalog(db: CodexDatabase): Promise<LoadedDomain
     db.select().from(combatCallsTable),
     db.select().from(gameSignalsTable),
     db.select().from(herbsTable),
+    db.select().from(alchemyRecipesTable),
+    db.select().from(alchemyRecipeHerbsTable),
     db.select().from(tagsTable),
     db.select().from(entityTagsTable),
     db.select().from(reviewVotesTable),
@@ -505,6 +627,48 @@ export async function loadDomainCatalog(db: CodexDatabase): Promise<LoadedDomain
     };
   });
 
+  const recipeHerbsById = new Map<string, RecipeHerbIngredient[]>();
+  for (const rh of recipeHerbRows) {
+    const list = recipeHerbsById.get(rh.recipeId) ?? [];
+    list.push({ herbName: rh.herbName, quantity: rh.quantity, herbId: rh.herbId ?? null });
+    recipeHerbsById.set(rh.recipeId, list);
+  }
+  for (const list of recipeHerbsById.values()) {
+    list.sort((a, b) => a.herbName.localeCompare(b.herbName));
+  }
+
+  const sortedRecipes = recipeRows
+    .slice()
+    .sort((a, b) => a.sortOrder - b.sortOrder || a.name.localeCompare(b.name));
+
+  const recipeItems: RulesetItem[] = sortedRecipes.map((row) => {
+    entityTypeById.set(row.id, 'alchemy_recipe');
+    const k = entityKey('alchemy_recipe', row.id);
+    const votes = votesByEntity.get(k);
+    return {
+      id: row.id,
+      code: row.code,
+      titleNl: row.name,
+      titleEn: row.name,
+      category: row.categorySlug as RuleCategory,
+      itemKind: 'alchemy_recipe',
+      sourceBook: row.sectionRef || 'Alchemy Recipes Reference V06',
+      importBatchId: row.importBatchId ?? undefined,
+      version: versionLabelById.get(row.versionId) ?? row.versionId,
+      status: row.status,
+      contentNl: row.effectNl,
+      contentEn: row.effectEn,
+      tags: tagsByEntity.get(k) ?? [],
+      updatedAt: formatDateOnly(row.updatedAt),
+      updatedBy: row.updatedByName,
+      createdById: row.createdById ?? undefined,
+      votesFor: votes?.votesFor ?? 0,
+      votesAgainst: votes?.votesAgainst ?? 0,
+      votesAbstain: votes?.votesAbstain ?? 0,
+      votedBy: votes?.votedBy ?? {},
+    };
+  });
+
   // Only show the canonical published baseline (or latest non-draft) in the reference tables;
   // Draft / Under Review proposals are attached via inspectableItems in the UI.
   const combatCalls: CombatCall[] = sortedCalls
@@ -548,17 +712,37 @@ export async function loadDomainCatalog(db: CodexDatabase): Promise<LoadedDomain
       loreEn: row.loreEn,
     }));
 
+  const alchemyRecipes: AlchemyRecipe[] = sortedRecipes
+    .filter((row) => row.status === 'Published')
+    .map((row) => ({
+      itemId: row.id,
+      code: row.code,
+      status: row.status,
+      id: row.id,
+      skillId: row.skillId,
+      skill: row.skillName,
+      tier: row.tier,
+      name: row.name,
+      inspiration: row.inspiration,
+      herbs: formatHerbRequirementList(recipeHerbsById.get(row.id) ?? []),
+      effectNl: row.effectNl,
+      effectEn: row.effectEn,
+    }));
+
   return {
-    items: [...ruleItems, ...callItems, ...signalItems, ...herbItems],
+    items: [...ruleItems, ...callItems, ...signalItems, ...herbItems, ...recipeItems],
     combatCalls,
     gameSignals,
     herbs,
+    alchemyRecipes,
     entityTypeById,
     versionLabelById,
     rawRules: ruleRows,
     rawCalls: sortedCalls,
     rawSignals: sortedSignals,
     rawHerbs: sortedHerbs,
+    rawRecipes: sortedRecipes,
+    recipeHerbsById,
     tagsByEntity,
   };
 }
@@ -571,6 +755,8 @@ export interface LocatedDomainEntity {
   callRow?: typeof combatCallsTable.$inferSelect;
   signalRow?: typeof gameSignalsTable.$inferSelect;
   herbRow?: typeof herbsTable.$inferSelect;
+  recipeRow?: typeof alchemyRecipesTable.$inferSelect;
+  recipeIngredients?: RecipeHerbIngredient[];
 }
 
 export async function findDomainEntityById(
@@ -597,6 +783,19 @@ export async function findDomainEntityById(
     const herbRow = catalog.rawHerbs.find((h) => h.id === id);
     return herbRow
       ? { entityType, id, item, versionId: herbRow.versionId, herbRow }
+      : null;
+  }
+  if (entityType === 'alchemy_recipe') {
+    const recipeRow = catalog.rawRecipes.find((r) => r.id === id);
+    return recipeRow
+      ? {
+          entityType,
+          id,
+          item,
+          versionId: recipeRow.versionId,
+          recipeRow,
+          recipeIngredients: catalog.recipeHerbsById.get(id) ?? [],
+        }
       : null;
   }
   const ruleRow = catalog.rawRules.find((r) => r.id === id);
@@ -626,6 +825,11 @@ export async function updateDomainStatus(
       .update(herbsTable)
       .set({ status, updatedByName, updatedAt: now })
       .where(eq(herbsTable.id, id));
+  } else if (entityType === 'alchemy_recipe') {
+    await db
+      .update(alchemyRecipesTable)
+      .set({ status, updatedByName, updatedAt: now })
+      .where(eq(alchemyRecipesTable.id, id));
   } else {
     await db
       .update(rulesTable)
@@ -645,6 +849,8 @@ export async function deleteDomainEntity(
     await db.delete(gameSignalsTable).where(eq(gameSignalsTable.id, id));
   } else if (entityType === 'herb') {
     await db.delete(herbsTable).where(eq(herbsTable.id, id));
+  } else if (entityType === 'alchemy_recipe') {
+    await db.delete(alchemyRecipesTable).where(eq(alchemyRecipesTable.id, id));
   } else {
     await db.delete(rulesTable).where(eq(rulesTable.id, id));
   }

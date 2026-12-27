@@ -54,6 +54,7 @@ import {
   formatSkillEnLabel,
 } from './RuleDetailModals';
 import {
+  AlchemyRecipe,
   CombatCall,
   GameSignal,
   HerbInfo,
@@ -136,6 +137,7 @@ interface RulesKnowledgeBaseProps {
   combatCalls?: CombatCall[];
   gameSignals?: GameSignal[];
   herbs?: HerbInfo[];
+  alchemyRecipes?: AlchemyRecipe[];
   revisions?: ItemRevision[];
   currentUser: User | null;
   roleDefinitions?: RoleDefinition[];
@@ -458,6 +460,7 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
   combatCalls = COMBAT_CALLS,
   gameSignals = GAME_SIGNALS,
   herbs = HERBS_DATA,
+  alchemyRecipes = ALCHEMY_RECIPES,
   revisions = [],
   currentUser,
   roleDefinitions,
@@ -785,7 +788,7 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
     setAlchemyModal({ mode: 'concoction', isNew: true });
   };
 
-  const openEditConcoctionModal = (rec: (typeof ALCHEMY_RECIPES)[number]) => {
+  const openEditConcoctionModal = (rec: AlchemyRecipe) => {
     const primaryHerb =
       PRIMARY_HERB_BY_SKILL[rec.skill] ?? herbs[0]?.name ?? HERBS_DATA[0].name;
     setNewAlcName(rec.name);
@@ -1568,12 +1571,12 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
   }, [selectedRuleId]);
 
   const recipesByHerb = useMemo(() => {
-    const map: Record<string, typeof ALCHEMY_RECIPES> = {};
+    const map: Record<string, AlchemyRecipe[]> = {};
     for (const herb of herbs) {
-      map[herb.name] = ALCHEMY_RECIPES.filter((rec) => recipeUsesHerb(rec.herbs, herb.name));
+      map[herb.name] = alchemyRecipes.filter((rec) => recipeUsesHerb(rec.herbs, herb.name));
     }
     return map;
-  }, [herbs]);
+  }, [herbs, alchemyRecipes]);
 
   const selectedHerb = useMemo(
     () => herbs.find((h) => h.name === selectedHerbName) ?? null,
@@ -1586,8 +1589,8 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
   );
 
   const selectedRecipe = useMemo(
-    () => ALCHEMY_RECIPES.find((r) => r.id === selectedRecipeId) ?? null,
-    [selectedRecipeId]
+    () => alchemyRecipes.find((r) => r.id === selectedRecipeId) ?? null,
+    [alchemyRecipes, selectedRecipeId]
   );
   const linkedRecipeSkill = useMemo(
     () =>
@@ -1985,7 +1988,7 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
 
   const filteredRecipes = useMemo(() => {
     const q = alchemySearch.trim().toLowerCase();
-    return ALCHEMY_RECIPES.filter((r) => {
+    return alchemyRecipes.filter((r) => {
       if (alchemyBook !== 'All' && r.skill !== alchemyBook) return false;
       if (alchemyTier !== 'All' && r.tier !== alchemyTier) return false;
       if (!q) return true;
@@ -1998,7 +2001,7 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
         r.effectEn.toLowerCase().includes(q)
       );
     });
-  }, [alchemySearch, alchemyBook, alchemyTier]);
+  }, [alchemyRecipes, alchemySearch, alchemyBook, alchemyTier]);
 
   // Armour calculations
   const rawAp =
@@ -2232,6 +2235,7 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
           currentUser={currentUser}
           canPropose={canPropose}
           inspectableItems={inspectableItems}
+          alchemyRecipes={alchemyRecipes}
           onCreateItem={onCreateItem}
           onOpenProposal={(ruleId) => setSelectedRuleId(ruleId)}
         />
@@ -2242,6 +2246,7 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
           currentUser={currentUser}
           canPropose={canPropose}
           inspectableItems={inspectableItems}
+          alchemyRecipes={alchemyRecipes}
           onCreateItem={onCreateItem}
           onOpenProposal={(ruleId) => setSelectedRuleId(ruleId)}
         />
@@ -6232,7 +6237,7 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
           linkedAbilities={MOCK_SPELL_TECHNIQUES.filter(
             (e) => e.skillId === linkedRecipeSkill.id
           )}
-          linkedRecipes={ALCHEMY_RECIPES.filter(
+          linkedRecipes={alchemyRecipes.filter(
             (r) => r.skillId === linkedRecipeSkill.id
           )}
           isSecondary
@@ -6378,7 +6383,7 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
           linkedAbilities={MOCK_SPELL_TECHNIQUES.filter(
             (e) => e.skillId === linkedMaterialSkill.id
           )}
-          linkedRecipes={ALCHEMY_RECIPES.filter(
+          linkedRecipes={alchemyRecipes.filter(
             (r) => r.skillId === linkedMaterialSkill.id
           )}
           linkedMaterials={CRAFTING_MATERIALS.filter(
@@ -6501,7 +6506,7 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
           linkedAbilities={MOCK_SPELL_TECHNIQUES.filter(
             (e) => e.skillId === linkedMundaneSkill.id
           )}
-          linkedRecipes={ALCHEMY_RECIPES.filter(
+          linkedRecipes={alchemyRecipes.filter(
             (r) => r.skillId === linkedMundaneSkill.id
           )}
           linkedMaterials={CRAFTING_MATERIALS.filter(

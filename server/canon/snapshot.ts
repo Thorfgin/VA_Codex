@@ -4,6 +4,9 @@ import {
   ALL_PERMISSIONS,
   ALL_RULE_CATEGORIES,
   ALL_RULE_STATUSES,
+  AlchemyRecipe,
+  AlchemyRecipeHerbSnapshot,
+  AlchemyRecipeSnapshot,
   CanonImportMode,
   CanonImportSummary,
   CodexCanonSnapshot,
@@ -22,6 +25,7 @@ import {
   User,
 } from '../../src/types.js';
 import {
+  alchemyRecipesTable,
   combatCallsTable,
   gameSignalsTable,
   herbsTable,
@@ -35,15 +39,19 @@ import {
 import {
   inferEntityType,
 } from '../../src/data/callsSignalsSeed.js';
+import { ALCHEMY_SKILL_NAMES } from '../../src/data/alchemyRecipesSeed.js';
+import { getAlchemySkillId } from '../../src/data/skills.js';
 import type { CodexDatabase } from '../db/client.js';
 import {
   formatDateOnly,
   loadDomainCatalog,
   parseCallMetaFromText,
   parseHerbMetaFromText,
+  parseRecipeMetaFromText,
   parseSignalMetaFromText,
   resolveVersionId,
   syncEntityTags,
+  syncRecipeHerbs,
 } from '../db/entities.js';
 
 const MAX_ITEMS = 5000;
@@ -137,6 +145,31 @@ export async function buildCanonSnapshot(
       tags: catalog.tagsByEntity.get(`herb::${h.id}`) ?? [],
     }));
 
+  const alchemyRecipes: AlchemyRecipeSnapshot[] = catalog.rawRecipes
+    .filter((r) => filterStatus(r.status))
+    .map((r) => ({
+      id: r.id,
+      code: r.code,
+      name: r.name,
+      skillId: r.skillId,
+      skill: r.skillName,
+      tier: r.tier,
+      inspiration: r.inspiration,
+      herbs: (catalog.recipeHerbsById.get(r.id) ?? []).map((ing) => ({
+        herbName: ing.herbName,
+        quantity: ing.quantity,
+        herbId: ing.herbId ?? null,
+      })),
+      effectNl: r.effectNl,
+      effectEn: r.effectEn,
+      category: r.categorySlug as RuleCategory,
+      version: catalog.versionLabelById.get(r.versionId) ?? r.versionId,
+      sectionRef: r.sectionRef ?? undefined,
+      status: r.status,
+      sortOrder: r.sortOrder,
+      tags: catalog.tagsByEntity.get(`alchemy_recipe::${r.id}`) ?? [],
+    }));
+
   return {
     schemaVersion: 1,
     exportedAt: new Date().toISOString(),
@@ -178,6 +211,7 @@ export async function buildCanonSnapshot(
       combatCalls,
       gameSignals,
       herbs,
+      alchemyRecipes,
     },
   };
 }
@@ -207,12 +241,14 @@ export function validateCanonSnapshotPayload(
   const rawCalls = Array.isArray(data['combatCalls']) ? data['combatCalls'] : [];
   const rawSignals = Array.isArray(data['gameSignals']) ? data['gameSignals'] : [];
   const rawHerbs = Array.isArray(data['herbs']) ? data['herbs'] : [];
+  const rawRecipes = Array.isArray(data['alchemyRecipes']) ? data['alchemyRecipes'] : [];
 
   if (
     rawRoles.length > MAX_META_ROWS ||
     rawVersions.length > MAX_META_ROWS ||
     rawChangelogs.length > MAX_META_ROWS ||
-    rawItems.length + rawCalls.length + rawSignals.length + rawHerbs.length > MAX_ITEMS
+    rawItems.length + rawCalls.length + rawSignals.length + rawHerbs.length + rawRecipes.length >
+      MAX_ITEMS
   ) {
     return { ok: false, error: 'Snapshot exceeds maximum allowed record limits.' };
   }
@@ -455,6 +491,70 @@ export function validateCanonSnapshotPayload(
     });
   }
 
+  const alchemyRecipes: AlchemyRecipeSnapshot[] = [];
+  for (const entry of rawRecipes) {
+    if (!entry || typeof entry !== 'object') continue;
+    const r = entry as Record<string, unknown>;
+    const id = asNonEmptyString(r['id']);
+    const code = asNonEmptyString(r['code']);
+    const name = asNonEmptyString(r['name']);
+    const category = (r['category'] ?? 'Alchemie') as RuleCategory;
+    const skillRaw = asNonEmptyString(r['skill']);
+    const skill: AlchemyRecipe['skill'] = ALCHEMY_SKILL_NAMES.includes(
+      skillRaw as AlchemyRecipe['skill']
+    )
+      ? (skillRaw as AlchemyRecipe['skill'])
+      : 'Genezende Dranken';
+    const tierRaw = r['tier'];
+    const tier: AlchemyRecipe['tier'] =
+      tierRaw === 'A' || tierRaw === 'B' || tierRaw === 'C' ? tierRaw : 'A';
+    const inspRaw = r['inspiration'];
+    const inspiration =
+      typeof inspRaw === 'number' && Number.isFinite(inspRaw) && inspRaw >= 0
+        ? Math.floor(inspRaw)
+        : 0;
+    const rawIngs = Array.isArray(r['herbs']) ? r['herbs'] : [];
+    const recipeHerbs: AlchemyRecipeHerbSnapshot[] = [];
+    for (const ingEntry of rawIngs) {
+      if (!ingEntry || typeof ingEntry !== 'object') continue;
+      const ing = ingEntry as Record<string, unknown>;
+      const herbName = asNonEmptyString(ing['herbName']);
+      const qtyRaw = ing['quantity'];
+      const quantity =
+        typeof qtyRaw === 'number' && Number.isFinite(qtyRaw) && qtyRaw >= 1
+          ? Math.floor(qtyRaw)
+          : 1;
+      if (!herbName) continue;
+      recipeHerbs.push({
+        herbName,
+        quantity,
+        herbId: asNonEmptyString(ing['herbId']) || null,
+      });
+    }
+    if (!id || !code || !name || !ALL_RULE_CATEGORIES.includes(category)) continue;
+    alchemyRecipes.push({
+      id,
+      code,
+      name,
+      skillId: asNonEmptyString(r['skillId']) || getAlchemySkillId(skill, tier),
+      skill,
+      tier,
+      inspiration,
+      herbs: recipeHerbs,
+      effectNl: typeof r['effectNl'] === 'string' ? r['effectNl'] : '',
+      effectEn: typeof r['effectEn'] === 'string' ? r['effectEn'] : '',
+      category,
+      version: asNonEmptyString(r['version'], 'V06') || 'V06',
+      sectionRef: asNonEmptyString(r['sectionRef']) || undefined,
+      status: ALL_RULE_STATUSES.includes(r['status'] as RuleStatus)
+        ? (r['status'] as RuleStatus)
+        : 'Draft',
+      sortOrder:
+        typeof r['sortOrder'] === 'number' && Number.isFinite(r['sortOrder']) ? r['sortOrder'] : 0,
+      tags: asStringArray(r['tags']),
+    });
+  }
+
   return {
     ok: true,
     snapshot: {
@@ -470,6 +570,7 @@ export function validateCanonSnapshotPayload(
         ...(combatCalls.length > 0 ? { combatCalls } : {}),
         ...(gameSignals.length > 0 ? { gameSignals } : {}),
         ...(herbs.length > 0 ? { herbs } : {}),
+        ...(alchemyRecipes.length > 0 ? { alchemyRecipes } : {}),
       },
     },
   };
@@ -531,12 +632,20 @@ export async function applyCanonSnapshot(
       h,
     ])
   );
+  const recipeById = new Map(catalog.rawRecipes.map((r) => [r.id, r]));
+  const recipeByKey = new Map(
+    catalog.rawRecipes.map((r) => [
+      codeVersionKey(r.code, catalog.versionLabelById.get(r.versionId) ?? r.versionId),
+      r,
+    ])
+  );
 
   // Merge standalone domain arrays + any legacy items[] routed by entityType
   const incomingRules: RulesetItem[] = [];
   const incomingCalls: CombatCallSnapshot[] = [...(snapshot.data.combatCalls ?? [])];
   const incomingSignals: GameSignalSnapshot[] = [...(snapshot.data.gameSignals ?? [])];
   const incomingHerbs: HerbSnapshot[] = [...(snapshot.data.herbs ?? [])];
+  const incomingRecipes: AlchemyRecipeSnapshot[] = [...(snapshot.data.alchemyRecipes ?? [])];
 
   for (const item of snapshot.data.items) {
     const et = inferEntityType(item.code, item.itemKind);
@@ -588,6 +697,30 @@ export async function applyCanonSnapshot(
         replacesInspirationAt: parsed.replacesInspirationAt,
         loreNl: parsed.loreNl,
         loreEn: parsed.loreEn,
+        category: item.category,
+        version: item.version,
+        sectionRef: item.sourceBook,
+        status: 'Draft',
+        sortOrder: 0,
+        tags: item.tags,
+      });
+    } else if (et === 'alchemy_recipe') {
+      const parsed = parseRecipeMetaFromText(item.contentNl, item.contentEn);
+      incomingRecipes.push({
+        id: item.id,
+        code: item.code,
+        name: item.titleNl.replace(/^Nieuw Recept:\s*/i, '').trim() || item.titleNl,
+        skillId: parsed.skillId,
+        skill: parsed.skillName,
+        tier: parsed.tier,
+        inspiration: parsed.inspiration,
+        herbs: parsed.ingredients.map((ing) => ({
+          herbName: ing.herbName,
+          quantity: ing.quantity,
+          herbId: ing.herbId,
+        })),
+        effectNl: parsed.effectNl,
+        effectEn: parsed.effectEn,
         category: item.category,
         version: item.version,
         sectionRef: item.sourceBook,
@@ -654,6 +787,12 @@ export async function applyCanonSnapshot(
   }
   for (const h of incomingHerbs) {
     const match = herbById.get(h.id) ?? herbByKey.get(codeVersionKey(h.code, h.version));
+    if (!match) summary.itemsAdded += 1;
+    else if (mode === 'upsert') summary.itemsUpdated += 1;
+    else summary.itemsSkipped += 1;
+  }
+  for (const rec of incomingRecipes) {
+    const match = recipeById.get(rec.id) ?? recipeByKey.get(codeVersionKey(rec.code, rec.version));
     if (!match) summary.itemsAdded += 1;
     else if (mode === 'upsert') summary.itemsUpdated += 1;
     else summary.itemsSkipped += 1;
@@ -758,7 +897,7 @@ export async function applyCanonSnapshot(
     }
 
     const recordRev = async (
-      entityType: 'rule' | 'combat_call' | 'game_signal' | 'herb',
+      entityType: 'rule' | 'combat_call' | 'game_signal' | 'herb' | 'alchemy_recipe',
       entityId: string,
       code: string,
       title: string,
@@ -1024,6 +1163,97 @@ export async function applyCanonSnapshot(
           contentEn: match.loreEn,
           status: match.status,
         });
+      }
+    }
+
+    // Apply Alchemy Recipes (always land as Draft)
+    for (const rec of incomingRecipes) {
+      const match = recipeById.get(rec.id) ?? recipeByKey.get(codeVersionKey(rec.code, rec.version));
+      const versionId = await resolveVersionId(tx, rec.version);
+      const ingredients = rec.herbs.map((ing) => ({
+        herbName: ing.herbName,
+        quantity: Math.max(1, Math.floor(ing.quantity || 1)),
+        herbId: ing.herbId ?? null,
+      }));
+      if (!match) {
+        await tx
+          .insert(alchemyRecipesTable)
+          .values({
+            id: rec.id,
+            code: rec.code,
+            name: rec.name,
+            skillId: rec.skillId || getAlchemySkillId(rec.skill, rec.tier),
+            skillName: rec.skill,
+            tier: rec.tier,
+            inspiration: Math.max(0, Math.floor(rec.inspiration || 0)),
+            effectNl: rec.effectNl,
+            effectEn: rec.effectEn,
+            categorySlug: rec.category,
+            versionId,
+            sectionRef: rec.sectionRef ?? null,
+            status: 'Draft',
+            sortOrder: rec.sortOrder,
+            importBatchId,
+            createdById: actor.id,
+            updatedByName: actor.name,
+          })
+          .onConflictDoNothing();
+        await syncRecipeHerbs(tx, rec.id, ingredients);
+        await syncEntityTags(tx, 'alchemy_recipe', rec.id, rec.tags);
+        await recordRev(
+          'alchemy_recipe',
+          rec.id,
+          rec.code,
+          rec.name,
+          versionId,
+          rec.version,
+          false,
+          null,
+          rec.effectNl,
+          null
+        );
+      } else if (mode === 'upsert') {
+        await tx
+          .update(alchemyRecipesTable)
+          .set({
+            code: rec.code,
+            name: rec.name,
+            skillId: rec.skillId || getAlchemySkillId(rec.skill, rec.tier),
+            skillName: rec.skill,
+            tier: rec.tier,
+            inspiration: Math.max(0, Math.floor(rec.inspiration || 0)),
+            effectNl: rec.effectNl,
+            effectEn: rec.effectEn,
+            categorySlug: rec.category,
+            versionId,
+            sectionRef: rec.sectionRef ?? match.sectionRef,
+            status: 'Draft',
+            sortOrder: rec.sortOrder,
+            importBatchId,
+            updatedByName: actor.name,
+            updatedAt: new Date(),
+          })
+          .where(eq(alchemyRecipesTable.id, match.id));
+        await syncRecipeHerbs(tx, match.id, ingredients);
+        await syncEntityTags(tx, 'alchemy_recipe', match.id, rec.tags);
+        await recordRev(
+          'alchemy_recipe',
+          match.id,
+          rec.code,
+          rec.name,
+          versionId,
+          rec.version,
+          true,
+          match.effectNl,
+          rec.effectNl,
+          {
+            titleNl: match.name,
+            titleEn: match.name,
+            contentNl: match.effectNl,
+            contentEn: match.effectEn,
+            status: match.status,
+          }
+        );
       }
     }
   });

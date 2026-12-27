@@ -39,7 +39,7 @@ import {
   MUNDANE_CRAFT_RECIPES,
 } from '../data/larpData';
 import { recipeUsesMaterial } from '../utils/craftingMaterials';
-import { RuleCategory, RulesetItem, User } from '../types';
+import { RuleCategory, RulesetItem, User, AlchemyRecipe } from '../types';
 
 export { MOCK_SKILLS };
 export type { SkillCategoryType, SkillEntry, SkillLevel };
@@ -60,6 +60,7 @@ interface SkillsSectionProps {
   currentUser: User | null;
   canPropose: boolean;
   inspectableItems: RulesetItem[];
+  alchemyRecipes?: AlchemyRecipe[];
   onCreateItem: (draft: {
     code: string;
     titleNl: string;
@@ -79,6 +80,7 @@ export const SkillsSection: React.FC<SkillsSectionProps> = ({
   currentUser,
   canPropose,
   inspectableItems,
+  alchemyRecipes = ALCHEMY_RECIPES,
   onCreateItem,
   onOpenProposal,
 }) => {
@@ -225,7 +227,7 @@ export const SkillsSection: React.FC<SkillsSectionProps> = ({
   const linkedRecipesMap = new Map(
     entries.map((skill) => [
       skill.id,
-      ALCHEMY_RECIPES.filter((rec) => rec.skillId === skill.id),
+      alchemyRecipes.filter((rec) => rec.skillId === skill.id),
     ])
   );
   const linkedMaterialsMap = new Map(
@@ -391,7 +393,7 @@ export const SkillsSection: React.FC<SkillsSectionProps> = ({
     ? MOCK_SPELL_TECHNIQUES.filter((entry) => entry.skillId === selectedSkill.id)
     : [];
   const selectedLinkedRecipes = selectedSkill
-    ? ALCHEMY_RECIPES.filter((rec) => rec.skillId === selectedSkill.id)
+    ? alchemyRecipes.filter((rec) => rec.skillId === selectedSkill.id)
     : [];
   const selectedLinkedMaterials = selectedSkill
     ? CRAFTING_MATERIALS.filter((mat) => mat.skillId === selectedSkill.id)
@@ -406,7 +408,7 @@ export const SkillsSection: React.FC<SkillsSectionProps> = ({
     ? MOCK_SPELL_TECHNIQUES.find((entry) => entry.id === linkedAbilityId) ?? null
     : null;
   const linkedRecipe = linkedRecipeId
-    ? ALCHEMY_RECIPES.find((rec) => rec.id === linkedRecipeId) ?? null
+    ? alchemyRecipes.find((rec) => rec.id === linkedRecipeId) ?? null
     : null;
   const linkedMaterial = linkedMaterialName
     ? CRAFTING_MATERIALS.find((mat) => mat.name === linkedMaterialName) ?? null

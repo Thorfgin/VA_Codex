@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
+  AlchemyRecipe,
   CombatCall,
   CommitteeComment,
   DEFAULT_ROLE_DEFINITIONS,
@@ -24,6 +25,7 @@ import {
   isItemOwner,
 } from './types';
 import {
+  ALCHEMY_RECIPES,
   COMBAT_CALLS,
   GAME_SIGNALS,
   HERBS_DATA,
@@ -67,6 +69,7 @@ interface AppState {
   combatCalls: CombatCall[];
   gameSignals: GameSignal[];
   herbs: HerbInfo[];
+  alchemyRecipes: AlchemyRecipe[];
   comments: CommitteeComment[];
   revisions: ItemRevision[];
   roleDefinitions: RoleDefinition[];
@@ -93,6 +96,7 @@ function createInitialState(): AppState {
     combatCalls: COMBAT_CALLS,
     gameSignals: GAME_SIGNALS,
     herbs: HERBS_DATA,
+    alchemyRecipes: ALCHEMY_RECIPES,
     comments: [],
     revisions: [],
     roleDefinitions: DEFAULT_ROLE_DEFINITIONS,
@@ -191,6 +195,7 @@ export default function App() {
         combatCalls: Array.isArray(data.combatCalls) ? data.combatCalls : COMBAT_CALLS,
         gameSignals: Array.isArray(data.gameSignals) ? data.gameSignals : GAME_SIGNALS,
         herbs: Array.isArray(data.herbs) ? data.herbs : HERBS_DATA,
+        alchemyRecipes: Array.isArray(data.alchemyRecipes) ? data.alchemyRecipes : ALCHEMY_RECIPES,
         comments: Array.isArray(data.comments) ? data.comments : [],
         revisions: Array.isArray(data.revisions) ? data.revisions : [],
         roleDefinitions:
@@ -1048,6 +1053,7 @@ export default function App() {
                 combatCalls={state.combatCalls}
                 gameSignals={state.gameSignals}
                 herbs={state.herbs}
+                alchemyRecipes={state.alchemyRecipes}
                 revisions={state.revisions}
                 currentUser={currentUser}
                 roleDefinitions={state.roleDefinitions}

@@ -7,6 +7,7 @@ export const SESSION_COOKIE_NAME = 'codex_session';
 export const AUTH_NOTICE_COOKIE_NAME = 'codex_auth_notice';
 
 const STATE_TTL_MS = 10 * 60 * 1000;
+const HANDOFF_TTL_MS = 60 * 1000;
 export const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
 const globalSecretStore = globalThis as typeof globalThis & {
@@ -142,6 +143,37 @@ export function verifySignedSessionCookie(rawCookie: string | undefined): string
   return sessionId;
 }
 
+export function signSessionHandoff(sessionId: string): string {
+  const payload = Buffer.from(
+    JSON.stringify({
+      sid: sessionId,
+      exp: Date.now() + HANDOFF_TTL_MS,
+      jti: crypto.randomBytes(8).toString('hex'),
+    }),
+    'utf8'
+  ).toString('base64url');
+  return `${payload}.${hmacSign(`handoff:${payload}`)}`;
+}
+
+export function verifySessionHandoff(rawToken: string | undefined): string | null {
+  if (!rawToken || typeof rawToken !== 'string') return null;
+  const dotIdx = rawToken.indexOf('.');
+  if (dotIdx <= 0) return null;
+  const payload = rawToken.slice(0, dotIdx);
+  const sig = rawToken.slice(dotIdx + 1);
+  if (!safeEqual(sig, hmacSign(`handoff:${payload}`))) return null;
+  try {
+    const decoded = JSON.parse(
+      Buffer.from(payload, 'base64url').toString('utf8')
+    ) as { sid?: string; exp?: number };
+    if (!decoded.sid || !/^[a-f0-9]{64}$/.test(decoded.sid)) return null;
+    if (!decoded.exp || decoded.exp <= Date.now()) return null;
+    return decoded.sid;
+  } catch {
+    return null;
+  }
+}
+
 export function signNoticePayload(notice: {
   status: string;
   email: string;
@@ -177,10 +209,13 @@ export function verifyNoticePayload(
 
 export function renderOAuthCallbackHtml(
   success: boolean,
-  errorMessage?: string
+  errorMessage?: string,
+  handoffToken?: string
 ): string {
   const payload = success
-    ? { type: 'OAUTH_AUTH_SUCCESS' }
+    ? handoffToken
+      ? { type: 'OAUTH_AUTH_SUCCESS', handoff: handoffToken }
+      : { type: 'OAUTH_AUTH_SUCCESS' }
     : { type: 'OAUTH_AUTH_ERROR', error: errorMessage || 'Authentication failed' };
   const safeJson = JSON.stringify(payload).replace(/</g, '\\u003c');
   const statusText = success

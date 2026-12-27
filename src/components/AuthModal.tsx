@@ -68,6 +68,14 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         popupRef.current = null;
         setConnectingProvider(null);
         setError(null);
+        if (typeof event.data.handoff === 'string' && event.data.handoff) {
+          await fetch('/api/auth/session/claim', {
+            method: 'POST',
+            credentials: 'include',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ handoff: event.data.handoff }),
+          }).catch(() => null);
+        }
         await onAuthCompleted();
       } else if (event.data?.type === 'OAUTH_AUTH_ERROR') {
         stopPolling();

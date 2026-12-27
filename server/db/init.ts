@@ -6,6 +6,7 @@ import {
   inferEntityType,
 } from '../../src/data/callsSignalsSeed.js';
 import { buildHerbSeeds } from '../../src/data/herbsSeed.js';
+import { buildAlchemyRecipeSeeds } from '../../src/data/alchemyRecipesSeed.js';
 import {
   INITIAL_COMMENTS,
   INITIAL_ITEM_REVISIONS,
@@ -16,6 +17,7 @@ import {
 import { DEFAULT_ROLE_DEFINITIONS } from '../../src/types.js';
 import {
   DomainEntityType,
+  alchemyRecipesTable,
   combatCallsTable,
   committeeCommentsTable,
   gameSignalsTable,
@@ -34,9 +36,11 @@ import { CodexDatabase, getPool } from './client.js';
 import {
   parseCallMetaFromText,
   parseHerbMetaFromText,
+  parseRecipeMetaFromText,
   parseSignalMetaFromText,
   resolveVersionId,
   syncEntityTags,
+  syncRecipeHerbs,
 } from './entities.js';
 
 const CANONICAL_CATEGORIES = [
@@ -460,20 +464,57 @@ async function runSchemaAndSeed(db: CodexDatabase): Promise<void> {
     CREATE UNIQUE INDEX IF NOT EXISTS herbs_code_version_uidx
       ON herbs (lower(code), version_id);
 
+    CREATE TABLE IF NOT EXISTS alchemy_recipes (
+      id TEXT PRIMARY KEY,
+      code TEXT NOT NULL,
+      name TEXT NOT NULL,
+      skill_id TEXT NOT NULL,
+      skill_name TEXT NOT NULL
+        CHECK (skill_name IN ('Genezende Dranken', 'Kruiden Elixers', 'Magische Elixers', 'Hallucinerende Elixers', 'Giffen')),
+      tier TEXT NOT NULL
+        CHECK (tier IN ('A', 'B', 'C')),
+      inspiration INTEGER NOT NULL DEFAULT 1
+        CHECK (inspiration >= 0),
+      effect_nl TEXT NOT NULL DEFAULT '',
+      effect_en TEXT NOT NULL DEFAULT '',
+      category_slug TEXT NOT NULL REFERENCES rule_categories(slug) ON DELETE RESTRICT,
+      version_id TEXT NOT NULL REFERENCES ruleset_versions(id) ON DELETE RESTRICT,
+      section_ref TEXT,
+      status TEXT NOT NULL DEFAULT 'Draft'
+        CHECK (status IN ('Draft', 'Under Review', 'Approved', 'Published', 'Archived')),
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      import_batch_id TEXT REFERENCES import_batches(id) ON DELETE SET NULL,
+      created_by_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+      updated_by_name TEXT NOT NULL,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS alchemy_recipes_code_version_uidx
+      ON alchemy_recipes (lower(code), version_id);
+
+    CREATE TABLE IF NOT EXISTS alchemy_recipe_herbs (
+      recipe_id TEXT NOT NULL REFERENCES alchemy_recipes(id) ON DELETE CASCADE,
+      herb_id TEXT REFERENCES herbs(id) ON DELETE SET NULL,
+      herb_name TEXT NOT NULL,
+      quantity INTEGER NOT NULL DEFAULT 1
+        CHECK (quantity >= 1),
+      PRIMARY KEY (recipe_id, herb_name)
+    );
+
     CREATE TABLE IF NOT EXISTS tags (
       id TEXT PRIMARY KEY,
       name TEXT NOT NULL UNIQUE
     );
 
     CREATE TABLE IF NOT EXISTS entity_tags (
-      entity_type TEXT NOT NULL CHECK (entity_type IN ('rule', 'combat_call', 'game_signal', 'herb')),
+      entity_type TEXT NOT NULL CHECK (entity_type IN ('rule', 'combat_call', 'game_signal', 'herb', 'alchemy_recipe')),
       entity_id TEXT NOT NULL,
       tag_id TEXT NOT NULL REFERENCES tags(id) ON DELETE CASCADE,
       PRIMARY KEY (entity_type, entity_id, tag_id)
     );
 
     CREATE TABLE IF NOT EXISTS review_votes (
-      entity_type TEXT NOT NULL CHECK (entity_type IN ('rule', 'combat_call', 'game_signal', 'herb')),
+      entity_type TEXT NOT NULL CHECK (entity_type IN ('rule', 'combat_call', 'game_signal', 'herb', 'alchemy_recipe')),
       entity_id TEXT NOT NULL,
       user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       vote TEXT NOT NULL CHECK (vote IN ('for', 'against', 'abstain')),
@@ -484,7 +525,7 @@ async function runSchemaAndSeed(db: CodexDatabase): Promise<void> {
 
     CREATE TABLE IF NOT EXISTS committee_comments (
       id TEXT PRIMARY KEY,
-      entity_type TEXT NOT NULL CHECK (entity_type IN ('rule', 'combat_call', 'game_signal', 'herb')),
+      entity_type TEXT NOT NULL CHECK (entity_type IN ('rule', 'combat_call', 'game_signal', 'herb', 'alchemy_recipe')),
       entity_id TEXT NOT NULL,
       author_id TEXT REFERENCES users(id) ON DELETE SET NULL,
       author_name TEXT NOT NULL,
@@ -500,7 +541,7 @@ async function runSchemaAndSeed(db: CodexDatabase): Promise<void> {
 
     CREATE TABLE IF NOT EXISTS item_revisions (
       id TEXT PRIMARY KEY,
-      entity_type TEXT NOT NULL CHECK (entity_type IN ('rule', 'combat_call', 'game_signal', 'herb')),
+      entity_type TEXT NOT NULL CHECK (entity_type IN ('rule', 'combat_call', 'game_signal', 'herb', 'alchemy_recipe')),
       entity_id TEXT NOT NULL,
       item_code TEXT NOT NULL,
       item_title TEXT NOT NULL,
@@ -522,7 +563,7 @@ async function runSchemaAndSeed(db: CodexDatabase): Promise<void> {
     );
   `);
 
-  // Widen entity_type CHECK constraints on pre-existing DBs so 'herb' is accepted
+  // Widen entity_type CHECK constraints on pre-existing DBs so 'herb' and 'alchemy_recipe' are accepted
   await pool.query(`
     DO $$
     DECLARE
@@ -539,7 +580,7 @@ async function runSchemaAndSeed(db: CodexDatabase): Promise<void> {
           EXECUTE format('ALTER TABLE public.%I DROP CONSTRAINT %I', tbl, con.conname);
         END LOOP;
         EXECUTE format(
-          'ALTER TABLE public.%I ADD CONSTRAINT %I CHECK (entity_type IN (''rule'', ''combat_call'', ''game_signal'', ''herb''))',
+          'ALTER TABLE public.%I ADD CONSTRAINT %I CHECK (entity_type IN (''rule'', ''combat_call'', ''game_signal'', ''herb'', ''alchemy_recipe''))',
           tbl, tbl || '_entity_type_check'
         );
       END LOOP;
@@ -1145,6 +1186,121 @@ async function seedMissingDomainCanon(db: CodexDatabase): Promise<{
     await syncEntityTags(db, 'herb', seed.id, seed.tags);
     existingHerbIds.add(seed.id);
     existingHerbKeys.add(k);
+    itemsAdded += 1;
+  }
+
+  // Always ensure all 90 Alchemy Recipes exist in alchemy_recipes (+ normalized alchemy_recipe_herbs)
+  // and promote any non-numeric legacy VA-ALC-* rows out of rules (keeping VA-ALC-01 / VA-ALC-02 as rules)
+  const recipeSeeds = buildAlchemyRecipeSeeds();
+  const recipeSeedByCode = new Map(recipeSeeds.map((r) => [r.code.toLowerCase(), r]));
+
+  const rulesWithRecipes = await db.select().from(rulesTable);
+  for (const r of rulesWithRecipes) {
+    const upper = r.code.trim().toUpperCase();
+    const isRecipeRow =
+      upper.startsWith('VA-ALC-') &&
+      !upper.endsWith('-DEL') &&
+      !/^VA-ALC-\d+$/.test(upper);
+    if (!isRecipeRow) continue;
+
+    const seedFallback = recipeSeedByCode.get(upper.toLowerCase());
+    const parsed = parseRecipeMetaFromText(r.bodyNl, r.bodyEn, {
+      skillName: seedFallback?.skillName ?? 'Genezende Dranken',
+      tier: seedFallback?.tier ?? 'A',
+      inspiration: seedFallback?.inspiration ?? 1,
+      ingredients: seedFallback?.ingredients ?? [],
+    });
+
+    await db
+      .insert(alchemyRecipesTable)
+      .values({
+        id: r.id,
+        code: r.code,
+        name:
+          seedFallback?.name ??
+          r.titleNl.replace(/^Nieuw (?:Recept|Alchemierecept):\s*/i, '').trim(),
+        skillId: parsed.skillId,
+        skillName: parsed.skillName,
+        tier: parsed.tier,
+        inspiration: parsed.inspiration,
+        effectNl: parsed.effectNl,
+        effectEn: parsed.effectEn,
+        categorySlug: r.categorySlug,
+        versionId: r.versionId,
+        sectionRef: r.sectionRef,
+        status: r.status,
+        sortOrder: seedFallback?.sortOrder ?? 999,
+        importBatchId: r.importBatchId,
+        createdById: r.createdById,
+        updatedByName: r.updatedByName,
+        createdAt: r.createdAt,
+        updatedAt: r.updatedAt,
+      })
+      .onConflictDoNothing();
+    await syncRecipeHerbs(db, r.id, parsed.ingredients);
+
+    const pool = getPool();
+    if (pool) {
+      await pool.query(
+        `UPDATE entity_tags SET entity_type = 'alchemy_recipe' WHERE entity_id = $1 AND entity_type = 'rule'`,
+        [r.id]
+      );
+      await pool.query(
+        `UPDATE review_votes SET entity_type = 'alchemy_recipe' WHERE entity_id = $1 AND entity_type = 'rule'`,
+        [r.id]
+      );
+      await pool.query(
+        `UPDATE committee_comments SET entity_type = 'alchemy_recipe' WHERE entity_id = $1 AND entity_type = 'rule'`,
+        [r.id]
+      );
+      await pool.query(
+        `UPDATE item_revisions SET entity_type = 'alchemy_recipe' WHERE entity_id = $1 AND entity_type = 'rule'`,
+        [r.id]
+      );
+    }
+    await db.delete(rulesTable).where(eq(rulesTable.id, r.id));
+  }
+
+  const existingRecipes = await db
+    .select({
+      id: alchemyRecipesTable.id,
+      code: alchemyRecipesTable.code,
+      versionId: alchemyRecipesTable.versionId,
+    })
+    .from(alchemyRecipesTable);
+  const existingRecipeIds = new Set(existingRecipes.map((r) => r.id));
+  const existingRecipeKeys = new Set(
+    existingRecipes.map((r) => `${r.code.trim().toLowerCase()}::${r.versionId}`)
+  );
+
+  for (const seed of recipeSeeds) {
+    const versionId = await resolveVersionId(db, seed.version);
+    const k = `${seed.code.trim().toLowerCase()}::${versionId}`;
+    if (existingRecipeIds.has(seed.id) || existingRecipeKeys.has(k)) continue;
+    await db
+      .insert(alchemyRecipesTable)
+      .values({
+        id: seed.id,
+        code: seed.code,
+        name: seed.name,
+        skillId: seed.skillId,
+        skillName: seed.skillName,
+        tier: seed.tier,
+        inspiration: seed.inspiration,
+        effectNl: seed.effectNl,
+        effectEn: seed.effectEn,
+        categorySlug: seed.categorySlug,
+        versionId,
+        sectionRef: seed.sectionRef,
+        status: seed.status,
+        sortOrder: seed.sortOrder,
+        updatedByName: 'Codex Canon',
+      })
+      .onConflictDoNothing();
+    await syncRecipeHerbs(db, seed.id, seed.ingredients);
+    await syncEntityTags(db, 'alchemy_recipe', seed.id, seed.tags);
+    existingRecipeIds.add(seed.id);
+    existingRecipeKeys.add(k);
     itemsAdded += 1;
   }
 

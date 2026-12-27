@@ -9,6 +9,7 @@ import {
   timestamp,
 } from 'drizzle-orm/pg-core';
 import type {
+  AlchemyRecipe,
   CombatCall,
   HerbInfo,
   Permission,
@@ -235,11 +236,59 @@ export const herbsTable = pgTable('herbs', {
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 });
 
+export const alchemyRecipesTable = pgTable('alchemy_recipes', {
+  id: text('id').primaryKey(),
+  code: text('code').notNull(),
+  name: text('name').notNull(),
+  skillId: text('skill_id').notNull(),
+  skillName: text('skill_name').$type<AlchemyRecipe['skill']>().notNull(),
+  tier: text('tier').$type<AlchemyRecipe['tier']>().notNull(),
+  inspiration: integer('inspiration').notNull().default(1),
+  effectNl: text('effect_nl').notNull().default(''),
+  effectEn: text('effect_en').notNull().default(''),
+  categorySlug: text('category_slug')
+    .notNull()
+    .references(() => ruleCategoriesTable.slug, { onDelete: 'restrict' }),
+  versionId: text('version_id')
+    .notNull()
+    .references(() => rulesetVersionsTable.id, { onDelete: 'restrict' }),
+  sectionRef: text('section_ref'),
+  status: text('status').$type<RuleStatus>().notNull().default('Draft'),
+  sortOrder: integer('sort_order').notNull().default(0),
+  importBatchId: text('import_batch_id').references(() => importBatchesTable.id, {
+    onDelete: 'set null',
+  }),
+  createdById: text('created_by_id').references(() => usersTable.id, {
+    onDelete: 'set null',
+  }),
+  updatedByName: text('updated_by_name').notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const alchemyRecipeHerbsTable = pgTable(
+  'alchemy_recipe_herbs',
+  {
+    recipeId: text('recipe_id')
+      .notNull()
+      .references(() => alchemyRecipesTable.id, { onDelete: 'cascade' }),
+    herbId: text('herb_id').references(() => herbsTable.id, { onDelete: 'set null' }),
+    herbName: text('herb_name').notNull(),
+    quantity: integer('quantity').notNull().default(1),
+  },
+  (table) => [primaryKey({ columns: [table.recipeId, table.herbName] })]
+);
+
 // ---------------------------------------------------------------------------
 // 5. Normalized Tagging
 // ---------------------------------------------------------------------------
 
-export type DomainEntityType = 'rule' | 'combat_call' | 'game_signal' | 'herb';
+export type DomainEntityType =
+  | 'rule'
+  | 'combat_call'
+  | 'game_signal'
+  | 'herb'
+  | 'alchemy_recipe';
 
 export const tagsTable = pgTable('tags', {
   id: text('id').primaryKey(),

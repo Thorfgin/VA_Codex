@@ -489,6 +489,9 @@ export interface HerbInfo {
 }
 
 export interface AlchemyRecipe {
+  itemId?: string;
+  code?: string;
+  status?: RuleStatus;
   id: string;
   skillId: string;
   skill: 'Genezende Dranken' | 'Kruiden Elixers' | 'Magische Elixers' | 'Hallucinerende Elixers' | 'Giffen';
@@ -583,6 +586,31 @@ export interface HerbSnapshot {
   tags: string[];
 }
 
+export interface AlchemyRecipeHerbSnapshot {
+  herbName: string;
+  quantity: number;
+  herbId?: string | null;
+}
+
+export interface AlchemyRecipeSnapshot {
+  id: string;
+  code: string;
+  name: string;
+  skillId: string;
+  skill: AlchemyRecipe['skill'];
+  tier: AlchemyRecipe['tier'];
+  inspiration: number;
+  herbs: AlchemyRecipeHerbSnapshot[];
+  effectNl: string;
+  effectEn: string;
+  category: RuleCategory;
+  version: string;
+  sectionRef?: string;
+  status: RuleStatus;
+  sortOrder: number;
+  tags: string[];
+}
+
 export interface CodexCanonSnapshot {
   schemaVersion: 1;
   exportedAt: string;
@@ -596,6 +624,7 @@ export interface CodexCanonSnapshot {
     combatCalls?: CombatCallSnapshot[];
     gameSignals?: GameSignalSnapshot[];
     herbs?: HerbSnapshot[];
+    alchemyRecipes?: AlchemyRecipeSnapshot[];
   };
 }
 
