@@ -48,12 +48,13 @@ import {
   userSessionsTable,
   usersTable,
 } from '../src/db/schema.js';
-import { CodexDatabase, getDb, isDatabaseConfigured } from './db/client.js';
+import { CodexDatabase, getDb, getPool, isDatabaseConfigured } from './db/client.js';
 import {
   ensureSchemaAndSeed,
   getAdminBootstrapEmail,
   syncMissingBundledCanon,
 } from './db/init.js';
+import { inspectPublicSchema } from './db/inspect.js';
 import {
   deleteDomainEntity,
   findDomainEntityById,
@@ -1982,6 +1983,60 @@ export function createApp() {
       batchLabel,
     });
     res.json({ ok: true, summary });
+  });
+
+  // ------------------------------------------------------------------
+  // Admin Read-Only Database Schema Inspector
+  // ------------------------------------------------------------------
+  app.get('/api/admin/db/schema', async (req, res) => {
+    const db = getDb();
+    const pool = getPool();
+    if (!db || !pool) {
+      res.status(503).json({ error: 'Database is not configured yet.' });
+      return;
+    }
+
+    // Intentionally do NOT call ensureSchemaAndSeed() here so the response
+    // reflects the exact live database structure without mutating it.
+    let user: User | null = null;
+    try {
+      user = await resolveSessionUser(req, db);
+    } catch (err) {
+      const code = (err as { code?: string } | null)?.code;
+      if (code === '42P01') {
+        res.status(503).json({
+          error: 'Database auth tables are not initialized yet on this branch.',
+        });
+        return;
+      }
+      throw err;
+    }
+
+    if (!user) {
+      res.status(401).json({ error: 'Sign in as an Administrator to inspect database schema.' });
+      return;
+    }
+
+    const roleRows = await db.select().from(roleDefinitionsTable);
+    const roleDefinitions = roleRows.map(mapDbRoleDef);
+    if (
+      !user.roles.includes('Admin') ||
+      !hasPermission(user, 'manage_users', roleDefinitions)
+    ) {
+      res.status(403).json({ error: 'Only Administrators may inspect database schema.' });
+      return;
+    }
+
+    const report = await inspectPublicSchema(pool);
+    res.setHeader('Cache-Control', 'no-store');
+    if (req.query['download'] === 'true') {
+      const dateStamp = report.inspectedAt.slice(0, 10);
+      res.setHeader(
+        'Content-Disposition',
+        `attachment; filename="codex-db-schema-${report.environment}-${dateStamp}.json"`
+      );
+    }
+    res.json(report);
   });
 
   // Global JSON error fallback for /api/*
