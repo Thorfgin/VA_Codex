@@ -11,18 +11,25 @@ import {
   ShieldAlert,
   Trash2,
   Search,
+  ChevronDown,
+  ChevronLeft,
   ChevronRight,
+  ChevronsLeft,
+  ChevronsRight,
   Columns2,
 } from 'lucide-react';
 import {
   CommitteeComment,
+  ItemDetailResponse,
   ItemRevision,
+  PaginatedItemsResponse,
   RoleDefinition,
   RuleCategory,
   RuleItemKind,
   RuleStatus,
   RulesetItem,
   User,
+  WorkbenchSortKey,
   canInspectItem,
   hasPermission,
   isItemOwner,
@@ -42,6 +49,99 @@ import {
   stripParagraphMarkup,
 } from '../utils/paragraphMarkup';
 import { ParagraphMarkupFields } from './ParagraphMarkupFields';
+import {
+  ActiveTableViewBar,
+  GroupOption,
+  HeaderContextMenuState,
+  SortColumnOption,
+  SortState,
+  SortableHeaderCell,
+  TableHeaderContextMenu,
+  cycleSortState,
+  usePersistedTableView,
+} from './TableHeaderControls';
+
+type WorkbenchGroupBy = 'none' | 'status' | 'category' | 'itemKind' | 'edition';
+type PageSizeOption = 10 | 25 | 50 | 100 | 250;
+
+const PAGE_SIZE_OPTIONS: Array<{ value: PageSizeOption; label: string }> = [
+  { value: 10, label: '10' },
+  { value: 25, label: '25' },
+  { value: 50, label: '50' },
+  { value: 100, label: '100' },
+  { value: 250, label: '250' },
+];
+
+const WORKBENCH_SORT_COLUMNS: SortColumnOption<WorkbenchSortKey>[] = [
+  { key: 'code', label: 'Rule' },
+  { key: 'title', label: 'Ruling' },
+  { key: 'status', label: 'Status' },
+  { key: 'category', label: 'Category' },
+  { key: 'votes', label: 'Votes & Notes' },
+  { key: 'version', label: 'Edition' },
+  { key: 'updatedAt', label: 'Updated' },
+];
+
+const WORKBENCH_GROUP_OPTIONS: GroupOption<WorkbenchGroupBy>[] = [
+  { value: 'none', label: 'None (default)' },
+  { value: 'status', label: 'Status' },
+  { value: 'category', label: 'Category' },
+  { value: 'itemKind', label: 'Type' },
+  { value: 'edition', label: 'Edition' },
+];
+
+const STATUS_ORDER: Record<RuleStatus, number> = {
+  Draft: 1,
+  'Under Review': 2,
+  Approved: 3,
+  Published: 4,
+  Archived: 5,
+};
+
+const ITEM_KIND_ORDER: Record<string, number> = {
+  rule: 1,
+  combat_call: 2,
+  game_signal: 3,
+  herb: 4,
+  alchemy_recipe: 5,
+  crafting_material: 6,
+  crafting_recipe: 7,
+};
+
+function getItemKindLabel(itemKind?: RuleItemKind): string {
+  switch (itemKind ?? 'rule') {
+    case 'rule':
+      return 'Rule';
+    case 'combat_call':
+      return 'Combat Call';
+    case 'game_signal':
+      return 'Game Signal';
+    case 'herb':
+      return 'Herb';
+    case 'alchemy_recipe':
+      return 'Alchemy Recipe';
+    case 'crafting_material':
+      return 'Crafting Material';
+    case 'crafting_recipe':
+      return 'Crafting Recipe';
+    default:
+      return String(itemKind).replace(/_/g, ' ');
+  }
+}
+
+function buildPageNumbers(current: number, total: number): Array<number | 'ellipsis'> {
+  if (total <= 7) {
+    return Array.from({ length: total }, (_, i) => i + 1);
+  }
+  const pages: Array<number | 'ellipsis'> = [1];
+  const start = Math.max(2, current - 1);
+  const end = Math.min(total - 1, current + 1);
+  if (start > 2) pages.push('ellipsis');
+  for (let p = start; p <= end; p++) pages.push(p);
+  if (end < total - 1) pages.push('ellipsis');
+  pages.push(total);
+  return pages;
+}
 
 interface CommitteeWorkbenchProps {
   items: RulesetItem[];
@@ -50,6 +150,8 @@ interface CommitteeWorkbenchProps {
   users?: User[];
   currentUser: User;
   roleDefinitions?: RoleDefinition[];
+  dbConfigured?: boolean;
+  refreshSignal?: number;
   focusedItemId?: string | null;
   openCreateSignal?: number;
   onCreateItem: (draft: {
@@ -62,18 +164,23 @@ interface CommitteeWorkbenchProps {
     contentNl: string;
     contentEn: string;
     tags: string[];
-  }) => string;
+  }) => string | Promise<string>;
   onUpdateItem: (
     itemId: string,
     updates: Partial<RulesetItem>,
-    changeSummary: string
+    changeSummary: string,
+    targetItem?: RulesetItem
   ) => void;
-  onChangeStatus: (itemId: string, newStatus: RuleStatus) => void;
+  onChangeStatus: (
+    itemId: string,
+    newStatus: RuleStatus,
+    targetItem?: RulesetItem
+  ) => void;
   onVote: (itemId: string, vote: 'for' | 'against' | 'abstain') => void;
-  onAddComment: (itemId: string, content: string) => void;
+  onAddComment: (itemId: string, content: string, targetItem?: RulesetItem) => void;
   onRedactComment: (commentId: string, updatedContent: string, reason: string) => void;
   onDeleteComment: (commentId: string) => void;
-  onDeleteItem: (itemId: string) => void;
+  onDeleteItem: (itemId: string, targetItem?: RulesetItem) => void;
 }
 
 const CATEGORIES: RuleCategory[] = [
@@ -101,6 +208,8 @@ export const CommitteeWorkbench: React.FC<CommitteeWorkbenchProps> = ({
   users = [],
   currentUser,
   roleDefinitions,
+  dbConfigured = false,
+  refreshSignal = 0,
   focusedItemId,
   openCreateSignal = 0,
   onCreateItem,
@@ -112,6 +221,7 @@ export const CommitteeWorkbench: React.FC<CommitteeWorkbenchProps> = ({
   onDeleteComment,
   onDeleteItem,
 }) => {
+  const useServerMode = Boolean(dbConfigured);
   const canPropose = hasPermission(currentUser, 'propose_rules', roleDefinitions);
   const canEdit = hasPermission(currentUser, 'edit_rules', roleDefinitions);
   const canApprove = hasPermission(currentUser, 'approve_rules', roleDefinitions);
@@ -137,14 +247,45 @@ export const CommitteeWorkbench: React.FC<CommitteeWorkbenchProps> = ({
 
   // Filters
   const [search, setSearch] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<'All' | RuleCategory>('All');
   const [kindFilter, setKindFilter] = useState<'All' | RuleItemKind>('All');
   const [statusFilter, setStatusFilter] = useState<'All' | RuleStatus>('All');
   const [editionFilter, setEditionFilter] = useState('All');
 
+  // Table sort, grouping & pagination (persisted in localStorage)
+  const {
+    sortState,
+    setSortState,
+    groupBy,
+    setGroupBy,
+    collapsedGroups,
+    setCollapsedGroups,
+    pageSize,
+    setPageSize,
+  } = usePersistedTableView<WorkbenchSortKey, WorkbenchGroupBy>({
+    storageKey: 'codex_table_view_committee_workbench',
+    sortColumns: WORKBENCH_SORT_COLUMNS,
+    groupOptions: WORKBENCH_GROUP_OPTIONS,
+    defaultGroupBy: 'none',
+    defaultPageSize: 25,
+  });
+  const [headerMenu, setHeaderMenu] =
+    useState<HeaderContextMenuState<WorkbenchSortKey> | null>(null);
+  const [currentPage, setCurrentPage] = useState<number>(1);
+
+  // Server pagination & detail state (active when dbConfigured)
+  const [serverResponse, setServerResponse] = useState<PaginatedItemsResponse | null>(null);
+  const [isLoadingPage, setIsLoadingPage] = useState(false);
+  const [pageError, setPageError] = useState<string | null>(null);
+
   // Modals
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [detailData, setDetailData] = useState<ItemDetailResponse | null>(null);
+  const [isLoadingDetail, setIsLoadingDetail] = useState(false);
+  const [detailError, setDetailError] = useState<string | null>(null);
   const [isCreating, setIsCreating] = useState(false);
+  const [isSubmittingCreate, setIsSubmittingCreate] = useState(false);
   const [isEditing, setIsEditing] = useState(false);
   const [showProposalDiff, setShowProposalDiff] = useState(true);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
@@ -206,10 +347,148 @@ export const CommitteeWorkbench: React.FC<CommitteeWorkbenchProps> = ({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [selectedId, isCreating]);
 
-  const editions = useMemo(
+  // Debounce search text before hitting /api/items
+  useEffect(() => {
+    if (!search.trim()) {
+      setDebouncedSearch('');
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setDebouncedSearch(search);
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [search]);
+
+  // Reset to page 1 when filters, sort, or page size change
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [
+    debouncedSearch,
+    categoryFilter,
+    kindFilter,
+    statusFilter,
+    editionFilter,
+    sortState,
+    pageSize,
+  ]);
+
+  // Fetch paginated slice from /api/items when backed by PostgreSQL
+  useEffect(() => {
+    if (!useServerMode) return;
+    const controller = new AbortController();
+    setIsLoadingPage(true);
+    setPageError(null);
+
+    const params = new URLSearchParams();
+    params.set('page', String(currentPage));
+    params.set('limit', String(pageSize));
+    if (debouncedSearch.trim()) params.set('q', debouncedSearch.trim());
+    if (categoryFilter !== 'All') params.set('category', categoryFilter);
+    if (kindFilter !== 'All') params.set('kind', kindFilter);
+    if (statusFilter !== 'All') params.set('status', statusFilter);
+    if (editionFilter !== 'All') params.set('edition', editionFilter);
+    if (sortState) {
+      params.set('sortKey', sortState.key);
+      params.set('sortDir', sortState.direction);
+    }
+
+    fetch(`/api/items?${params.toString()}`, {
+      cache: 'no-store',
+      credentials: 'include',
+      signal: controller.signal,
+    })
+      .then(async (res) => {
+        const body = (await res.json().catch(() => ({}))) as Partial<PaginatedItemsResponse> & {
+          error?: string;
+        };
+        if (!res.ok) {
+          throw new Error(body.error || 'Failed to load rulings.');
+        }
+        return body as PaginatedItemsResponse;
+      })
+      .then((data) => {
+        setServerResponse(data);
+        setPageError(null);
+        if (data.page !== currentPage) {
+          setCurrentPage(data.page);
+        }
+      })
+      .catch((err: unknown) => {
+        if ((err as { name?: string })?.name === 'AbortError') return;
+        setPageError(err instanceof Error ? err.message : 'Failed to load rulings.');
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) {
+          setIsLoadingPage(false);
+        }
+      });
+
+    return () => controller.abort();
+  }, [
+    useServerMode,
+    currentPage,
+    pageSize,
+    debouncedSearch,
+    categoryFilter,
+    kindFilter,
+    statusFilter,
+    editionFilter,
+    sortState,
+    refreshSignal,
+  ]);
+
+  // Fetch per-item detail (comments, revisions, proposer, relatedItems) when modal opens
+  useEffect(() => {
+    if (!useServerMode || !selectedId) {
+      setDetailData(null);
+      setDetailError(null);
+      setIsLoadingDetail(false);
+      return;
+    }
+
+    const controller = new AbortController();
+    setIsLoadingDetail(true);
+    setDetailError(null);
+
+    fetch(`/api/items/${encodeURIComponent(selectedId)}`, {
+      cache: 'no-store',
+      credentials: 'include',
+      signal: controller.signal,
+    })
+      .then(async (res) => {
+        const body = (await res.json().catch(() => ({}))) as Partial<ItemDetailResponse> & {
+          error?: string;
+        };
+        if (!res.ok) {
+          throw new Error(body.error || 'Failed to load ruling details.');
+        }
+        return body as ItemDetailResponse;
+      })
+      .then((data) => {
+        setDetailData(data);
+        setDetailError(null);
+      })
+      .catch((err: unknown) => {
+        if ((err as { name?: string })?.name === 'AbortError') return;
+        setDetailError(err instanceof Error ? err.message : 'Failed to load ruling details.');
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) {
+          setIsLoadingDetail(false);
+        }
+      });
+
+    return () => controller.abort();
+  }, [useServerMode, selectedId, refreshSignal]);
+
+  const localEditions = useMemo(
     () => ['All', ...Array.from(new Set(visibleItems.map((i) => i.version)))],
     [visibleItems]
   );
+
+  const editions = useServerMode
+    ? serverResponse?.editions ?? localEditions
+    : localEditions;
 
   const commentCounts = useMemo(() => {
     const map: Record<string, number> = {};
@@ -238,6 +517,7 @@ export const CommitteeWorkbench: React.FC<CommitteeWorkbenchProps> = ({
   };
 
   const filteredItems = useMemo(() => {
+    if (useServerMode) return serverResponse?.items ?? [];
     const q = search.trim().toLowerCase();
     return visibleItems.filter((i) => {
       if (categoryFilter !== 'All' && i.category !== categoryFilter) return false;
@@ -256,17 +536,186 @@ export const CommitteeWorkbench: React.FC<CommitteeWorkbenchProps> = ({
         i.tags.some((t) => t.toLowerCase().includes(q))
       );
     });
-  }, [visibleItems, search, categoryFilter, kindFilter, statusFilter, editionFilter, revisions, users]);
+  }, [
+    useServerMode,
+    serverResponse,
+    visibleItems,
+    search,
+    categoryFilter,
+    kindFilter,
+    statusFilter,
+    editionFilter,
+    revisions,
+    users,
+  ]);
 
-  const selectedItem = useMemo(
-    () => visibleItems.find((i) => i.id === selectedId) ?? null,
-    [visibleItems, selectedId]
+  const sortedItems = useMemo(() => {
+    if (useServerMode) return filteredItems;
+    if (!sortState) return filteredItems;
+    const { key, direction } = sortState;
+    const dir = direction === 'asc' ? 1 : -1;
+    return [...filteredItems].sort((a, b) => {
+      let cmp = 0;
+      if (key === 'code') {
+        cmp = a.code.localeCompare(b.code, 'nl', { numeric: true, sensitivity: 'base' });
+      } else if (key === 'title') {
+        cmp = a.titleNl.localeCompare(b.titleNl, 'nl', { sensitivity: 'base' });
+      } else if (key === 'status') {
+        cmp = (STATUS_ORDER[a.status] ?? 99) - (STATUS_ORDER[b.status] ?? 99);
+      } else if (key === 'category') {
+        cmp = a.category.localeCompare(b.category, 'nl', { sensitivity: 'base' });
+      } else if (key === 'votes') {
+        const netA = a.votesFor - a.votesAgainst;
+        const netB = b.votesFor - b.votesAgainst;
+        cmp = netA - netB;
+        if (cmp === 0) {
+          const actA = a.votesFor + a.votesAgainst + (commentCounts[a.id] ?? 0);
+          const actB = b.votesFor + b.votesAgainst + (commentCounts[b.id] ?? 0);
+          cmp = actA - actB;
+        }
+      } else if (key === 'version') {
+        cmp = a.version.localeCompare(b.version, 'nl', { numeric: true, sensitivity: 'base' });
+      } else if (key === 'updatedAt') {
+        const ta = Date.parse(a.updatedAt);
+        const tb = Date.parse(b.updatedAt);
+        if (!Number.isNaN(ta) && !Number.isNaN(tb)) {
+          cmp = ta - tb;
+        } else {
+          cmp = a.updatedAt.localeCompare(b.updatedAt, 'nl', { sensitivity: 'base' });
+        }
+      }
+      if (cmp === 0) {
+        cmp = a.code.localeCompare(b.code, 'nl', { numeric: true, sensitivity: 'base' });
+      }
+      return cmp * dir;
+    });
+  }, [useServerMode, filteredItems, sortState, commentCounts]);
+
+  const totalItemsCount = useServerMode
+    ? serverResponse?.total ?? 0
+    : sortedItems.length;
+  const totalPages = useServerMode
+    ? serverResponse?.totalPages ?? 1
+    : Math.max(1, Math.ceil(totalItemsCount / pageSize));
+  const safePage = useServerMode
+    ? serverResponse?.page ?? currentPage
+    : Math.min(Math.max(1, currentPage), totalPages);
+  const pageStartIndex = totalItemsCount === 0 ? 0 : (safePage - 1) * pageSize;
+
+  const paginatedItems = useMemo(() => {
+    if (useServerMode) return sortedItems;
+    return sortedItems.slice(pageStartIndex, Math.min(pageStartIndex + pageSize, totalItemsCount));
+  }, [useServerMode, sortedItems, pageStartIndex, pageSize, totalItemsCount]);
+
+  const pageEndIndex = useServerMode
+    ? Math.min(pageStartIndex + paginatedItems.length, totalItemsCount)
+    : Math.min(pageStartIndex + pageSize, totalItemsCount);
+
+  const groupedItems = useMemo(() => {
+    if (groupBy === 'none') return null;
+    const buckets = new Map<
+      string,
+      { label: string; order: number; rows: RulesetItem[] }
+    >();
+    const pushRow = (
+      key: string,
+      label: string,
+      order: number,
+      item: RulesetItem
+    ) => {
+      const existing = buckets.get(key);
+      if (existing) existing.rows.push(item);
+      else buckets.set(key, { label, order, rows: [item] });
+    };
+    for (const item of paginatedItems) {
+      if (groupBy === 'status') {
+        pushRow(item.status, item.status, STATUS_ORDER[item.status] ?? 99, item);
+      } else if (groupBy === 'category') {
+        const idx = CATEGORIES.indexOf(item.category);
+        pushRow(item.category, item.category, idx === -1 ? 99 : idx + 1, item);
+      } else if (groupBy === 'itemKind') {
+        const kindKey = item.itemKind ?? 'rule';
+        pushRow(
+          kindKey,
+          getItemKindLabel(item.itemKind),
+          ITEM_KIND_ORDER[kindKey] ?? 99,
+          item
+        );
+      } else if (groupBy === 'edition') {
+        pushRow(item.version, item.version, 1, item);
+      }
+    }
+    return Array.from(buckets.entries())
+      .sort(([, a], [, b]) => {
+        if (a.order !== b.order) return a.order - b.order;
+        return a.label.localeCompare(b.label, 'nl', { numeric: true, sensitivity: 'base' });
+      })
+      .map(([key, value]) => ({ key, label: value.label, rows: value.rows }));
+  }, [paginatedItems, groupBy]);
+
+  const activeSortLabel = sortState
+    ? WORKBENCH_SORT_COLUMNS.find((c) => c.key === sortState.key)?.label ?? null
+    : null;
+  const activeGroupLabel =
+    groupBy !== 'none'
+      ? WORKBENCH_GROUP_OPTIONS.find((g) => g.value === groupBy)?.label ?? null
+      : null;
+  const allGroupsCollapsed =
+    Boolean(groupedItems?.length) &&
+    groupedItems!.every((g) => collapsedGroups.has(g.key));
+
+  const openHeaderMenu = (
+    e: React.MouseEvent,
+    columnKey: WorkbenchSortKey,
+    columnLabel: string
+  ) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setHeaderMenu({ x: e.clientX, y: e.clientY, columnKey, columnLabel });
+  };
+
+  const handleSetGroupBy = (next: WorkbenchGroupBy) => {
+    setGroupBy(next);
+    setCollapsedGroups(new Set());
+  };
+
+  const toggleGroupCollapse = (groupKey: string) => {
+    setCollapsedGroups((prev) => {
+      const next = new Set(prev);
+      if (next.has(groupKey)) next.delete(groupKey);
+      else next.add(groupKey);
+      return next;
+    });
+  };
+
+  const pageNumbers = useMemo(
+    () => buildPageNumbers(safePage, totalPages),
+    [safePage, totalPages]
   );
 
-  const selectedProposer = useMemo(
-    () => (selectedItem ? getProposerInfo(selectedItem) : null),
-    [selectedItem, revisions, users]
+  const activeDetail =
+    selectedId && detailData?.item.id === selectedId ? detailData : null;
+
+  const selectedItem = useMemo(() => {
+    if (!selectedId) return null;
+    if (activeDetail) return activeDetail.item;
+    return (
+      paginatedItems.find((i) => i.id === selectedId) ??
+      visibleItems.find((i) => i.id === selectedId) ??
+      null
+    );
+  }, [selectedId, activeDetail, paginatedItems, visibleItems]);
+
+  const selectedRevisions = useMemo(
+    () => (activeDetail ? activeDetail.revisions : revisions),
+    [activeDetail, revisions]
   );
+
+  const selectedProposer = useMemo(() => {
+    if (!selectedItem) return null;
+    if (activeDetail) return activeDetail.proposer;
+    return getProposerInfo(selectedItem);
+  }, [selectedItem, activeDetail, revisions, users]);
 
   const isSelectedDeletion = useMemo(
     () => (selectedItem ? isDeletionProposal(selectedItem) : false),
@@ -298,9 +747,17 @@ export const CommitteeWorkbench: React.FC<CommitteeWorkbenchProps> = ({
     );
   }, [selectedItem, isSelectedSkillPointsHeader, isSelectedDeletion]);
 
+  const modalItemPool = useMemo(
+    () => (activeDetail ? [...activeDetail.relatedItems, ...items] : items),
+    [activeDetail, items]
+  );
+
   const selectedProposalBaseline = useMemo(
-    () => (selectedItem ? resolveProposalBaseline(selectedItem, items, revisions) : null),
-    [selectedItem, items, revisions]
+    () =>
+      selectedItem
+        ? resolveProposalBaseline(selectedItem, modalItemPool, selectedRevisions)
+        : null,
+    [selectedItem, modalItemPool, selectedRevisions]
   );
 
   const selectedProposalDiff = useMemo(() => {
@@ -323,17 +780,23 @@ export const CommitteeWorkbench: React.FC<CommitteeWorkbenchProps> = ({
   );
 
   const selectedAffectedMundaneItems = useMemo(
-    () => (selectedItem ? findAffectedMundaneItemsForMaterialProposal(selectedItem, items) : []),
-    [selectedItem, items]
+    () =>
+      selectedItem
+        ? findAffectedMundaneItemsForMaterialProposal(selectedItem, modalItemPool)
+        : [],
+    [selectedItem, modalItemPool]
   );
 
   const itemComments = useMemo(() => {
     if (!selectedItem) return [];
+    if (activeDetail) return activeDetail.comments;
     return comments.filter((c) => c.itemId === selectedItem.id);
-  }, [comments, selectedItem]);
+  }, [activeDetail, comments, selectedItem]);
 
   const closeDetailModal = () => {
     setSelectedId(null);
+    setDetailData(null);
+    setDetailError(null);
     setIsEditing(false);
     setRedactingId(null);
     setConfirmDeleteId(null);
@@ -351,33 +814,39 @@ export const CommitteeWorkbench: React.FC<CommitteeWorkbenchProps> = ({
     setIsEditing(true);
   };
 
-  const submitCreate = (e: React.FormEvent) => {
+  const submitCreate = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newTitleNl.trim() || !newContentNl.trim()) return;
-    const code =
-      newCode.trim().toUpperCase() || `VA-PROP-${String(items.length + 1).padStart(2, '0')}`;
-    const createdId = onCreateItem({
-      code,
-      titleNl: newTitleNl.trim(),
-      titleEn: newTitleEn.trim() || newTitleNl.trim(),
-      category: newCategory,
-      sourceBook: newSourceBook.trim() || 'Committee Proposal',
-      version: newVersion.trim() || 'V07-Draft',
-      contentNl: newContentNl.trim(),
-      contentEn: newContentEn.trim() || newContentNl.trim(),
-      tags: newTags
-        .split(',')
-        .map((t) => t.trim())
-        .filter(Boolean),
-    });
-    setIsCreating(false);
-    setSelectedId(createdId);
-    setNewCode('');
-    setNewTitleNl('');
-    setNewTitleEn('');
-    setNewContentNl('');
-    setNewContentEn('');
-    setNewTags('');
+    if (isSubmittingCreate || !newTitleNl.trim() || !newContentNl.trim()) return;
+    setIsSubmittingCreate(true);
+    try {
+      const code =
+        newCode.trim().toUpperCase() ||
+        `VA-PROP-${String(totalItemsCount + 1).padStart(2, '0')}`;
+      const createdId = await onCreateItem({
+        code,
+        titleNl: newTitleNl.trim(),
+        titleEn: newTitleEn.trim() || newTitleNl.trim(),
+        category: newCategory,
+        sourceBook: newSourceBook.trim() || 'Committee Proposal',
+        version: newVersion.trim() || 'V07-Draft',
+        contentNl: newContentNl.trim(),
+        contentEn: newContentEn.trim() || newContentNl.trim(),
+        tags: newTags
+          .split(',')
+          .map((t) => t.trim())
+          .filter(Boolean),
+      });
+      setIsCreating(false);
+      setSelectedId(createdId);
+      setNewCode('');
+      setNewTitleNl('');
+      setNewTitleEn('');
+      setNewContentNl('');
+      setNewContentEn('');
+      setNewTags('');
+    } finally {
+      setIsSubmittingCreate(false);
+    }
   };
 
   const submitEdit = (e: React.FormEvent) => {
@@ -410,7 +879,8 @@ export const CommitteeWorkbench: React.FC<CommitteeWorkbenchProps> = ({
           .map((t) => t.trim())
           .filter(Boolean),
       },
-      editSummary.trim() || 'Updated bilingual rule wording'
+      editSummary.trim() || 'Updated bilingual rule wording',
+      selectedItem
     );
     setIsEditing(false);
   };
@@ -425,7 +895,7 @@ export const CommitteeWorkbench: React.FC<CommitteeWorkbenchProps> = ({
     ) {
       return;
     }
-    onAddComment(selectedItem.id, commentText.trim());
+    onAddComment(selectedItem.id, commentText.trim(), selectedItem);
     setCommentText('');
   };
 
@@ -435,8 +905,8 @@ export const CommitteeWorkbench: React.FC<CommitteeWorkbenchProps> = ({
     : 0;
 
   const isSelectedItemOwner = useMemo(
-    () => (selectedItem ? isItemOwner(selectedItem, currentUser, revisions) : false),
-    [selectedItem, currentUser, revisions]
+    () => (selectedItem ? isItemOwner(selectedItem, currentUser, selectedRevisions) : false),
+    [selectedItem, currentUser, selectedRevisions]
   );
 
   const canEditSelectedProposal = canEdit || isSelectedItemOwner;
@@ -446,7 +916,7 @@ export const CommitteeWorkbench: React.FC<CommitteeWorkbenchProps> = ({
 
   const canDeleteSelectedProposal = useMemo(() => {
     if (!selectedItem) return false;
-    const isCreator = isItemOwner(selectedItem, currentUser, revisions);
+    const isCreator = isItemOwner(selectedItem, currentUser, selectedRevisions);
 
     if (
       isModOrAdmin &&
@@ -457,7 +927,7 @@ export const CommitteeWorkbench: React.FC<CommitteeWorkbenchProps> = ({
       return true;
     }
     return isCreator && selectedItem.status === 'Draft';
-  }, [selectedItem, revisions, currentUser, isModOrAdmin]);
+  }, [selectedItem, selectedRevisions, currentUser, isModOrAdmin]);
 
   return (
     <div className="mx-auto max-w-7xl space-y-5 px-4 py-8 sm:px-6 lg:px-8">
@@ -475,10 +945,28 @@ export const CommitteeWorkbench: React.FC<CommitteeWorkbenchProps> = ({
           </p>
         </div>
 
-        <div className="flex items-center gap-3 self-start sm:self-auto">
+        <div className="flex flex-wrap items-center gap-3 self-start sm:self-auto">
           <span className="font-mono text-xs text-[#6B6560] tabular-nums">
-            {filteredItems.length} {filteredItems.length === 1 ? 'ruling' : 'rulings'}
+            {totalItemsCount} {totalItemsCount === 1 ? 'ruling' : 'rulings'}
+            {isLoadingPage ? ' · Loading…' : ''}
           </span>
+          <label className="inline-flex items-center gap-1.5 text-xs text-[#6B6560]">
+            <span>Max rows:</span>
+            <select
+              value={String(pageSize)}
+              onChange={(e) => {
+                setPageSize(Number(e.target.value) as PageSizeOption);
+              }}
+              aria-label="Maximum number of rulings shown per page"
+              className="rounded-sm border border-[#EBE6DF] bg-white px-2 py-1 font-mono text-xs text-[#1C1917] focus:border-[#800020] focus:outline-none"
+            >
+              {PAGE_SIZE_OPTIONS.map((opt) => (
+                <option key={String(opt.value)} value={String(opt.value)}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+          </label>
           {canPropose && (
             <button
               type="button"
@@ -523,6 +1011,7 @@ export const CommitteeWorkbench: React.FC<CommitteeWorkbenchProps> = ({
             <option value="herb">Herbs</option>
             <option value="alchemy_recipe">Alchemy Recipes</option>
             <option value="crafting_material">Crafting Materials</option>
+            <option value="crafting_recipe">Crafting Recipes</option>
           </select>
         </div>
 
@@ -574,117 +1063,367 @@ export const CommitteeWorkbench: React.FC<CommitteeWorkbenchProps> = ({
         </div>
       </div>
 
+      <ActiveTableViewBar
+        sortLabel={activeSortLabel}
+        sortDirection={sortState?.direction ?? null}
+        groupLabel={activeGroupLabel}
+        groupCount={groupedItems?.length ?? 0}
+        allCollapsed={allGroupsCollapsed}
+        onClearSort={() => setSortState(null)}
+        onClearGroup={() => handleSetGroupBy('none')}
+        onToggleCollapseAll={() => {
+          if (!groupedItems) return;
+          setCollapsedGroups(
+            allGroupsCollapsed
+              ? new Set()
+              : new Set(groupedItems.map((g) => g.key))
+          );
+        }}
+        onResetAll={() => {
+          setSortState(null);
+          handleSetGroupBy('none');
+        }}
+      />
+
       {/* Compact Rulings Table */}
-      {filteredItems.length === 0 ? (
+      {pageError && (
+        <div className="rounded-sm border border-[#DC2626]/30 bg-[#DC2626]/5 px-4 py-2.5 text-xs text-[#991B1B]">
+          {pageError}
+        </div>
+      )}
+
+      {totalItemsCount === 0 ? (
         <div className="rounded-sm border border-[#EBE6DF] bg-[#FAF9F7] px-6 py-10 text-center">
           <p className="font-serif text-lg text-[#1C1917]">
-            {isRefereeOnly && visibleItems.length === 0
+            {isLoadingPage
+              ? 'Loading rulings…'
+              : isRefereeOnly && paginatedItems.length === 0
               ? 'No proposals assigned to you yet'
               : 'No rulings match your filters'}
           </p>
         </div>
       ) : (
-        <div className="overflow-x-auto rounded-sm border border-[#EBE6DF] bg-white">
-          <table className="w-full min-w-[760px] border-collapse text-left text-sm">
-            <thead>
-              <tr className="border-b border-[#EBE6DF] bg-[#FAF9F7] font-mono text-[10px] uppercase tracking-wider text-[#6B6560]">
-                <th className="py-2.5 pl-4 pr-3 font-semibold">Rule</th>
-                <th className="px-3 py-2.5 font-semibold">Ruling</th>
-                <th className="px-3 py-2.5 font-semibold">Status</th>
-                <th className="px-3 py-2.5 font-semibold">Category</th>
-                <th className="px-3 py-2.5 font-semibold">Votes &amp; Notes</th>
-                <th className="px-3 py-2.5 font-semibold">Edition</th>
-                <th className="px-3 py-2.5 font-semibold">Updated</th>
-                <th className="w-8 py-2.5 pr-3" aria-label="Open ruling" />
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-[#EBE6DF]">
-              {filteredItems.map((item) => {
-                const cCount = commentCounts[item.id] ?? 0;
-                return (
-                  <tr
-                    key={item.id}
-                    onClick={() => {
-                      setSelectedId(item.id);
-                      setIsEditing(false);
-                      setIsCreating(false);
-                      setShowProposalDiff(true);
-                    }}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' || e.key === ' ') {
-                        e.preventDefault();
-                        setSelectedId(item.id);
-                        setIsEditing(false);
-                        setIsCreating(false);
-                        setShowProposalDiff(true);
-                      }
-                    }}
-                    tabIndex={0}
-                    role="button"
-                    aria-label={`Open review modal for ${item.code} ${item.titleNl}`}
-                    className="group cursor-pointer transition-colors hover:bg-[#FAF9F7] focus:bg-[#FAF9F7] focus:outline-none"
-                  >
-                    <td className="whitespace-nowrap py-2.5 pl-4 pr-3 font-mono text-xs font-semibold text-[#800020]">
-                      {item.code}
-                    </td>
-                    <td className="max-w-xs px-3 py-2.5">
-                      <p className="truncate font-medium text-[#1C1917] group-hover:text-[#800020]">
-                        {item.titleNl}
-                      </p>
-                      <p className="truncate text-xs text-[#6B6560]">
-                        {item.titleEn || item.contentNl}
-                      </p>
-                    </td>
-                    <td className="whitespace-nowrap px-3 py-2.5">
-                      <span
-                        className={`rounded-sm border px-2 py-0.5 text-[10px] font-medium ${STATUS_BADGE[item.status]}`}
+        <div className="space-y-3">
+          <div className="overflow-x-auto rounded-sm border border-[#EBE6DF] bg-white">
+            <table className="w-full min-w-[760px] border-collapse text-left text-sm">
+              <thead>
+                <tr className="border-b border-[#EBE6DF] bg-[#FAF9F7] font-mono text-[10px] uppercase tracking-wider text-[#6B6560]">
+                  <SortableHeaderCell
+                    columnKey="code"
+                    label="Rule"
+                    sortState={sortState}
+                    onToggleSort={(k) =>
+                      setSortState((prev) => cycleSortState(prev, k))
+                    }
+                    onOpenContextMenu={openHeaderMenu}
+                    className="py-2.5 pl-4 pr-3 font-semibold"
+                  />
+                  <SortableHeaderCell
+                    columnKey="title"
+                    label="Ruling"
+                    sortState={sortState}
+                    onToggleSort={(k) =>
+                      setSortState((prev) => cycleSortState(prev, k))
+                    }
+                    onOpenContextMenu={openHeaderMenu}
+                    className="px-3 py-2.5 font-semibold"
+                  />
+                  <SortableHeaderCell
+                    columnKey="status"
+                    label="Status"
+                    sortState={sortState}
+                    onToggleSort={(k) =>
+                      setSortState((prev) => cycleSortState(prev, k))
+                    }
+                    onOpenContextMenu={openHeaderMenu}
+                    className="px-3 py-2.5 font-semibold"
+                  />
+                  <SortableHeaderCell
+                    columnKey="category"
+                    label="Category"
+                    sortState={sortState}
+                    onToggleSort={(k) =>
+                      setSortState((prev) => cycleSortState(prev, k))
+                    }
+                    onOpenContextMenu={openHeaderMenu}
+                    className="px-3 py-2.5 font-semibold"
+                  />
+                  <SortableHeaderCell
+                    columnKey="votes"
+                    label="Votes & Notes"
+                    sortState={sortState}
+                    onToggleSort={(k) =>
+                      setSortState((prev) => cycleSortState(prev, k))
+                    }
+                    onOpenContextMenu={openHeaderMenu}
+                    className="px-3 py-2.5 font-semibold"
+                  />
+                  <SortableHeaderCell
+                    columnKey="version"
+                    label="Edition"
+                    sortState={sortState}
+                    onToggleSort={(k) =>
+                      setSortState((prev) => cycleSortState(prev, k))
+                    }
+                    onOpenContextMenu={openHeaderMenu}
+                    className="px-3 py-2.5 font-semibold"
+                  />
+                  <SortableHeaderCell
+                    columnKey="updatedAt"
+                    label="Updated"
+                    sortState={sortState}
+                    onToggleSort={(k) =>
+                      setSortState((prev) => cycleSortState(prev, k))
+                    }
+                    onOpenContextMenu={openHeaderMenu}
+                    className="px-3 py-2.5 font-semibold"
+                  />
+                  <th className="w-8 py-2.5 pr-3" aria-label="Open ruling" />
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#EBE6DF]">
+                {(() => {
+                  const renderWorkbenchRow = (item: RulesetItem) => {
+                    const cCount = item.commentCount ?? commentCounts[item.id] ?? 0;
+                    return (
+                      <tr
+                        key={item.id}
+                        onClick={() => {
+                          setSelectedId(item.id);
+                          setIsEditing(false);
+                          setIsCreating(false);
+                          setShowProposalDiff(true);
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            setSelectedId(item.id);
+                            setIsEditing(false);
+                            setIsCreating(false);
+                            setShowProposalDiff(true);
+                          }
+                        }}
+                        tabIndex={0}
+                        role="button"
+                        aria-label={`Open review modal for ${item.code} ${item.titleNl}`}
+                        className="group cursor-pointer transition-colors hover:bg-[#FAF9F7] focus:bg-[#FAF9F7] focus:outline-none"
                       >
-                        {item.status}
-                      </span>
-                    </td>
-                    <td className="whitespace-nowrap px-3 py-2.5 text-xs text-[#444444]">
-                      <span>{item.category}</span>
-                      {item.itemKind && item.itemKind !== 'rule' && (
-                        <span className="mt-0.5 block font-mono text-[10px] uppercase tracking-wider text-[#6B6560]">
-                          {item.itemKind === 'combat_call'
-                            ? 'Combat Call'
-                            : item.itemKind === 'game_signal'
-                            ? 'Game Signal'
-                            : item.itemKind === 'herb'
-                            ? 'Herb'
-                            : item.itemKind === 'alchemy_recipe'
-                            ? 'Alchemy Recipe'
-                            : item.itemKind === 'crafting_material'
-                            ? 'Crafting Material'
-                            : item.itemKind.replace(/_/g, ' ')}
-                        </span>
-                      )}
-                    </td>
-                    <td className="whitespace-nowrap px-3 py-2.5 font-mono text-[11px] tabular-nums">
-                      <span className="text-[#15803D]">+{item.votesFor}</span>
-                      <span className="mx-1 text-[#EBE6DF]">/</span>
-                      <span className="text-[#B91C1C]">-{item.votesAgainst}</span>
-                      <span className="ml-2.5 inline-flex items-center gap-1 text-[#6B6560]">
-                        <MessageSquare className="h-3 w-3" />
-                        {cCount}
-                      </span>
-                    </td>
-                    <td className="whitespace-nowrap px-3 py-2.5 font-mono text-xs text-[#6B6560]">
-                      {item.version}
-                    </td>
-                    <td className="whitespace-nowrap px-3 py-2.5 font-mono text-[11px] text-[#6B6560] tabular-nums">
-                      {item.updatedAt}
-                    </td>
-                    <td className="py-2.5 pr-3 text-right text-[#A8A29E] group-hover:text-[#800020]">
-                      <ChevronRight className="ml-auto h-4 w-4" />
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
+                        <td className="whitespace-nowrap py-2.5 pl-4 pr-3 font-mono text-xs font-semibold text-[#800020]">
+                          {item.code}
+                        </td>
+                        <td className="max-w-xs px-3 py-2.5">
+                          <p className="truncate font-medium text-[#1C1917] group-hover:text-[#800020]">
+                            {item.titleNl}
+                          </p>
+                          <p className="truncate text-xs text-[#6B6560]">
+                            {item.titleEn || item.contentNl}
+                          </p>
+                        </td>
+                        <td className="whitespace-nowrap px-3 py-2.5">
+                          <span
+                            className={`rounded-sm border px-2 py-0.5 text-[10px] font-medium ${STATUS_BADGE[item.status]}`}
+                          >
+                            {item.status}
+                          </span>
+                        </td>
+                        <td className="whitespace-nowrap px-3 py-2.5 text-xs text-[#444444]">
+                          <span>{item.category}</span>
+                          {item.itemKind && item.itemKind !== 'rule' && (
+                            <span className="mt-0.5 block font-mono text-[10px] uppercase tracking-wider text-[#6B6560]">
+                              {getItemKindLabel(item.itemKind)}
+                            </span>
+                          )}
+                        </td>
+                        <td className="whitespace-nowrap px-3 py-2.5 font-mono text-[11px] tabular-nums">
+                          <span className="text-[#15803D]">+{item.votesFor}</span>
+                          <span className="mx-1 text-[#EBE6DF]">/</span>
+                          <span className="text-[#B91C1C]">-{item.votesAgainst}</span>
+                          <span className="ml-2.5 inline-flex items-center gap-1 text-[#6B6560]">
+                            <MessageSquare className="h-3 w-3" />
+                            {cCount}
+                          </span>
+                        </td>
+                        <td className="whitespace-nowrap px-3 py-2.5 font-mono text-xs text-[#6B6560]">
+                          {item.version}
+                        </td>
+                        <td className="whitespace-nowrap px-3 py-2.5 font-mono text-[11px] text-[#6B6560] tabular-nums">
+                          {item.updatedAt}
+                        </td>
+                        <td className="py-2.5 pr-3 text-right text-[#A8A29E] group-hover:text-[#800020]">
+                          <ChevronRight className="ml-auto h-4 w-4" />
+                        </td>
+                      </tr>
+                    );
+                  };
+
+                  return groupedItems
+                    ? groupedItems.map((group) => {
+                        const isCollapsed = collapsedGroups.has(group.key);
+                        return (
+                          <React.Fragment key={group.key}>
+                            <tr className="bg-[#FAF9F7]">
+                              <td colSpan={8} className="p-0">
+                                <button
+                                  type="button"
+                                  onClick={() => toggleGroupCollapse(group.key)}
+                                  aria-expanded={!isCollapsed}
+                                  className="flex w-full items-center justify-between px-4 py-1.5 text-left transition-colors hover:bg-[#FAF9F7]/60"
+                                >
+                                  <span className="inline-flex items-center gap-1.5 font-mono text-[10px] font-semibold uppercase tracking-wider text-[#1C1917]">
+                                    {isCollapsed ? (
+                                      <ChevronRight className="h-3.5 w-3.5 text-[#6B6560]" />
+                                    ) : (
+                                      <ChevronDown className="h-3.5 w-3.5 text-[#6B6560]" />
+                                    )}
+                                    <span>{group.label}</span>
+                                  </span>
+                                  <span className="font-mono text-[10px] tabular-nums text-[#6B6560]">
+                                    {group.rows.length}{' '}
+                                    {group.rows.length === 1 ? 'ruling' : 'rulings'}
+                                  </span>
+                                </button>
+                              </td>
+                            </tr>
+                            {!isCollapsed && group.rows.map(renderWorkbenchRow)}
+                          </React.Fragment>
+                        );
+                      })
+                    : paginatedItems.map(renderWorkbenchRow);
+                })()}
+              </tbody>
+            </table>
+          </div>
+
+          {/* Pagination Footer */}
+          <div className="flex flex-col items-center justify-between gap-3 rounded-sm border border-[#EBE6DF] bg-[#FAF9F7] px-4 py-2.5 text-xs text-[#6B6560] sm:flex-row">
+            <span className="font-mono tabular-nums">
+              Showing{' '}
+              <strong className="font-semibold text-[#1C1917]">
+                {pageStartIndex + 1}–{pageEndIndex}
+              </strong>{' '}
+              of{' '}
+              <strong className="font-semibold text-[#1C1917]">
+                {totalItemsCount}
+              </strong>{' '}
+              {totalItemsCount === 1 ? 'ruling' : 'rulings'}
+            </span>
+
+            {totalPages > 1 && (
+              <nav
+                aria-label="Workbench pagination"
+                className="flex flex-wrap items-center gap-1 font-mono"
+              >
+                <button
+                  type="button"
+                  onClick={() => setCurrentPage(1)}
+                  disabled={safePage <= 1}
+                  aria-label="First page"
+                  title="First page"
+                  className="inline-flex h-7 w-7 items-center justify-center rounded-sm border border-[#EBE6DF] bg-white text-[#444444] transition-colors hover:border-[#800020]/50 hover:text-[#800020] disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:border-[#EBE6DF] disabled:hover:text-[#444444]"
+                >
+                  <ChevronsLeft className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                  disabled={safePage <= 1}
+                  aria-label="Previous page"
+                  title="Previous page"
+                  className="inline-flex h-7 w-7 items-center justify-center rounded-sm border border-[#EBE6DF] bg-white text-[#444444] transition-colors hover:border-[#800020]/50 hover:text-[#800020] disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:border-[#EBE6DF] disabled:hover:text-[#444444]"
+                >
+                  <ChevronLeft className="h-3.5 w-3.5" />
+                </button>
+
+                {pageNumbers.map((token, idx) =>
+                  token === 'ellipsis' ? (
+                    <span
+                      key={`ellipsis-${idx}`}
+                      className="px-1.5 text-[#A8A29E]"
+                      aria-hidden="true"
+                    >
+                      …
+                    </span>
+                  ) : (
+                    <button
+                      key={token}
+                      type="button"
+                      onClick={() => setCurrentPage(token)}
+                      aria-current={token === safePage ? 'page' : undefined}
+                      className={`inline-flex h-7 min-w-[28px] items-center justify-center rounded-sm border px-2 text-xs tabular-nums transition-colors ${
+                        token === safePage
+                          ? 'border-[#800020] bg-[#800020] font-semibold text-white'
+                          : 'border-[#EBE6DF] bg-white text-[#444444] hover:border-[#800020]/50 hover:text-[#800020]'
+                      }`}
+                    >
+                      {token}
+                    </button>
+                  )
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+                  disabled={safePage >= totalPages}
+                  aria-label="Next page"
+                  title="Next page"
+                  className="inline-flex h-7 w-7 items-center justify-center rounded-sm border border-[#EBE6DF] bg-white text-[#444444] transition-colors hover:border-[#800020]/50 hover:text-[#800020] disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:border-[#EBE6DF] disabled:hover:text-[#444444]"
+                >
+                  <ChevronRight className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCurrentPage(totalPages)}
+                  disabled={safePage >= totalPages}
+                  aria-label="Last page"
+                  title="Last page"
+                  className="inline-flex h-7 w-7 items-center justify-center rounded-sm border border-[#EBE6DF] bg-white text-[#444444] transition-colors hover:border-[#800020]/50 hover:text-[#800020] disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:border-[#EBE6DF] disabled:hover:text-[#444444]"
+                >
+                  <ChevronsRight className="h-3.5 w-3.5" />
+                </button>
+              </nav>
+            )}
+
+            <label className="inline-flex items-center gap-1.5">
+              <span>Per page:</span>
+              <select
+                value={String(pageSize)}
+                onChange={(e) => {
+                  setPageSize(Number(e.target.value) as PageSizeOption);
+                }}
+                aria-label="Rulings per page"
+                className="rounded-sm border border-[#EBE6DF] bg-white px-2 py-1 font-mono text-xs text-[#1C1917] focus:border-[#800020] focus:outline-none"
+              >
+                {PAGE_SIZE_OPTIONS.map((opt) => (
+                  <option key={String(opt.value)} value={String(opt.value)}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
         </div>
       )}
+
+      <TableHeaderContextMenu
+        menu={headerMenu}
+        sortState={sortState}
+        sortColumns={WORKBENCH_SORT_COLUMNS}
+        groupBy={groupBy}
+        groupOptions={WORKBENCH_GROUP_OPTIONS}
+        noneGroupValue="none"
+        onSetSort={setSortState}
+        onSetGroupBy={handleSetGroupBy}
+        onExpandAllGroups={() => setCollapsedGroups(new Set())}
+        onCollapseAllGroups={() => {
+          if (!groupedItems) return;
+          setCollapsedGroups(new Set(groupedItems.map((g) => g.key)));
+        }}
+        onResetAll={() => {
+          setSortState(null);
+          handleSetGroupBy('none');
+        }}
+        onClose={() => setHeaderMenu(null)}
+      />
 
       {/* Propose New Rule Modal */}
       {isCreating && (
@@ -855,9 +1594,10 @@ export const CommitteeWorkbench: React.FC<CommitteeWorkbenchProps> = ({
               </button>
               <button
                 type="submit"
-                className="rounded-sm bg-[#800020] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#650016]"
+                disabled={isSubmittingCreate}
+                className="rounded-sm bg-[#800020] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#650016] disabled:opacity-50"
               >
-                Submit Draft Proposal
+                {isSubmittingCreate ? 'Submitting…' : 'Submit Draft Proposal'}
               </button>
             </div>
           </form>
@@ -932,6 +1672,16 @@ export const CommitteeWorkbench: React.FC<CommitteeWorkbenchProps> = ({
 
             {/* Modal Body */}
             <div className="flex-1 space-y-5 overflow-y-auto px-6 py-5">
+              {useServerMode && isLoadingDetail && !activeDetail && (
+                <p className="font-mono text-[11px] text-[#6B6560]">
+                  Loading full ruling details…
+                </p>
+              )}
+              {detailError && (
+                <div className="rounded-sm border border-[#DC2626]/30 bg-[#DC2626]/5 px-3 py-2 text-xs text-[#991B1B]">
+                  {detailError}
+                </div>
+              )}
               {/* Rule Text OR Edit Form */}
               {isEditing ? (
                 <form
@@ -1444,7 +2194,7 @@ export const CommitteeWorkbench: React.FC<CommitteeWorkbenchProps> = ({
                             disabled={isCurrent || locked}
                             onClick={() => {
                               if (status !== 'Draft') setIsEditing(false);
-                              onChangeStatus(selectedItem.id, status);
+                              onChangeStatus(selectedItem.id, status, selectedItem);
                             }}
                             className={`rounded-sm border px-2.5 py-1 text-[11px] font-medium transition-colors ${
                               isCurrent
@@ -1733,7 +2483,7 @@ export const CommitteeWorkbench: React.FC<CommitteeWorkbenchProps> = ({
                       <button
                         type="button"
                         onClick={() => {
-                          onDeleteItem(selectedItem.id);
+                          onDeleteItem(selectedItem.id, selectedItem);
                           closeDetailModal();
                         }}
                         className="inline-flex items-center gap-1 rounded-sm bg-[#DC2626] px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-[#B91C1C]"

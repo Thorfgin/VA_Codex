@@ -120,17 +120,26 @@ export function buildGameSignalSeeds(): StandaloneGameSignalSeed[] {
 export function inferEntityType(
   code: string,
   explicitKind?: string | null
-): 'rule' | 'combat_call' | 'game_signal' | 'herb' | 'alchemy_recipe' | 'crafting_material' {
+):
+  | 'rule'
+  | 'combat_call'
+  | 'game_signal'
+  | 'herb'
+  | 'alchemy_recipe'
+  | 'crafting_material'
+  | 'crafting_recipe' {
   if (explicitKind === 'combat_call') return 'combat_call';
   if (explicitKind === 'game_signal') return 'game_signal';
   if (explicitKind === 'herb') return 'herb';
   if (explicitKind === 'alchemy_recipe') return 'alchemy_recipe';
   if (explicitKind === 'crafting_material') return 'crafting_material';
+  if (explicitKind === 'crafting_recipe') return 'crafting_recipe';
   const upper = code.trim().toUpperCase();
   if (upper.startsWith('VA-CALL-') && !upper.endsWith('-DEL')) return 'combat_call';
   if (upper.startsWith('VA-SIG-') && !upper.endsWith('-DEL')) return 'game_signal';
   if (upper.startsWith('VA-HERB-') && !upper.endsWith('-DEL')) return 'herb';
   if (upper.startsWith('VA-MAT-') && !upper.endsWith('-DEL')) return 'crafting_material';
+  if (upper.startsWith('VA-MCR-') && !upper.endsWith('-DEL')) return 'crafting_recipe';
   // Keep canonical alchemy rule items (VA-ALC-01, VA-ALC-02, etc.) in rules
   if (
     upper.startsWith('VA-ALC-') &&

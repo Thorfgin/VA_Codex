@@ -8,6 +8,7 @@ import {
 import { buildHerbSeeds } from '../../src/data/herbsSeed.js';
 import { buildAlchemyRecipeSeeds } from '../../src/data/alchemyRecipesSeed.js';
 import { buildCraftingMaterialSeeds } from '../../src/data/craftingMaterialsSeed.js';
+import { buildCraftingRecipeSeeds } from '../../src/data/craftingRecipesSeed.js';
 import {
   INITIAL_COMMENTS,
   INITIAL_ITEM_REVISIONS,
@@ -22,6 +23,7 @@ import {
   combatCallsTable,
   committeeCommentsTable,
   craftingMaterialsTable,
+  craftingRecipesTable,
   gameSignalsTable,
   herbsTable,
   itemRevisionsTable,
@@ -37,11 +39,13 @@ import {
 import { CodexDatabase, getPool } from './client.js';
 import {
   parseCallMetaFromText,
+  parseCraftingRecipeMetaFromText,
   parseHerbMetaFromText,
   parseMaterialMetaFromText,
   parseRecipeMetaFromText,
   parseSignalMetaFromText,
   resolveVersionId,
+  syncCraftingRecipeMaterials,
   syncEntityTags,
   syncRecipeHerbs,
 } from './entities.js';
@@ -585,20 +589,54 @@ async function runSchemaAndSeed(db: CodexDatabase): Promise<void> {
     CREATE UNIQUE INDEX IF NOT EXISTS crafting_materials_code_version_uidx
       ON crafting_materials (lower(code), version_id);
 
+    CREATE TABLE IF NOT EXISTS crafting_recipes (
+      id TEXT PRIMARY KEY,
+      code TEXT NOT NULL,
+      name TEXT NOT NULL,
+      required_skill TEXT NOT NULL,
+      skill_id TEXT NOT NULL DEFAULT '',
+      cost TEXT NOT NULL DEFAULT '',
+      effect_nl TEXT NOT NULL DEFAULT '',
+      effect_en TEXT NOT NULL DEFAULT '',
+      category_slug TEXT NOT NULL REFERENCES rule_categories(slug) ON DELETE RESTRICT,
+      version_id TEXT NOT NULL REFERENCES ruleset_versions(id) ON DELETE RESTRICT,
+      section_ref TEXT,
+      status TEXT NOT NULL DEFAULT 'Draft'
+        CHECK (status IN ('Draft', 'Under Review', 'Approved', 'Published', 'Archived')),
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      import_batch_id TEXT REFERENCES import_batches(id) ON DELETE SET NULL,
+      created_by_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+      updated_by_name TEXT NOT NULL,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS crafting_recipes_code_version_uidx
+      ON crafting_recipes (lower(code), version_id);
+
+    CREATE TABLE IF NOT EXISTS crafting_recipe_materials (
+      recipe_id TEXT NOT NULL REFERENCES crafting_recipes(id) ON DELETE CASCADE,
+      material_id TEXT REFERENCES crafting_materials(id) ON DELETE SET NULL,
+      material_name TEXT NOT NULL,
+      quantity INTEGER NOT NULL DEFAULT 1
+        CHECK (quantity >= 1),
+      quantity_expr TEXT,
+      PRIMARY KEY (recipe_id, material_name)
+    );
+
     CREATE TABLE IF NOT EXISTS tags (
       id TEXT PRIMARY KEY,
       name TEXT NOT NULL UNIQUE
     );
 
     CREATE TABLE IF NOT EXISTS entity_tags (
-      entity_type TEXT NOT NULL CHECK (entity_type IN ('rule', 'combat_call', 'game_signal', 'herb', 'alchemy_recipe', 'crafting_material')),
+      entity_type TEXT NOT NULL CHECK (entity_type IN ('rule', 'combat_call', 'game_signal', 'herb', 'alchemy_recipe', 'crafting_material', 'crafting_recipe')),
       entity_id TEXT NOT NULL,
       tag_id TEXT NOT NULL REFERENCES tags(id) ON DELETE CASCADE,
       PRIMARY KEY (entity_type, entity_id, tag_id)
     );
 
     CREATE TABLE IF NOT EXISTS review_votes (
-      entity_type TEXT NOT NULL CHECK (entity_type IN ('rule', 'combat_call', 'game_signal', 'herb', 'alchemy_recipe', 'crafting_material')),
+      entity_type TEXT NOT NULL CHECK (entity_type IN ('rule', 'combat_call', 'game_signal', 'herb', 'alchemy_recipe', 'crafting_material', 'crafting_recipe')),
       entity_id TEXT NOT NULL,
       user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       vote TEXT NOT NULL CHECK (vote IN ('for', 'against', 'abstain')),
@@ -609,7 +647,7 @@ async function runSchemaAndSeed(db: CodexDatabase): Promise<void> {
 
     CREATE TABLE IF NOT EXISTS committee_comments (
       id TEXT PRIMARY KEY,
-      entity_type TEXT NOT NULL CHECK (entity_type IN ('rule', 'combat_call', 'game_signal', 'herb', 'alchemy_recipe', 'crafting_material')),
+      entity_type TEXT NOT NULL CHECK (entity_type IN ('rule', 'combat_call', 'game_signal', 'herb', 'alchemy_recipe', 'crafting_material', 'crafting_recipe')),
       entity_id TEXT NOT NULL,
       author_id TEXT REFERENCES users(id) ON DELETE SET NULL,
       author_name TEXT NOT NULL,
@@ -625,7 +663,7 @@ async function runSchemaAndSeed(db: CodexDatabase): Promise<void> {
 
     CREATE TABLE IF NOT EXISTS item_revisions (
       id TEXT PRIMARY KEY,
-      entity_type TEXT NOT NULL CHECK (entity_type IN ('rule', 'combat_call', 'game_signal', 'herb', 'alchemy_recipe', 'crafting_material')),
+      entity_type TEXT NOT NULL CHECK (entity_type IN ('rule', 'combat_call', 'game_signal', 'herb', 'alchemy_recipe', 'crafting_material', 'crafting_recipe')),
       entity_id TEXT NOT NULL,
       item_code TEXT NOT NULL,
       item_title TEXT NOT NULL,
@@ -647,7 +685,7 @@ async function runSchemaAndSeed(db: CodexDatabase): Promise<void> {
     );
   `);
 
-  // Widen entity_type CHECK constraints on pre-existing DBs so 'herb', 'alchemy_recipe', and 'crafting_material' are accepted
+  // Widen entity_type CHECK constraints on pre-existing DBs so all domain tables are accepted
   await pool.query(`
     DO $$
     DECLARE
@@ -664,7 +702,7 @@ async function runSchemaAndSeed(db: CodexDatabase): Promise<void> {
           EXECUTE format('ALTER TABLE public.%I DROP CONSTRAINT %I', tbl, con.conname);
         END LOOP;
         EXECUTE format(
-          'ALTER TABLE public.%I ADD CONSTRAINT %I CHECK (entity_type IN (''rule'', ''combat_call'', ''game_signal'', ''herb'', ''alchemy_recipe'', ''crafting_material''))',
+          'ALTER TABLE public.%I ADD CONSTRAINT %I CHECK (entity_type IN (''rule'', ''combat_call'', ''game_signal'', ''herb'', ''alchemy_recipe'', ''crafting_material'', ''crafting_recipe''))',
           tbl, tbl || '_entity_type_check'
         );
       END LOOP;
@@ -1124,6 +1162,8 @@ async function runSchemaAndSeed(db: CodexDatabase): Promise<void> {
       ON public.item_revisions (entity_type, entity_id);
     CREATE INDEX IF NOT EXISTS alchemy_recipe_herbs_herb_id_idx
       ON public.alchemy_recipe_herbs (herb_id);
+    CREATE INDEX IF NOT EXISTS crafting_recipe_materials_material_id_idx
+      ON public.crafting_recipe_materials (material_id);
   `);
 
   // 6. Seed missing base rules, Combat Calls, Game Signals, comments, revisions, changelogs
@@ -1662,6 +1702,118 @@ async function seedMissingDomainCanon(db: CodexDatabase): Promise<{
     await syncEntityTags(db, 'crafting_material', seed.id, seed.tags);
     existingMaterialIds.add(seed.id);
     existingMaterialKeys.add(k);
+    itemsAdded += 1;
+  }
+
+  // Always ensure all 39 Crafting Recipes exist in crafting_recipes (+ normalized crafting_recipe_materials)
+  // and promote any legacy non-DEL VA-MCR-* rows out of rules
+  const craftingRecipeSeeds = buildCraftingRecipeSeeds();
+  const craftingRecipeSeedByCode = new Map(
+    craftingRecipeSeeds.map((r) => [r.code.toLowerCase(), r])
+  );
+
+  const rulesWithCraftingRecipes = await db.select().from(rulesTable);
+  for (const r of rulesWithCraftingRecipes) {
+    const upper = r.code.trim().toUpperCase();
+    const isCraftingRecipeRow = upper.startsWith('VA-MCR-') && !upper.endsWith('-DEL');
+    if (!isCraftingRecipeRow) continue;
+
+    const seedFallback = craftingRecipeSeedByCode.get(upper.toLowerCase());
+    const parsed = parseCraftingRecipeMetaFromText(r.bodyNl, r.bodyEn, {
+      requiredSkill: seedFallback?.requiredSkill ?? 'Meestersmid A',
+      skillId: seedFallback?.skillId ?? '',
+      cost: seedFallback?.cost ?? '1 insp',
+      materials: seedFallback?.materials ?? [],
+    });
+
+    await db
+      .insert(craftingRecipesTable)
+      .values({
+        id: r.id,
+        code: r.code,
+        name:
+          seedFallback?.name ??
+          r.titleNl.replace(/^(?:Nieuw Voorwerp|Voorwerp|Recept):\s*/i, '').trim(),
+        requiredSkill: parsed.requiredSkill,
+        skillId: parsed.skillId,
+        cost: parsed.cost,
+        effectNl: parsed.effectNl,
+        effectEn: parsed.effectEn,
+        categorySlug: r.categorySlug,
+        versionId: r.versionId,
+        sectionRef: r.sectionRef,
+        status: r.status,
+        sortOrder: seedFallback?.sortOrder ?? 999,
+        importBatchId: r.importBatchId,
+        createdById: r.createdById,
+        updatedByName: r.updatedByName,
+        createdAt: r.createdAt,
+        updatedAt: r.updatedAt,
+      })
+      .onConflictDoNothing();
+    await syncCraftingRecipeMaterials(db, r.id, parsed.materials);
+
+    const pool = getPool();
+    if (pool) {
+      await pool.query(
+        `UPDATE entity_tags SET entity_type = 'crafting_recipe' WHERE entity_id = $1 AND entity_type = 'rule'`,
+        [r.id]
+      );
+      await pool.query(
+        `UPDATE review_votes SET entity_type = 'crafting_recipe' WHERE entity_id = $1 AND entity_type = 'rule'`,
+        [r.id]
+      );
+      await pool.query(
+        `UPDATE committee_comments SET entity_type = 'crafting_recipe' WHERE entity_id = $1 AND entity_type = 'rule'`,
+        [r.id]
+      );
+      await pool.query(
+        `UPDATE item_revisions SET entity_type = 'crafting_recipe' WHERE entity_id = $1 AND entity_type = 'rule'`,
+        [r.id]
+      );
+    }
+    await db.delete(rulesTable).where(eq(rulesTable.id, r.id));
+  }
+
+  const existingCraftingRecipes = await db
+    .select({
+      id: craftingRecipesTable.id,
+      code: craftingRecipesTable.code,
+      versionId: craftingRecipesTable.versionId,
+    })
+    .from(craftingRecipesTable);
+  const existingCraftingRecipeIds = new Set(existingCraftingRecipes.map((r) => r.id));
+  const existingCraftingRecipeKeys = new Set(
+    existingCraftingRecipes.map((r) => `${r.code.trim().toLowerCase()}::${r.versionId}`)
+  );
+
+  for (const seed of craftingRecipeSeeds) {
+    const versionId = await resolveVersionId(db, seed.version);
+    const k = `${seed.code.trim().toLowerCase()}::${versionId}`;
+    if (existingCraftingRecipeIds.has(seed.id) || existingCraftingRecipeKeys.has(k)) continue;
+    await db
+      .insert(craftingRecipesTable)
+      .values({
+        id: seed.id,
+        code: seed.code,
+        name: seed.name,
+        requiredSkill: seed.requiredSkill,
+        skillId: seed.skillId,
+        cost: seed.cost,
+        effectNl: seed.effectNl,
+        effectEn: seed.effectEn,
+        categorySlug: seed.categorySlug,
+        versionId,
+        sectionRef: seed.sectionRef,
+        status: seed.status,
+        sortOrder: seed.sortOrder,
+        updatedByName: 'Codex Canon',
+      })
+      .onConflictDoNothing();
+    await syncCraftingRecipeMaterials(db, seed.id, seed.materials);
+    await syncEntityTags(db, 'crafting_recipe', seed.id, seed.tags);
+    existingCraftingRecipeIds.add(seed.id);
+    existingCraftingRecipeKeys.add(k);
     itemsAdded += 1;
   }
 

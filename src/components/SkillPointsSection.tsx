@@ -55,7 +55,7 @@ interface SkillPointsSectionProps {
     contentNl: string;
     contentEn: string;
     tags: string[];
-  }) => string;
+  }) => string | Promise<string>;
   onOpenProposal: (ruleId: string) => void;
 }
 

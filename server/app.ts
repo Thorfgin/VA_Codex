@@ -31,6 +31,7 @@ import {
   INITIAL_RULESET_CHANGELOGS,
   INITIAL_RULES_ITEMS,
   INITIAL_VERSIONS,
+  MUNDANE_CRAFT_RECIPES,
 } from '../src/data/larpData.js';
 import { inferEntityType } from '../src/data/callsSignalsSeed.js';
 import {
@@ -38,6 +39,7 @@ import {
   combatCallsTable,
   committeeCommentsTable,
   craftingMaterialsTable,
+  craftingRecipesTable,
   gameSignalsTable,
   herbsTable,
   itemRevisionsTable,
@@ -71,16 +73,28 @@ import {
   loadUserById,
   loadUsersWithRoles,
   parseCallMetaFromText,
+  parseCraftingRecipeMetaFromText,
   parseHerbMetaFromText,
   parseMaterialMetaFromText,
   parseRecipeMetaFromText,
   parseSignalMetaFromText,
   resolveVersionId,
   setUserRoles,
+  syncCraftingRecipeMaterials,
   syncEntityTags,
   syncRecipeHerbs,
   updateDomainStatus,
 } from './db/entities.js';
+import {
+  loadWorkbenchItemDetail,
+  queryPaginatedWorkbenchItems,
+} from './db/workbench.js';
+import {
+  loadRevisionDetail,
+  queryPaginatedChangelogs,
+  queryPaginatedRevisions,
+} from './db/history.js';
+import { queryPaginatedAdminUsers } from './db/adminUsers.js';
 import {
   applyCanonSnapshot,
   buildCanonSnapshot,
@@ -621,6 +635,7 @@ export function createApp() {
         herbs: HERBS_DATA,
         alchemyRecipes: ALCHEMY_RECIPES,
         craftingMaterials: CRAFTING_MATERIALS,
+        craftingRecipes: MUNDANE_CRAFT_RECIPES,
         comments: [],
         revisions: [],
         users: [],
@@ -716,6 +731,7 @@ export function createApp() {
         herbs: catalog.herbs,
         alchemyRecipes: catalog.alchemyRecipes,
         craftingMaterials: catalog.craftingMaterials,
+        craftingRecipes: catalog.craftingRecipes,
         comments: visibleComments,
         revisions: visibleRevisions,
         users: visibleUsers,
@@ -729,6 +745,289 @@ export function createApp() {
           maintenance.message ||
           'Codex is temporarily updating its database. This page will reload automatically when ready.',
       });
+    }
+  });
+
+  // ------------------------------------------------------------------
+  // Server-Paginated Workbench Item List & Item Detail
+  // ------------------------------------------------------------------
+  app.get('/api/items', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const db = getDb();
+    const pool = getPool();
+    if (!db || !pool) {
+      res.status(503).json({ error: 'Database (DATABASE_URL) is not configured yet.' });
+      return;
+    }
+
+    try {
+      await ensureSchemaAndSeed(db);
+      const currentUser = await resolveSessionUser(req, db);
+      if (!currentUser) {
+        res.status(401).json({ error: 'Sign in with an approved account to access rulings.' });
+        return;
+      }
+
+      const roleRows = await db.select().from(roleDefinitionsTable);
+      const roleDefinitions = roleRows.map(mapDbRoleDef);
+      if (!canAccessCommitteePage(currentUser, roleDefinitions)) {
+        res.status(403).json({ error: 'Insufficient permissions to access the Committee Workbench.' });
+        return;
+      }
+
+      const rawPage = Number(req.query['page']);
+      const rawLimit = Number(req.query['limit']);
+      const q = typeof req.query['q'] === 'string' ? req.query['q'] : '';
+      const category = typeof req.query['category'] === 'string' ? req.query['category'] : undefined;
+      const kind = typeof req.query['kind'] === 'string' ? req.query['kind'] : undefined;
+      const status = typeof req.query['status'] === 'string' ? req.query['status'] : undefined;
+      const edition = typeof req.query['edition'] === 'string' ? req.query['edition'] : undefined;
+      const sortKey = typeof req.query['sortKey'] === 'string' ? req.query['sortKey'] : undefined;
+      const sortDir = typeof req.query['sortDir'] === 'string' ? req.query['sortDir'] : undefined;
+
+      const payload = await queryPaginatedWorkbenchItems(pool, {
+        currentUser,
+        roleDefinitions,
+        page: Number.isFinite(rawPage) ? rawPage : 1,
+        limit: Number.isFinite(rawLimit) ? rawLimit : 25,
+        q,
+        category,
+        kind,
+        status,
+        edition,
+        sortKey,
+        sortDir,
+      });
+
+      res.json(payload);
+    } catch (err) {
+      console.error('Paginated items error:', err);
+      res.status(500).json({ error: 'Failed to load workbench items.' });
+    }
+  });
+
+  app.get('/api/items/:id', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const db = getDb();
+    const pool = getPool();
+    if (!db || !pool) {
+      res.status(503).json({ error: 'Database (DATABASE_URL) is not configured yet.' });
+      return;
+    }
+
+    try {
+      await ensureSchemaAndSeed(db);
+      const currentUser = await resolveSessionUser(req, db);
+      if (!currentUser) {
+        res.status(401).json({ error: 'Sign in with an approved account to inspect this item.' });
+        return;
+      }
+
+      const roleRows = await db.select().from(roleDefinitionsTable);
+      const roleDefinitions = roleRows.map(mapDbRoleDef);
+      if (!canAccessCommitteePage(currentUser, roleDefinitions)) {
+        res.status(403).json({ error: 'Insufficient permissions to inspect workbench items.' });
+        return;
+      }
+
+      const itemId = String(req.params['id'] || '').trim();
+      if (!itemId) {
+        res.status(400).json({ error: 'Missing item id.' });
+        return;
+      }
+
+      const result = await loadWorkbenchItemDetail(
+        db,
+        pool,
+        itemId,
+        currentUser,
+        roleDefinitions
+      );
+
+      if (result.status === 'not_found') {
+        res.status(404).json({ error: 'Rule item not found.' });
+        return;
+      }
+      if (result.status === 'forbidden') {
+        res.status(403).json({ error: 'You do not have permission to inspect this item.' });
+        return;
+      }
+
+      res.json({
+        item: result.item,
+        comments: result.comments,
+        revisions: result.revisions,
+        proposer: result.proposer,
+        relatedItems: result.relatedItems,
+      });
+    } catch (err) {
+      console.error('Item detail error:', err);
+      res.status(500).json({ error: 'Failed to load item details.' });
+    }
+  });
+
+  // ------------------------------------------------------------------
+  // Server-Paginated History & Audit (Revisions & Ruleset Changelogs)
+  // ------------------------------------------------------------------
+  app.get('/api/revisions', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const db = getDb();
+    const pool = getPool();
+    if (!db || !pool) {
+      res.status(503).json({ error: 'Database (DATABASE_URL) is not configured yet.' });
+      return;
+    }
+
+    try {
+      await ensureSchemaAndSeed(db);
+      const currentUser = await resolveSessionUser(req, db);
+      if (!currentUser) {
+        res.status(401).json({ error: 'Sign in with an approved account to view revision history.' });
+        return;
+      }
+
+      const roleRows = await db.select().from(roleDefinitionsTable);
+      const roleDefinitions = roleRows.map(mapDbRoleDef);
+      if (!canAccessHistoryPage(currentUser, roleDefinitions)) {
+        res.status(403).json({ error: 'Insufficient permissions to access History & Audit.' });
+        return;
+      }
+
+      const rawPage = Number(req.query['page']);
+      const rawLimit = Number(req.query['limit']);
+      const q = typeof req.query['q'] === 'string' ? req.query['q'] : '';
+      const version = typeof req.query['version'] === 'string' ? req.query['version'] : undefined;
+      const changeType =
+        typeof req.query['changeType'] === 'string' ? req.query['changeType'] : undefined;
+      const author = typeof req.query['author'] === 'string' ? req.query['author'] : undefined;
+      const sortKey = typeof req.query['sortKey'] === 'string' ? req.query['sortKey'] : undefined;
+      const sortDir = typeof req.query['sortDir'] === 'string' ? req.query['sortDir'] : undefined;
+
+      const payload = await queryPaginatedRevisions(pool, {
+        currentUser,
+        roleDefinitions,
+        page: Number.isFinite(rawPage) ? rawPage : 1,
+        limit: Number.isFinite(rawLimit) ? rawLimit : 25,
+        q,
+        version,
+        changeType,
+        author,
+        sortKey,
+        sortDir,
+      });
+
+      res.json(payload);
+    } catch (err) {
+      console.error('Paginated revisions error:', err);
+      res.status(500).json({ error: 'Failed to load revision history.' });
+    }
+  });
+
+  app.get('/api/revisions/:id', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const db = getDb();
+    const pool = getPool();
+    if (!db || !pool) {
+      res.status(503).json({ error: 'Database (DATABASE_URL) is not configured yet.' });
+      return;
+    }
+
+    try {
+      await ensureSchemaAndSeed(db);
+      const currentUser = await resolveSessionUser(req, db);
+      if (!currentUser) {
+        res.status(401).json({ error: 'Sign in with an approved account to inspect revisions.' });
+        return;
+      }
+
+      const roleRows = await db.select().from(roleDefinitionsTable);
+      const roleDefinitions = roleRows.map(mapDbRoleDef);
+      if (!canAccessHistoryPage(currentUser, roleDefinitions)) {
+        res.status(403).json({ error: 'Insufficient permissions to inspect revision history.' });
+        return;
+      }
+
+      const revisionId = String(req.params['id'] || '').trim();
+      if (!revisionId) {
+        res.status(400).json({ error: 'Missing revision id.' });
+        return;
+      }
+
+      const result = await loadRevisionDetail(
+        db,
+        pool,
+        revisionId,
+        currentUser,
+        roleDefinitions
+      );
+
+      if (result.status === 'not_found') {
+        res.status(404).json({ error: 'Revision entry not found.' });
+        return;
+      }
+      if (result.status === 'forbidden') {
+        res.status(403).json({ error: 'You do not have permission to inspect this revision.' });
+        return;
+      }
+
+      res.json({
+        revision: result.revision,
+        isRevertible: result.isRevertible,
+        linkedItem: result.linkedItem,
+        relatedItems: result.relatedItems,
+      });
+    } catch (err) {
+      console.error('Revision detail error:', err);
+      res.status(500).json({ error: 'Failed to load revision details.' });
+    }
+  });
+
+  app.get('/api/changelogs', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const db = getDb();
+    const pool = getPool();
+    if (!db || !pool) {
+      res.status(503).json({ error: 'Database (DATABASE_URL) is not configured yet.' });
+      return;
+    }
+
+    try {
+      await ensureSchemaAndSeed(db);
+      const currentUser = await resolveSessionUser(req, db);
+      if (!currentUser) {
+        res.status(401).json({ error: 'Sign in with an approved account to view ruleset changelogs.' });
+        return;
+      }
+
+      const roleRows = await db.select().from(roleDefinitionsTable);
+      const roleDefinitions = roleRows.map(mapDbRoleDef);
+      if (!canAccessHistoryPage(currentUser, roleDefinitions)) {
+        res.status(403).json({ error: 'Insufficient permissions to access History & Audit.' });
+        return;
+      }
+
+      const rawPage = Number(req.query['page']);
+      const rawLimit = Number(req.query['limit']);
+      const q = typeof req.query['q'] === 'string' ? req.query['q'] : '';
+      const version = typeof req.query['version'] === 'string' ? req.query['version'] : undefined;
+      const sortKey = typeof req.query['sortKey'] === 'string' ? req.query['sortKey'] : undefined;
+      const sortDir = typeof req.query['sortDir'] === 'string' ? req.query['sortDir'] : undefined;
+
+      const payload = await queryPaginatedChangelogs(pool, {
+        currentUser,
+        roleDefinitions,
+        page: Number.isFinite(rawPage) ? rawPage : 1,
+        limit: Number.isFinite(rawLimit) ? rawLimit : 25,
+        q,
+        version,
+        sortKey,
+        sortDir,
+      });
+
+      res.json(payload);
+    } catch (err) {
+      console.error('Paginated changelogs error:', err);
+      res.status(500).json({ error: 'Failed to load ruleset changelogs.' });
     }
   });
 
@@ -786,6 +1085,8 @@ export function createApp() {
         ? 'alc'
         : entityType === 'crafting_material'
         ? 'mat'
+        : entityType === 'crafting_recipe'
+        ? 'mcr'
         : 'rule';
     const id = `${idPrefix}-${crypto.randomUUID().slice(0, 12)}`;
     const versionId = await resolveVersionId(ctx.db, versionLabel);
@@ -912,6 +1213,32 @@ export function createApp() {
         createdAt: now,
         updatedAt: now,
       });
+    } else if (entityType === 'crafting_recipe') {
+      const parsed = parseCraftingRecipeMetaFromText(contentNl, contentEn);
+      storedContentNl = parsed.effectNl;
+      storedContentEn = parsed.effectEn;
+      await ctx.db.insert(craftingRecipesTable).values({
+        id,
+        code,
+        name:
+          titleNl.replace(/^(?:Nieuw Voorwerp|Voorwerp|Recept):\s*/i, '').trim() ||
+          titleNl,
+        requiredSkill: parsed.requiredSkill,
+        skillId: parsed.skillId,
+        cost: parsed.cost,
+        effectNl: storedContentNl,
+        effectEn: storedContentEn,
+        categorySlug: category,
+        versionId,
+        sectionRef,
+        status: 'Draft',
+        sortOrder: 999,
+        createdById: ctx.user.id,
+        updatedByName: ctx.user.name,
+        createdAt: now,
+        updatedAt: now,
+      });
+      await syncCraftingRecipeMaterials(ctx.db, id, parsed.materials);
     } else {
       await ctx.db.insert(rulesTable).values({
         id,
@@ -1159,6 +1486,31 @@ export function createApp() {
           updatedByName: ctx.user.name,
         })
         .where(eq(craftingMaterialsTable.id, itemId));
+    } else if (entityType === 'crafting_recipe') {
+      const parsed = parseCraftingRecipeMetaFromText(nextContentNl, nextContentEn, {
+        requiredSkill: located.craftingRecipeRow?.requiredSkill,
+        skillId: located.craftingRecipeRow?.skillId,
+        cost: located.craftingRecipeRow?.cost,
+        materials: located.craftingRecipeMaterials,
+      });
+      await ctx.db
+        .update(craftingRecipesTable)
+        .set({
+          name:
+            nextTitleNl.replace(/^(?:Nieuw Voorwerp|Voorwerp|Recept):\s*/i, '').trim() ||
+            nextTitleNl,
+          requiredSkill: parsed.requiredSkill,
+          skillId: parsed.skillId,
+          cost: parsed.cost,
+          effectNl: parsed.effectNl,
+          effectEn: parsed.effectEn,
+          categorySlug: nextCategory,
+          sectionRef: nextSectionRef,
+          updatedAt: now,
+          updatedByName: ctx.user.name,
+        })
+        .where(eq(craftingRecipesTable.id, itemId));
+      await syncCraftingRecipeMaterials(ctx.db, itemId, parsed.materials);
     } else {
       await ctx.db
         .update(rulesTable)
@@ -1608,15 +1960,35 @@ export function createApp() {
       return;
     }
 
-    const [allRevRows, catalog, allVerRows] = await Promise.all([
-      ctx.db.select().from(itemRevisionsTable),
-      loadDomainCatalog(ctx.db),
+    const [targetRevRow] = await ctx.db
+      .select()
+      .from(itemRevisionsTable)
+      .where(eq(itemRevisionsTable.id, revisionId));
+
+    if (!targetRevRow) {
+      res.status(404).json({ error: 'Revision entry not found.' });
+      return;
+    }
+
+    const [itemRevRows, located, allVerRows] = await Promise.all([
+      ctx.db
+        .select()
+        .from(itemRevisionsTable)
+        .where(eq(itemRevisionsTable.entityId, targetRevRow.entityId)),
+      findDomainEntityById(ctx.db, targetRevRow.entityId),
       ctx.db.select().from(rulesetVersionsTable),
     ]);
 
-    const allRevisions = allRevRows.map(mapDbRevision);
-    const targetRevRow = allRevRows.find((r) => r.id === revisionId);
-    const targetRev = allRevisions.find((r) => r.id === revisionId);
+    const itemRevs = itemRevRows.map(mapDbRevision);
+    const targetRev = mapDbRevision(targetRevRow);
+
+    if (
+      located &&
+      !canInspectItem(located.item, ctx.user, ctx.roleDefinitions, itemRevs)
+    ) {
+      res.status(403).json({ error: 'You do not have permission to revert this item.' });
+      return;
+    }
 
     const formattedVersions = allVerRows.map((v) => ({
       ...v,
@@ -1624,9 +1996,8 @@ export function createApp() {
     }));
 
     if (
-      !targetRev ||
-      !targetRevRow ||
-      !canRevertRevision(targetRev, allRevisions, catalog.items, formattedVersions)
+      !located ||
+      !canRevertRevision(targetRev, itemRevs, [located.item], formattedVersions)
     ) {
       res.status(400).json({ error: 'This revision cannot be reverted.' });
       return;
@@ -1696,6 +2067,18 @@ export function createApp() {
           updatedByName: ctx.user.name,
         })
         .where(eq(craftingMaterialsTable.id, targetRevRow.entityId));
+    } else if (entityType === 'crafting_recipe') {
+      await ctx.db
+        .update(craftingRecipesTable)
+        .set({
+          ...(snap.titleNl !== undefined ? { name: snap.titleNl } : {}),
+          ...(snap.contentNl !== undefined ? { effectNl: snap.contentNl } : {}),
+          ...(snap.contentEn !== undefined ? { effectEn: snap.contentEn } : {}),
+          ...(snap.status !== undefined ? { status: snap.status } : {}),
+          updatedAt: now,
+          updatedByName: ctx.user.name,
+        })
+        .where(eq(craftingRecipesTable.id, targetRevRow.entityId));
     } else {
       await ctx.db
         .update(rulesTable)
@@ -1746,7 +2129,6 @@ export function createApp() {
       })
       .where(eq(itemRevisionsTable.id, revisionId));
 
-    const itemRevs = allRevisions.filter((r) => r.itemId === targetRev.itemId);
     const nextRevNum =
       itemRevs.length === 0 ? 1 : Math.max(...itemRevs.map((r) => r.revisionNumber)) + 1;
 
@@ -1793,6 +2175,55 @@ export function createApp() {
   // ------------------------------------------------------------------
   // Admin User Status & Dynamic Role Management
   // ------------------------------------------------------------------
+  app.get('/api/admin/users', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const db = getDb();
+    const pool = getPool();
+    if (!db || !pool) {
+      res.status(503).json({ error: 'Database (DATABASE_URL) is not configured yet.' });
+      return;
+    }
+
+    try {
+      await ensureSchemaAndSeed(db);
+      const currentUser = await resolveSessionUser(req, db);
+      if (!currentUser) {
+        res.status(401).json({ error: 'Sign in with an approved Admin account to view users.' });
+        return;
+      }
+
+      const roleRows = await db.select().from(roleDefinitionsTable);
+      const roleDefinitions = roleRows.map(mapDbRoleDef);
+      if (!hasPermission(currentUser, 'manage_users', roleDefinitions)) {
+        res.status(403).json({ error: 'Missing manage_users permission.' });
+        return;
+      }
+
+      const rawPage = Number(req.query['page']);
+      const rawLimit = Number(req.query['limit']);
+      const q = typeof req.query['q'] === 'string' ? req.query['q'] : '';
+      const role = typeof req.query['role'] === 'string' ? req.query['role'] : undefined;
+      const status = typeof req.query['status'] === 'string' ? req.query['status'] : undefined;
+      const sortKey = typeof req.query['sortKey'] === 'string' ? req.query['sortKey'] : undefined;
+      const sortDir = typeof req.query['sortDir'] === 'string' ? req.query['sortDir'] : undefined;
+
+      const payload = await queryPaginatedAdminUsers(pool, {
+        page: Number.isFinite(rawPage) ? rawPage : 1,
+        limit: Number.isFinite(rawLimit) ? rawLimit : 25,
+        q,
+        role,
+        status,
+        sortKey,
+        sortDir,
+      });
+
+      res.json(payload);
+    } catch (err) {
+      console.error('Paginated admin users error:', err);
+      res.status(500).json({ error: 'Failed to load member directory.' });
+    }
+  });
+
   app.patch('/api/admin/users/:id/status', async (req, res) => {
     const ctx = await requireAuthedContext(req, res);
     if (!ctx) return;

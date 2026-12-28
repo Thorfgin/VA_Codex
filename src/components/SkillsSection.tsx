@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
+  ChevronDown,
   ChevronRight,
   Pencil,
   Plus,
@@ -45,7 +46,59 @@ import {
   User,
   AlchemyRecipe,
   CraftingMaterial,
+  MundaneCraftRecipe,
 } from '../types';
+import {
+  ActiveTableViewBar,
+  GroupOption,
+  HeaderContextMenuState,
+  SortColumnOption,
+  SortState,
+  SortableHeaderCell,
+  TableHeaderContextMenu,
+  cycleSortState,
+  usePersistedTableView,
+} from './TableHeaderControls';
+
+type SkillSortKey =
+  | 'name'
+  | 'level'
+  | 'category'
+  | 'cost'
+  | 'requirements'
+  | 'linked';
+type SkillGroupBy =
+  | 'none'
+  | 'category'
+  | 'level'
+  | 'cost'
+  | 'linked'
+  | 'proposal';
+
+const SKILL_SORT_COLUMNS: SortColumnOption<SkillSortKey>[] = [
+  { key: 'name', label: 'Skill (NL / EN)' },
+  { key: 'level', label: 'Lvl' },
+  { key: 'category', label: 'Category' },
+  { key: 'cost', label: 'Cost' },
+  { key: 'requirements', label: 'Requirements (NL / EN)' },
+  { key: 'linked', label: 'Spells / Techniques / Recipes' },
+];
+
+const SKILL_GROUP_OPTIONS: GroupOption<SkillGroupBy>[] = [
+  { value: 'none', label: 'None (default)' },
+  { value: 'category', label: 'Category' },
+  { value: 'level', label: 'Level' },
+  { value: 'cost', label: 'Cost' },
+  { value: 'linked', label: 'Linked Items' },
+  { value: 'proposal', label: 'Proposal Status' },
+];
+
+const SKILL_LEVEL_ORDER: Record<SkillLevel, number> = {
+  A: 1,
+  B: 2,
+  C: 3,
+  D: 4,
+};
 
 export { MOCK_SKILLS };
 export type { SkillCategoryType, SkillEntry, SkillLevel };
@@ -68,6 +121,7 @@ interface SkillsSectionProps {
   inspectableItems: RulesetItem[];
   alchemyRecipes?: AlchemyRecipe[];
   craftingMaterials?: CraftingMaterial[];
+  craftingRecipes?: MundaneCraftRecipe[];
   onCreateItem: (draft: {
     code: string;
     titleNl: string;
@@ -78,7 +132,7 @@ interface SkillsSectionProps {
     contentNl: string;
     contentEn: string;
     tags: string[];
-  }) => string;
+  }) => string | Promise<string>;
   onOpenProposal: (ruleId: string) => void;
 }
 
@@ -89,6 +143,7 @@ export const SkillsSection: React.FC<SkillsSectionProps> = ({
   inspectableItems,
   alchemyRecipes = ALCHEMY_RECIPES,
   craftingMaterials = CRAFTING_MATERIALS,
+  craftingRecipes = MUNDANE_CRAFT_RECIPES,
   onCreateItem,
   onOpenProposal,
 }) => {
@@ -118,6 +173,21 @@ export const SkillsSection: React.FC<SkillsSectionProps> = ({
   const [proposalFilter, setProposalFilter] = useState<
     'All' | 'WithProposal' | 'Standard'
   >('All');
+  const {
+    sortState,
+    setSortState,
+    groupBy,
+    setGroupBy,
+    collapsedGroups,
+    setCollapsedGroups,
+  } = usePersistedTableView<SkillSortKey, SkillGroupBy>({
+    storageKey: `codex_table_view_skills_${category}`,
+    sortColumns: SKILL_SORT_COLUMNS,
+    groupOptions: SKILL_GROUP_OPTIONS,
+    defaultGroupBy: 'none',
+  });
+  const [headerMenu, setHeaderMenu] =
+    useState<HeaderContextMenuState<SkillSortKey> | null>(null);
 
   // Proposal form fields
   const [propCode, setPropCode] = useState('');
@@ -155,6 +225,7 @@ export const SkillsSection: React.FC<SkillsSectionProps> = ({
     setPrerequisiteFilter('All');
     setAbilitiesFilter('All');
     setProposalFilter('All');
+    setHeaderMenu(null);
     setLinkedAbilityId(null);
     setLinkedRecipeId(null);
     setLinkedMaterialName(null);
@@ -247,7 +318,7 @@ export const SkillsSection: React.FC<SkillsSectionProps> = ({
   const linkedMundaneRecipesMap = new Map(
     entries.map((skill) => [
       skill.id,
-      MUNDANE_CRAFT_RECIPES.filter((rec) => rec.skillId === skill.id),
+      craftingRecipes.filter((rec) => rec.skillId === skill.id),
     ])
   );
 
@@ -394,6 +465,158 @@ export const SkillsSection: React.FC<SkillsSectionProps> = ({
     setProposalFilter('All');
   };
 
+  const getLinkedCount = (skillId: string) =>
+    (linkedAbilitiesMap.get(skillId)?.length ?? 0) +
+    (linkedRecipesMap.get(skillId)?.length ?? 0) +
+    (linkedMaterialsMap.get(skillId)?.length ?? 0) +
+    (linkedMundaneRecipesMap.get(skillId)?.length ?? 0);
+
+  const sortedEntries = (() => {
+    if (!sortState) return filteredEntries;
+    const { key, direction } = sortState;
+    const dir = direction === 'asc' ? 1 : -1;
+    return [...filteredEntries].sort((a, b) => {
+      if (key === 'level') {
+        const la = a.skillLevel ? SKILL_LEVEL_ORDER[a.skillLevel] : null;
+        const lb = b.skillLevel ? SKILL_LEVEL_ORDER[b.skillLevel] : null;
+        if (la === null && lb === null) {
+          return a.nameNl.localeCompare(b.nameNl, 'nl', { sensitivity: 'base' });
+        }
+        if (la === null) return 1;
+        if (lb === null) return -1;
+        const cmp = la - lb;
+        return (
+          (cmp !== 0
+            ? cmp
+            : a.nameNl.localeCompare(b.nameNl, 'nl', { sensitivity: 'base' })) *
+          dir
+        );
+      }
+      let cmp = 0;
+      if (key === 'name') {
+        cmp = a.nameNl.localeCompare(b.nameNl, 'nl', { sensitivity: 'base' });
+      } else if (key === 'category') {
+        cmp = a.skillCategoryNl.localeCompare(b.skillCategoryNl, 'nl', {
+          sensitivity: 'base',
+        });
+      } else if (key === 'cost') {
+        cmp = a.costPoints - b.costPoints;
+      } else if (key === 'requirements') {
+        cmp = a.requirementsNl.localeCompare(b.requirementsNl, 'nl', {
+          sensitivity: 'base',
+        });
+      } else if (key === 'linked') {
+        cmp = getLinkedCount(a.id) - getLinkedCount(b.id);
+      }
+      if (cmp === 0) {
+        cmp = a.nameNl.localeCompare(b.nameNl, 'nl', { sensitivity: 'base' });
+      }
+      return cmp * dir;
+    });
+  })();
+
+  const groupedEntries = (() => {
+    if (groupBy === 'none') return null;
+    const buckets = new Map<
+      string,
+      { label: string; order: number; rows: SkillEntry[] }
+    >();
+    const pushRow = (
+      key: string,
+      label: string,
+      order: number,
+      entry: SkillEntry
+    ) => {
+      const existing = buckets.get(key);
+      if (existing) existing.rows.push(entry);
+      else buckets.set(key, { label, order, rows: [entry] });
+    };
+    for (const skill of sortedEntries) {
+      if (groupBy === 'category') {
+        const label = skill.skillCategoryNl || 'Uncategorized';
+        pushRow(label, label, skill.skillCategoryNl ? 1 : 2, skill);
+      } else if (groupBy === 'level') {
+        if (skill.skillLevel) {
+          pushRow(
+            `lvl-${skill.skillLevel}`,
+            `Level ${skill.skillLevel}`,
+            SKILL_LEVEL_ORDER[skill.skillLevel],
+            skill
+          );
+        } else {
+          pushRow('lvl-none', 'No Level', 99, skill);
+        }
+      } else if (groupBy === 'cost') {
+        pushRow(
+          `cost-${skill.costPoints}`,
+          `${skill.costPoints} ${skill.costPoints === 1 ? 'pt' : 'pts'}`,
+          skill.costPoints,
+          skill
+        );
+      } else if (groupBy === 'linked') {
+        const hasLinked = getLinkedCount(skill.id) > 0;
+        pushRow(
+          hasLinked ? 'with-linked' : 'no-linked',
+          hasLinked
+            ? 'Grants Spells, Techniques or Recipes'
+            : 'No Linked Items',
+          hasLinked ? 1 : 2,
+          skill
+        );
+      } else if (groupBy === 'proposal') {
+        const hasProposal = Boolean(proposalMap.get(skill.id));
+        pushRow(
+          hasProposal ? 'with-proposal' : 'no-proposal',
+          hasProposal ? 'Active Proposal' : 'No Active Proposal',
+          hasProposal ? 1 : 2,
+          skill
+        );
+      }
+    }
+    return Array.from(buckets.entries())
+      .sort(([, a], [, b]) => {
+        if (a.order !== b.order) return a.order - b.order;
+        return a.label.localeCompare(b.label, 'nl', { sensitivity: 'base' });
+      })
+      .map(([key, value]) => ({ key, label: value.label, rows: value.rows }));
+  })();
+
+  const activeSortLabel = sortState
+    ? SKILL_SORT_COLUMNS.find((c) => c.key === sortState.key)?.label ?? null
+    : null;
+  const activeGroupLabel =
+    groupBy !== 'none'
+      ? SKILL_GROUP_OPTIONS.find((g) => g.value === groupBy)?.label ?? null
+      : null;
+  const allGroupsCollapsed =
+    Boolean(groupedEntries?.length) &&
+    groupedEntries!.every((g) => collapsedGroups.has(g.key));
+
+  const openHeaderMenu = (
+    e: React.MouseEvent,
+    columnKey: SkillSortKey,
+    columnLabel: string
+  ) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setHeaderMenu({ x: e.clientX, y: e.clientY, columnKey, columnLabel });
+  };
+
+  const handleSetGroupBy = (next: SkillGroupBy) => {
+    setGroupBy(next);
+    setCollapsedGroups(new Set());
+  };
+
+  const toggleGroupCollapse = (groupKey: string) => {
+    setCollapsedGroups((prev) => {
+      const next = new Set(prev);
+      if (next.has(groupKey)) next.delete(groupKey);
+      else next.add(groupKey);
+      return next;
+    });
+  };
+  const colSpan = showActionsCol ? 8 : 7;
+
   const selectedSkill = selectedSkillId
     ? entries.find((skill) => skill.id === selectedSkillId) ?? null
     : null;
@@ -407,7 +630,7 @@ export const SkillsSection: React.FC<SkillsSectionProps> = ({
     ? craftingMaterials.filter((mat) => mat.skillId === selectedSkill.id)
     : [];
   const selectedLinkedMundaneRecipes = selectedSkill
-    ? MUNDANE_CRAFT_RECIPES.filter((rec) => rec.skillId === selectedSkill.id)
+    ? craftingRecipes.filter((rec) => rec.skillId === selectedSkill.id)
     : [];
   const selectedActiveProposal = selectedSkill
     ? proposalMap.get(selectedSkill.id) ?? null
@@ -422,8 +645,7 @@ export const SkillsSection: React.FC<SkillsSectionProps> = ({
     ? craftingMaterials.find((mat) => mat.name === linkedMaterialName) ?? null
     : null;
   const linkedMundaneRecipe = linkedMundaneRecipeId
-    ? MUNDANE_CRAFT_RECIPES.find((rec) => rec.id === linkedMundaneRecipeId) ??
-      null
+    ? craftingRecipes.find((rec) => rec.id === linkedMundaneRecipeId) ?? null
     : null;
 
   const openNewModal = () => {
@@ -842,6 +1064,28 @@ export const SkillsSection: React.FC<SkillsSectionProps> = ({
         </div>
       )}
 
+      <ActiveTableViewBar
+        sortLabel={activeSortLabel}
+        sortDirection={sortState?.direction ?? null}
+        groupLabel={activeGroupLabel}
+        groupCount={groupedEntries?.length ?? 0}
+        allCollapsed={allGroupsCollapsed}
+        onClearSort={() => setSortState(null)}
+        onClearGroup={() => handleSetGroupBy('none')}
+        onToggleCollapseAll={() => {
+          if (!groupedEntries) return;
+          setCollapsedGroups(
+            allGroupsCollapsed
+              ? new Set()
+              : new Set(groupedEntries.map((g) => g.key))
+          );
+        }}
+        onResetAll={() => {
+          setSortState(null);
+          handleSetGroupBy('none');
+        }}
+      />
+
       {/* Compact Item List Table (matching Definitions style) */}
       {entries.length === 0 ? (
         <div className="rounded-sm border border-[#EBE6DF] bg-[#FAF9F7] px-6 py-14 text-center">
@@ -859,14 +1103,66 @@ export const SkillsSection: React.FC<SkillsSectionProps> = ({
           <table className="w-full min-w-[820px] border-collapse text-left text-sm">
             <thead>
               <tr className="border-b border-[#EBE6DF] bg-[#FAF9F7] font-mono text-[10px] uppercase tracking-wider text-[#6B6560]">
-                <th className="py-2 pl-4 pr-3 font-semibold">Skill (NL / EN)</th>
-                <th className="px-3 py-2 text-center font-semibold">Lvl</th>
-                <th className="px-3 py-2 font-semibold">Category</th>
-                <th className="px-3 py-2 text-center font-semibold">Cost</th>
-                <th className="px-3 py-2 font-semibold">Requirements (NL / EN)</th>
-                <th className="px-3 py-2 font-semibold">
-                  Spells / Techniques / Recipes
-                </th>
+                <SortableHeaderCell
+                  columnKey="name"
+                  label="Skill (NL / EN)"
+                  sortState={sortState}
+                  onToggleSort={(k) =>
+                    setSortState((prev) => cycleSortState(prev, k))
+                  }
+                  onOpenContextMenu={openHeaderMenu}
+                  className="py-2 pl-4 pr-3 font-semibold"
+                />
+                <SortableHeaderCell
+                  columnKey="level"
+                  label="Lvl"
+                  sortState={sortState}
+                  onToggleSort={(k) =>
+                    setSortState((prev) => cycleSortState(prev, k))
+                  }
+                  onOpenContextMenu={openHeaderMenu}
+                  className="px-3 py-2 text-center font-semibold"
+                />
+                <SortableHeaderCell
+                  columnKey="category"
+                  label="Category"
+                  sortState={sortState}
+                  onToggleSort={(k) =>
+                    setSortState((prev) => cycleSortState(prev, k))
+                  }
+                  onOpenContextMenu={openHeaderMenu}
+                  className="px-3 py-2 font-semibold"
+                />
+                <SortableHeaderCell
+                  columnKey="cost"
+                  label="Cost"
+                  sortState={sortState}
+                  onToggleSort={(k) =>
+                    setSortState((prev) => cycleSortState(prev, k))
+                  }
+                  onOpenContextMenu={openHeaderMenu}
+                  className="px-3 py-2 text-center font-semibold"
+                />
+                <SortableHeaderCell
+                  columnKey="requirements"
+                  label="Requirements (NL / EN)"
+                  sortState={sortState}
+                  onToggleSort={(k) =>
+                    setSortState((prev) => cycleSortState(prev, k))
+                  }
+                  onOpenContextMenu={openHeaderMenu}
+                  className="px-3 py-2 font-semibold"
+                />
+                <SortableHeaderCell
+                  columnKey="linked"
+                  label="Spells / Techniques / Recipes"
+                  sortState={sortState}
+                  onToggleSort={(k) =>
+                    setSortState((prev) => cycleSortState(prev, k))
+                  }
+                  onOpenContextMenu={openHeaderMenu}
+                  className="px-3 py-2 font-semibold"
+                />
                 {showActionsCol && (
                   <th className="px-3 py-2 font-semibold">Actions</th>
                 )}
@@ -877,17 +1173,17 @@ export const SkillsSection: React.FC<SkillsSectionProps> = ({
               </tr>
             </thead>
             <tbody className="divide-y divide-[#EBE6DF]">
-              {filteredEntries.length === 0 ? (
+              {sortedEntries.length === 0 ? (
                 <tr>
                   <td
-                    colSpan={showActionsCol ? 8 : 7}
+                    colSpan={colSpan}
                     className="px-6 py-10 text-center text-xs text-[#6B6560]"
                   >
                     No skills match the current filters.
                   </td>
                 </tr>
-              ) : (
-                filteredEntries.map((skill) => {
+              ) : (() => {
+                const renderSkillRow = (skill: SkillEntry) => {
                   const linkedAbilities =
                     linkedAbilitiesMap.get(skill.id) ?? [];
                   const linkedRecipes =
@@ -898,192 +1194,247 @@ export const SkillsSection: React.FC<SkillsSectionProps> = ({
                     linkedMundaneRecipesMap.get(skill.id) ?? [];
                   const activeProposal = proposalMap.get(skill.id) ?? null;
 
-                return (
-                  <tr
-                    key={skill.id}
-                    onClick={() => setSelectedSkillId(skill.id)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' || e.key === ' ') {
-                        e.preventDefault();
-                        setSelectedSkillId(skill.id);
-                      }
-                    }}
-                    tabIndex={0}
-                    role="button"
-                    aria-label={`View details for ${skill.nameNl}`}
-                    className="group cursor-pointer transition-colors hover:bg-[#FAF9F7] focus:bg-[#FAF9F7] focus:outline-none"
-                  >
-                    <td className="max-w-[230px] py-2.5 pl-4 pr-3">
-                      <p className="font-medium text-[#1C1917] group-hover:text-[#800020]">
-                        {skill.nameNl}
-                      </p>
-                      <p className="font-mono text-[11px] italic text-[#6B6560]">
-                        {formatAbilityEnLabel(skill.nameEn)}
-                      </p>
-                    </td>
-                    <td className="whitespace-nowrap px-3 py-2.5 text-center font-mono text-xs">
-                      {skill.skillLevel ? (
-                        <span className="inline-flex min-w-[24px] items-center justify-center rounded-sm border border-[#800020]/30 bg-[#800020]/5 px-1.5 py-0.5 font-semibold text-[#800020]">
-                          {skill.skillLevel}
+                  return (
+                    <tr
+                      key={skill.id}
+                      onClick={() => setSelectedSkillId(skill.id)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          setSelectedSkillId(skill.id);
+                        }
+                      }}
+                      tabIndex={0}
+                      role="button"
+                      aria-label={`View details for ${skill.nameNl}`}
+                      className="group cursor-pointer transition-colors hover:bg-[#FAF9F7] focus:bg-[#FAF9F7] focus:outline-none"
+                    >
+                      <td className="max-w-[230px] py-2.5 pl-4 pr-3">
+                        <p className="font-medium text-[#1C1917] group-hover:text-[#800020]">
+                          {skill.nameNl}
+                        </p>
+                        <p className="font-mono text-[11px] italic text-[#6B6560]">
+                          {formatAbilityEnLabel(skill.nameEn)}
+                        </p>
+                      </td>
+                      <td className="whitespace-nowrap px-3 py-2.5 text-center font-mono text-xs">
+                        {skill.skillLevel ? (
+                          <span className="inline-flex min-w-[24px] items-center justify-center rounded-sm border border-[#800020]/30 bg-[#800020]/5 px-1.5 py-0.5 font-semibold text-[#800020]">
+                            {skill.skillLevel}
+                          </span>
+                        ) : (
+                          <span className="text-[#A8A29E]">—</span>
+                        )}
+                      </td>
+                      <td className="whitespace-nowrap px-3 py-2.5 text-xs leading-snug">
+                        <p className="font-medium text-[#1C1917]">
+                          {skill.skillCategoryNl}
+                        </p>
+                        {skill.skillCategoryEn &&
+                          skill.skillCategoryEn !== skill.skillCategoryNl && (
+                            <p className="italic text-[#6B6560]">
+                              {skill.skillCategoryEn}
+                            </p>
+                          )}
+                      </td>
+                      <td className="whitespace-nowrap px-3 py-2.5 text-center font-mono text-xs tabular-nums">
+                        <span className="font-semibold text-[#800020]">
+                          {skill.costPoints}
                         </span>
-                      ) : (
-                        <span className="text-[#A8A29E]">—</span>
-                      )}
-                    </td>
-                    <td className="whitespace-nowrap px-3 py-2.5 text-xs leading-snug">
-                      <p className="font-medium text-[#1C1917]">
-                        {skill.skillCategoryNl}
-                      </p>
-                      {skill.skillCategoryEn &&
-                        skill.skillCategoryEn !== skill.skillCategoryNl && (
-                          <p className="italic text-[#6B6560]">
-                            {skill.skillCategoryEn}
+                        <span className="ml-1 text-[10px] text-[#8C847B]">
+                          pt
+                        </span>
+                      </td>
+                      <td className="px-3 py-2.5 text-xs leading-relaxed">
+                        <p className="text-[#444444]">{skill.requirementsNl}</p>
+                        {skill.requirementsEn && (
+                          <p className="mt-0.5 italic text-[#6B6560]">
+                            {skill.requirementsEn}
                           </p>
                         )}
-                    </td>
-                    <td className="whitespace-nowrap px-3 py-2.5 text-center font-mono text-xs tabular-nums">
-                      <span className="font-semibold text-[#800020]">
-                        {skill.costPoints}
-                      </span>
-                      <span className="ml-1 text-[10px] text-[#8C847B]">
-                        pt
-                      </span>
-                    </td>
-                    <td className="px-3 py-2.5 text-xs leading-relaxed">
-                      <p className="text-[#444444]">{skill.requirementsNl}</p>
-                      {skill.requirementsEn && (
-                        <p className="mt-0.5 italic text-[#6B6560]">
-                          {skill.requirementsEn}
-                        </p>
-                      )}
-                    </td>
-                    <td className="max-w-[260px] px-3 py-2.5 text-xs leading-relaxed">
-                      {linkedAbilities.length > 0 ? (
-                        <p className="text-[#444444]">
-                          {linkedAbilities.map((ability, idx) => (
-                            <React.Fragment key={ability.id}>
-                              {idx > 0 && (
-                                <span className="text-[#A8A29E]">, </span>
-                              )}
-                              <span>{ability.nameNl}</span>{' '}
-                              <span className="font-mono text-[10px] text-[#800020] tabular-nums">
-                                (Lvl {ability.level} · {ability.manaCost} mana)
-                              </span>
-                            </React.Fragment>
-                          ))}
-                        </p>
-                      ) : linkedRecipes.length > 0 ? (
-                        <p className="text-[#444444]">
-                          {linkedRecipes.map((rec, idx) => (
-                            <React.Fragment key={rec.id}>
-                              {idx > 0 && (
-                                <span className="text-[#A8A29E]">, </span>
-                              )}
-                              <span>{rec.name}</span>{' '}
-                              <span className="font-mono text-[10px] text-[#800020] tabular-nums">
-                                ({rec.inspiration} Insp)
-                              </span>
-                            </React.Fragment>
-                          ))}
-                        </p>
-                      ) : linkedMaterials.length > 0 ||
-                        linkedMundaneRecipes.length > 0 ? (
-                        <div className="space-y-1 text-[#444444]">
-                          {linkedMaterials.length > 0 && (
-                            <p>
-                              {linkedMaterials.map((mat, idx) => (
-                                <React.Fragment key={mat.name}>
-                                  {idx > 0 && (
-                                    <span className="text-[#A8A29E]">, </span>
-                                  )}
-                                  <span>{mat.name}</span>{' '}
-                                  <span className="font-mono text-[10px] text-[#800020] tabular-nums">
-                                    ({mat.inspirationCost} Insp · +{mat.imbueCap} Cap)
-                                  </span>
-                                </React.Fragment>
-                              ))}
-                            </p>
-                          )}
-                          {linkedMundaneRecipes.length > 0 && (
-                            <p>
-                              {linkedMundaneRecipes.map((rec, idx) => (
-                                <React.Fragment key={rec.id}>
-                                  {idx > 0 && (
-                                    <span className="text-[#A8A29E]">, </span>
-                                  )}
-                                  <span>{rec.name}</span>{' '}
-                                  <span className="font-mono text-[10px] text-[#800020] tabular-nums">
-                                    ({rec.cost})
-                                  </span>
-                                </React.Fragment>
-                              ))}
-                            </p>
-                          )}
-                        </div>
-                      ) : (
-                        <span className="font-mono text-[11px] text-[#A8A29E]">
-                          —
-                        </span>
-                      )}
-                    </td>
-                    {showActionsCol && (
-                      <td
-                        className="whitespace-nowrap px-3 py-2.5 text-xs"
-                        onClick={(e) => e.stopPropagation()}
-                      >
-                        <div className="flex items-center gap-1.5">
-                          {isCommittee && (
-                            <button
-                              type="button"
-                              onClick={() => openEditModal(skill)}
-                              className="inline-flex items-center gap-1 rounded-sm border border-[#EBE6DF] bg-white px-2 py-1 text-[10px] font-medium text-[#6B6560] transition-colors hover:border-[#800020]/40 hover:text-[#800020]"
-                              title={`Propose edit for ${skill.nameNl}`}
-                            >
-                              <Pencil className="h-3 w-3" />
-                              <span>Edit</span>
-                            </button>
-                          )}
-                          {isCommittee && (
-                            <button
-                              type="button"
-                              onClick={() => openDeleteModal(skill)}
-                              className="inline-flex items-center gap-1 rounded-sm border border-[#EBE6DF] bg-white px-2 py-1 text-[10px] font-medium text-[#6B6560] transition-colors hover:border-[#DC2626]/40 hover:text-[#DC2626]"
-                              title={`Propose removal of ${skill.nameNl}`}
-                            >
-                              <Trash2 className="h-3 w-3" />
-                              <span>Delete</span>
-                            </button>
-                          )}
-                          {activeProposal && (
-                            <button
-                              type="button"
-                              onClick={() => onOpenProposal(activeProposal.id)}
-                              className="inline-flex items-center gap-1 rounded-sm border border-[#D97706]/40 bg-[#D97706]/10 px-2 py-1 text-[10px] font-semibold text-[#B45309] transition-colors hover:bg-[#D97706]/20"
-                              title="Open active proposal"
-                            >
-                              <span>
-                                Proposal (
-                                {activeProposal.status === 'Draft'
-                                  ? 'Draft'
-                                  : 'In Review'}
-                                )
-                              </span>
-                            </button>
-                          )}
-                        </div>
                       </td>
-                    )}
-                    <td className="py-2.5 pr-3 text-right">
-                      <ChevronRight className="inline-block h-4 w-4 text-[#A8A29E] transition-colors group-hover:text-[#800020]" />
-                    </td>
-                  </tr>
+                      <td className="max-w-[260px] px-3 py-2.5 text-xs leading-relaxed">
+                        {linkedAbilities.length > 0 ? (
+                          <p className="text-[#444444]">
+                            {linkedAbilities.map((ability, idx) => (
+                              <React.Fragment key={ability.id}>
+                                {idx > 0 && (
+                                  <span className="text-[#A8A29E]">, </span>
+                                )}
+                                <span>{ability.nameNl}</span>{' '}
+                                <span className="font-mono text-[10px] text-[#800020] tabular-nums">
+                                  (Lvl {ability.level} · {ability.manaCost} mana)
+                                </span>
+                              </React.Fragment>
+                            ))}
+                          </p>
+                        ) : linkedRecipes.length > 0 ? (
+                          <p className="text-[#444444]">
+                            {linkedRecipes.map((rec, idx) => (
+                              <React.Fragment key={rec.id}>
+                                {idx > 0 && (
+                                  <span className="text-[#A8A29E]">, </span>
+                                )}
+                                <span>{rec.name}</span>{' '}
+                                <span className="font-mono text-[10px] text-[#800020] tabular-nums">
+                                  ({rec.inspiration} Insp)
+                                </span>
+                              </React.Fragment>
+                            ))}
+                          </p>
+                        ) : linkedMaterials.length > 0 ||
+                          linkedMundaneRecipes.length > 0 ? (
+                          <div className="space-y-1 text-[#444444]">
+                            {linkedMaterials.length > 0 && (
+                              <p>
+                                {linkedMaterials.map((mat, idx) => (
+                                  <React.Fragment key={mat.name}>
+                                    {idx > 0 && (
+                                      <span className="text-[#A8A29E]">, </span>
+                                    )}
+                                    <span>{mat.name}</span>{' '}
+                                    <span className="font-mono text-[10px] text-[#800020] tabular-nums">
+                                      ({mat.inspirationCost} Insp · +{mat.imbueCap} Cap)
+                                    </span>
+                                  </React.Fragment>
+                                ))}
+                              </p>
+                            )}
+                            {linkedMundaneRecipes.length > 0 && (
+                              <p>
+                                {linkedMundaneRecipes.map((rec, idx) => (
+                                  <React.Fragment key={rec.id}>
+                                    {idx > 0 && (
+                                      <span className="text-[#A8A29E]">, </span>
+                                    )}
+                                    <span>{rec.name}</span>{' '}
+                                    <span className="font-mono text-[10px] text-[#800020] tabular-nums">
+                                      ({rec.cost})
+                                    </span>
+                                  </React.Fragment>
+                                ))}
+                              </p>
+                            )}
+                          </div>
+                        ) : (
+                          <span className="font-mono text-[11px] text-[#A8A29E]">
+                            —
+                          </span>
+                        )}
+                      </td>
+                      {showActionsCol && (
+                        <td
+                          className="whitespace-nowrap px-3 py-2.5 text-xs"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <div className="flex items-center gap-1.5">
+                            {isCommittee && (
+                              <button
+                                type="button"
+                                onClick={() => openEditModal(skill)}
+                                className="inline-flex items-center gap-1 rounded-sm border border-[#EBE6DF] bg-white px-2 py-1 text-[10px] font-medium text-[#6B6560] transition-colors hover:border-[#800020]/40 hover:text-[#800020]"
+                                title={`Propose edit for ${skill.nameNl}`}
+                              >
+                                <Pencil className="h-3 w-3" />
+                                <span>Edit</span>
+                              </button>
+                            )}
+                            {isCommittee && (
+                              <button
+                                type="button"
+                                onClick={() => openDeleteModal(skill)}
+                                className="inline-flex items-center gap-1 rounded-sm border border-[#EBE6DF] bg-white px-2 py-1 text-[10px] font-medium text-[#6B6560] transition-colors hover:border-[#DC2626]/40 hover:text-[#DC2626]"
+                                title={`Propose removal of ${skill.nameNl}`}
+                              >
+                                <Trash2 className="h-3 w-3" />
+                                <span>Delete</span>
+                              </button>
+                            )}
+                            {activeProposal && (
+                              <button
+                                type="button"
+                                onClick={() => onOpenProposal(activeProposal.id)}
+                                className="inline-flex items-center gap-1 rounded-sm border border-[#D97706]/40 bg-[#D97706]/10 px-2 py-1 text-[10px] font-semibold text-[#B45309] transition-colors hover:bg-[#D97706]/20"
+                                title="Open active proposal"
+                              >
+                                <span>
+                                  Proposal (
+                                  {activeProposal.status === 'Draft'
+                                    ? 'Draft'
+                                    : 'In Review'}
+                                  )
+                                </span>
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                      )}
+                      <td className="py-2.5 pr-3 text-right">
+                        <ChevronRight className="inline-block h-4 w-4 text-[#A8A29E] transition-colors group-hover:text-[#800020]" />
+                      </td>
+                    </tr>
                   );
-                })
-              )}
+                };
+
+                return groupedEntries
+                  ? groupedEntries.map((group) => {
+                      const isCollapsed = collapsedGroups.has(group.key);
+                      return (
+                        <React.Fragment key={group.key}>
+                          <tr className="bg-[#FAF9F7]">
+                            <td colSpan={colSpan} className="p-0">
+                              <button
+                                type="button"
+                                onClick={() => toggleGroupCollapse(group.key)}
+                                aria-expanded={!isCollapsed}
+                                className="flex w-full items-center justify-between px-4 py-1.5 text-left transition-colors hover:bg-[#FAF9F7]/60"
+                              >
+                                <span className="inline-flex items-center gap-1.5 font-mono text-[10px] font-semibold uppercase tracking-wider text-[#1C1917]">
+                                  {isCollapsed ? (
+                                    <ChevronRight className="h-3.5 w-3.5 text-[#6B6560]" />
+                                  ) : (
+                                    <ChevronDown className="h-3.5 w-3.5 text-[#6B6560]" />
+                                  )}
+                                  <span>{group.label}</span>
+                                </span>
+                                <span className="font-mono text-[10px] tabular-nums text-[#6B6560]">
+                                  {group.rows.length}{' '}
+                                  {group.rows.length === 1 ? 'skill' : 'skills'}
+                                </span>
+                              </button>
+                            </td>
+                          </tr>
+                          {!isCollapsed && group.rows.map(renderSkillRow)}
+                        </React.Fragment>
+                      );
+                    })
+                  : sortedEntries.map(renderSkillRow);
+              })()}
             </tbody>
           </table>
         </div>
       )}
+
+      <TableHeaderContextMenu
+        menu={headerMenu}
+        sortState={sortState}
+        sortColumns={SKILL_SORT_COLUMNS}
+        groupBy={groupBy}
+        groupOptions={SKILL_GROUP_OPTIONS}
+        noneGroupValue="none"
+        onSetSort={setSortState}
+        onSetGroupBy={handleSetGroupBy}
+        onExpandAllGroups={() => setCollapsedGroups(new Set())}
+        onCollapseAllGroups={() => {
+          if (!groupedEntries) return;
+          setCollapsedGroups(new Set(groupedEntries.map((g) => g.key)));
+        }}
+        onResetAll={() => {
+          setSortState(null);
+          handleSetGroupBy('none');
+        }}
+        onClose={() => setHeaderMenu(null)}
+      />
 
       {/* Skill Detail Modal */}
       {selectedSkill && (
@@ -1175,7 +1526,7 @@ export const SkillsSection: React.FC<SkillsSectionProps> = ({
             MOCK_SKILLS.find((s) => s.id === linkedMaterial.skillId) ??
             selectedSkill
           }
-          recipes={MUNDANE_CRAFT_RECIPES.filter(
+          recipes={craftingRecipes.filter(
             (rec) =>
               recipeUsesMaterial(rec.cost, linkedMaterial.name) ||
               rec.requiredSkill === linkedMaterial.requiredSkill

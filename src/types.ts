@@ -296,6 +296,18 @@ export interface User {
   lastActive?: string;
 }
 
+export type AdminUserSortKey = 'name' | 'plin' | 'status' | 'roles' | 'perms';
+
+export interface PaginatedAdminUsersResponse {
+  users: User[];
+  total: number;
+  page: number;
+  limit: number;
+  totalPages: number;
+  pendingUsers: User[];
+  roleCounts: Record<string, number>;
+}
+
 export type RuleStatus = 'Draft' | 'Under Review' | 'Approved' | 'Published' | 'Archived';
 
 export const ALL_RULE_STATUSES: RuleStatus[] = [
@@ -360,6 +372,39 @@ export interface RulesetItem {
   votesAgainst: number;
   votesAbstain: number;
   votedBy?: Record<string, 'for' | 'against' | 'abstain'>;
+  commentCount?: number;
+}
+
+export type WorkbenchSortKey =
+  | 'code'
+  | 'title'
+  | 'status'
+  | 'category'
+  | 'votes'
+  | 'version'
+  | 'updatedAt';
+
+export interface PaginatedItemsResponse {
+  items: RulesetItem[];
+  total: number;
+  page: number;
+  limit: number;
+  totalPages: number;
+  editions: string[];
+}
+
+export interface ItemProposerInfo {
+  name: string;
+  roles: Role[];
+  timestamp: string;
+}
+
+export interface ItemDetailResponse {
+  item: RulesetItem;
+  comments: CommitteeComment[];
+  revisions: ItemRevision[];
+  proposer: ItemProposerInfo;
+  relatedItems: RulesetItem[];
 }
 
 export interface RulesetVersion {
@@ -417,6 +462,21 @@ export interface ItemRevision {
   revertReason?: string;
 }
 
+export type RevisionSortKey =
+  | 'itemCode'
+  | 'itemTitle'
+  | 'changeType'
+  | 'rulesetVersion'
+  | 'authorName'
+  | 'createdAt';
+
+export type ChangelogSortKey =
+  | 'rulesetVersion'
+  | 'title'
+  | 'highlights'
+  | 'authorName'
+  | 'releaseDate';
+
 export interface RulesetChangelog {
   id: string;
   rulesetVersion: string;
@@ -431,6 +491,32 @@ export interface RulesetChangelog {
     note: string;
     type: 'Added' | 'Modified' | 'Deprecated' | 'Balanced';
   }[];
+}
+
+export interface PaginatedRevisionsResponse {
+  revisions: ItemRevision[];
+  total: number;
+  page: number;
+  limit: number;
+  totalPages: number;
+  versions: string[];
+  authors: string[];
+}
+
+export interface RevisionDetailResponse {
+  revision: ItemRevision;
+  isRevertible: boolean;
+  linkedItem: RulesetItem | null;
+  relatedItems: RulesetItem[];
+}
+
+export interface PaginatedChangelogsResponse {
+  changelogs: RulesetChangelog[];
+  total: number;
+  page: number;
+  limit: number;
+  totalPages: number;
+  versions: string[];
 }
 
 export interface LandInfo {
@@ -518,6 +604,9 @@ export interface CraftingMaterial {
 }
 
 export interface MundaneCraftRecipe {
+  itemId?: string;
+  code?: string;
+  status?: RuleStatus;
   id: string;
   name: string;
   requiredSkill: string;
@@ -636,6 +725,31 @@ export interface CraftingMaterialSnapshot {
   tags: string[];
 }
 
+export interface CraftingRecipeMaterialSnapshot {
+  materialName: string;
+  quantity: number;
+  quantityExpr?: string | null;
+  materialId?: string | null;
+}
+
+export interface CraftingRecipeSnapshot {
+  id: string;
+  code: string;
+  name: string;
+  requiredSkill: string;
+  skillId: string;
+  cost: string;
+  materials: CraftingRecipeMaterialSnapshot[];
+  effectNl: string;
+  effectEn: string;
+  category: RuleCategory;
+  version: string;
+  sectionRef?: string;
+  status: RuleStatus;
+  sortOrder: number;
+  tags: string[];
+}
+
 export interface CodexCanonSnapshot {
   schemaVersion: 1;
   exportedAt: string;
@@ -651,6 +765,7 @@ export interface CodexCanonSnapshot {
     herbs?: HerbSnapshot[];
     alchemyRecipes?: AlchemyRecipeSnapshot[];
     craftingMaterials?: CraftingMaterialSnapshot[];
+    craftingRecipes?: CraftingRecipeSnapshot[];
   };
 }
 

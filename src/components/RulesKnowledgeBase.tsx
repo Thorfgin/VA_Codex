@@ -27,6 +27,17 @@ import { SkillPointsSection } from './SkillPointsSection';
 import { ParagraphMarkupFields } from './ParagraphMarkupFields';
 import { SpellsTechniquesSection } from './SpellsTechniquesSection';
 import {
+  ActiveTableViewBar,
+  GroupOption,
+  HeaderContextMenuState,
+  SortColumnOption,
+  SortState,
+  SortableHeaderCell,
+  TableHeaderContextMenu,
+  cycleSortState,
+  usePersistedTableView,
+} from './TableHeaderControls';
+import {
   renderFormattedParagraph,
   stripParagraphMarkup,
 } from '../utils/paragraphMarkup';
@@ -59,7 +70,9 @@ import {
   CraftingMaterial,
   GameSignal,
   HerbInfo,
+  ImbueInscription,
   ItemRevision,
+  MundaneCraftRecipe,
   RuleCategory,
   RoleDefinition,
   RuleStatus,
@@ -140,6 +153,7 @@ interface RulesKnowledgeBaseProps {
   herbs?: HerbInfo[];
   alchemyRecipes?: AlchemyRecipe[];
   craftingMaterials?: CraftingMaterial[];
+  craftingRecipes?: MundaneCraftRecipe[];
   revisions?: ItemRevision[];
   currentUser: User | null;
   roleDefinitions?: RoleDefinition[];
@@ -156,7 +170,7 @@ interface RulesKnowledgeBaseProps {
     contentNl: string;
     contentEn: string;
     tags: string[];
-  }) => string;
+  }) => string | Promise<string>;
   onUpdateItem?: (
     itemId: string,
     updates: Partial<RulesetItem>,
@@ -461,6 +475,244 @@ function recipeUsesMaterial(
   return new RegExp(`\\b${escaped}s?\\b`).test(cleaned);
 }
 
+type MaterialSortKey =
+  | 'name'
+  | 'rarity'
+  | 'skill'
+  | 'inspirationCost'
+  | 'imbueCap'
+  | 'recipeCount';
+type MaterialGroupBy = 'none' | 'rarity' | 'skill' | 'tier';
+
+const MATERIAL_SORT_COLUMNS: SortColumnOption<MaterialSortKey>[] = [
+  { key: 'name', label: 'Material' },
+  { key: 'rarity', label: 'Rarity' },
+  { key: 'skill', label: 'Primary Skill' },
+  { key: 'inspirationCost', label: 'Insp / unit' },
+  { key: 'imbueCap', label: 'Cap / unit' },
+  { key: 'recipeCount', label: 'Recipes' },
+];
+
+const MATERIAL_GROUP_OPTIONS: GroupOption<MaterialGroupBy>[] = [
+  { value: 'none', label: 'None (default)' },
+  { value: 'rarity', label: 'Rarity' },
+  { value: 'skill', label: 'Primary Skill' },
+  { value: 'tier', label: 'Skill Tier' },
+];
+
+const MATERIAL_RARITY_ORDER: Record<string, number> = {
+  Common: 1,
+  Scarce: 2,
+  Rare: 3,
+};
+
+type CraftRecipeSortKey = 'name' | 'skill' | 'insp' | 'materials' | 'effect';
+type CraftRecipeGroupBy = 'none' | 'skill' | 'tier' | 'costType';
+
+const CRAFT_RECIPE_SORT_COLUMNS: SortColumnOption<CraftRecipeSortKey>[] = [
+  { key: 'name', label: 'Name' },
+  { key: 'skill', label: 'Skill (NL / EN)' },
+  { key: 'insp', label: 'Insp.' },
+  { key: 'materials', label: 'Materials' },
+  { key: 'effect', label: 'Effect (NL / EN)' },
+];
+
+const CRAFT_RECIPE_GROUP_OPTIONS: GroupOption<CraftRecipeGroupBy>[] = [
+  { value: 'none', label: 'None (default)' },
+  { value: 'skill', label: 'Skill' },
+  { value: 'tier', label: 'Skill Tier' },
+  { value: 'costType', label: 'Cost Type' },
+];
+
+function parseInspSortNumber(cost: string): number | null {
+  const display = parseCraftInsp(cost);
+  if (display === '—') return null;
+  const starMatch = display.match(/^(\d+(?:\.\d+)?)\*[a-z]/i);
+  if (starMatch) return Number(starMatch[1]) + 0.01;
+  const numMatch = display.match(/^(-?\d+(?:\.\d+)?)/);
+  return numMatch ? Number(numMatch[1]) : null;
+}
+
+type HerbSortKey = 'name' | 'rarity' | 'primarySkill' | 'swapRule' | 'recipeCount';
+type HerbGroupBy = 'none' | 'rarity' | 'primarySkill' | 'swapRule';
+
+const HERB_SORT_COLUMNS: SortColumnOption<HerbSortKey>[] = [
+  { key: 'name', label: 'Herb' },
+  { key: 'rarity', label: 'Rarity' },
+  { key: 'primarySkill', label: 'Primary Skill' },
+  { key: 'swapRule', label: 'Swap Rule' },
+  { key: 'recipeCount', label: 'Recipes' },
+];
+
+const HERB_GROUP_OPTIONS: GroupOption<HerbGroupBy>[] = [
+  { value: 'none', label: 'None (default)' },
+  { value: 'rarity', label: 'Rarity' },
+  { value: 'primarySkill', label: 'Primary Skill' },
+  { value: 'swapRule', label: 'Swap Rule' },
+];
+
+type AlchemyRecipeSortKey = 'name' | 'skill' | 'inspiration' | 'herbs' | 'effect';
+type AlchemyRecipeGroupBy = 'none' | 'skill' | 'tier' | 'herbUsage';
+
+const ALCHEMY_RECIPE_SORT_COLUMNS: SortColumnOption<AlchemyRecipeSortKey>[] = [
+  { key: 'name', label: 'Name' },
+  { key: 'skill', label: 'Skill (NL / EN)' },
+  { key: 'inspiration', label: 'Insp.' },
+  { key: 'herbs', label: 'Herbs' },
+  { key: 'effect', label: 'Effect (NL / EN)' },
+];
+
+const ALCHEMY_RECIPE_GROUP_OPTIONS: GroupOption<AlchemyRecipeGroupBy>[] = [
+  { value: 'none', label: 'None (default)' },
+  { value: 'skill', label: 'Skill' },
+  { value: 'tier', label: 'Tier' },
+  { value: 'herbUsage', label: 'Herb Usage' },
+];
+
+type SpellRuleSortKey = 'name' | 'ruleCategory' | 'summary';
+type SpellRuleGroupBy = 'none' | 'ruleCategory' | 'proposalStatus';
+
+const SPELL_RULE_SORT_COLUMNS: SortColumnOption<SpellRuleSortKey>[] = [
+  { key: 'name', label: 'Rule (NL / EN)' },
+  { key: 'ruleCategory', label: 'Rule Category' },
+  { key: 'summary', label: 'Summary (NL / EN)' },
+];
+
+const SPELL_RULE_GROUP_OPTIONS: GroupOption<SpellRuleGroupBy>[] = [
+  { value: 'none', label: 'None (default)' },
+  { value: 'ruleCategory', label: 'Rule Category' },
+  { value: 'proposalStatus', label: 'Proposal Status' },
+];
+
+type ImbueSortKey = 'name' | 'type' | 'cost' | 'requirements';
+type ImbueGroupBy = 'none' | 'type' | 'costType' | 'proposalStatus';
+
+const IMBUE_SORT_COLUMNS: SortColumnOption<ImbueSortKey>[] = [
+  { key: 'name', label: 'Inscription (NL / EN)' },
+  { key: 'type', label: 'Type' },
+  { key: 'cost', label: 'Cost' },
+  { key: 'requirements', label: 'Requirements (NL / EN)' },
+];
+
+const IMBUE_GROUP_OPTIONS: GroupOption<ImbueGroupBy>[] = [
+  { value: 'none', label: 'None (default)' },
+  { value: 'type', label: 'Type' },
+  { value: 'costType', label: 'Cost Type' },
+  { value: 'proposalStatus', label: 'Proposal Status' },
+];
+
+const IMBUE_TYPE_ORDER: Record<ImbueInscription['type'], number> = {
+  Rune: 1,
+  Glyph: 2,
+  Both: 3,
+};
+
+function parseImbueCostInfo(costText: string): {
+  isFixed: boolean;
+  numericValue: number | null;
+} {
+  const trimmed = costText.trim();
+  const isFixed = /^\d+(?:[.,]\d+)?$/.test(trimmed);
+  const leadingMatch = trimmed.match(/^\d+(?:[.,]\d+)?/);
+  const numericValue = leadingMatch
+    ? Number.parseFloat(leadingMatch[0].replace(',', '.'))
+    : null;
+  return {
+    isFixed,
+    numericValue: numericValue !== null && Number.isFinite(numericValue) ? numericValue : null,
+  };
+}
+
+function sortImbueEntries(
+  entries: ImbueInscription[],
+  sortState: SortState<ImbueSortKey> | null
+): ImbueInscription[] {
+  if (!sortState) return entries;
+  const { key, direction } = sortState;
+  const dir = direction === 'asc' ? 1 : -1;
+  return [...entries].sort((a, b) => {
+    if (key === 'cost') {
+      const ca = parseImbueCostInfo(a.costText);
+      const cb = parseImbueCostInfo(b.costText);
+      if (ca.isFixed !== cb.isFixed) {
+        return (ca.isFixed ? -1 : 1) * dir;
+      }
+      if (ca.numericValue !== null && cb.numericValue !== null && ca.numericValue !== cb.numericValue) {
+        return (ca.numericValue - cb.numericValue) * dir;
+      }
+      if (ca.numericValue !== null && cb.numericValue === null) return -1;
+      if (ca.numericValue === null && cb.numericValue !== null) return 1;
+      const cmp = a.costText.localeCompare(b.costText, 'nl', { sensitivity: 'base' });
+      return (
+        (cmp !== 0
+          ? cmp
+          : a.name.localeCompare(b.name, 'nl', { sensitivity: 'base' })) * dir
+      );
+    }
+    let cmp = 0;
+    if (key === 'name') {
+      cmp = a.name.localeCompare(b.name, 'nl', { sensitivity: 'base' });
+    } else if (key === 'type') {
+      cmp = (IMBUE_TYPE_ORDER[a.type] ?? 99) - (IMBUE_TYPE_ORDER[b.type] ?? 99);
+    } else if (key === 'requirements') {
+      cmp = a.requirementsNl.localeCompare(b.requirementsNl, 'nl', { sensitivity: 'base' });
+    }
+    if (cmp === 0) {
+      cmp = a.name.localeCompare(b.name, 'nl', { sensitivity: 'base' });
+    }
+    return cmp * dir;
+  });
+}
+
+function groupImbueEntries(
+  entries: ImbueInscription[],
+  groupBy: ImbueGroupBy,
+  hasActiveProposal: (ins: ImbueInscription) => boolean
+): Array<{ key: string; label: string; rows: ImbueInscription[] }> | null {
+  if (groupBy === 'none') return null;
+  const buckets = new Map<
+    string,
+    { label: string; order: number; rows: ImbueInscription[] }
+  >();
+  const pushRow = (
+    key: string,
+    label: string,
+    order: number,
+    entry: ImbueInscription
+  ) => {
+    const existing = buckets.get(key);
+    if (existing) existing.rows.push(entry);
+    else buckets.set(key, { label, order, rows: [entry] });
+  };
+  for (const ins of entries) {
+    if (groupBy === 'type') {
+      pushRow(ins.type, ins.type, IMBUE_TYPE_ORDER[ins.type] ?? 99, ins);
+    } else if (groupBy === 'costType') {
+      const { isFixed } = parseImbueCostInfo(ins.costText);
+      pushRow(
+        isFixed ? 'fixed' : 'variable',
+        isFixed ? 'Fixed Cost' : 'Formula / Variable Cost',
+        isFixed ? 1 : 2,
+        ins
+      );
+    } else if (groupBy === 'proposalStatus') {
+      const active = hasActiveProposal(ins);
+      pushRow(
+        active ? 'active-proposal' : 'no-proposal',
+        active ? 'Active Proposal' : 'No Active Proposal',
+        active ? 1 : 2,
+        ins
+      );
+    }
+  }
+  return Array.from(buckets.entries())
+    .sort(([, a], [, b]) => {
+      if (a.order !== b.order) return a.order - b.order;
+      return a.label.localeCompare(b.label, 'nl', { sensitivity: 'base' });
+    })
+    .map(([key, value]) => ({ key, label: value.label, rows: value.rows }));
+}
+
 export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
   items,
   combatCalls = COMBAT_CALLS,
@@ -468,6 +720,7 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
   herbs = HERBS_DATA,
   alchemyRecipes = ALCHEMY_RECIPES,
   craftingMaterials = CRAFTING_MATERIALS,
+  craftingRecipes = MUNDANE_CRAFT_RECIPES,
   revisions = [],
   currentUser,
   roleDefinitions,
@@ -561,11 +814,27 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
   const [spellRulesProposalFilter, setSpellRulesProposalFilter] = useState<
     'All' | 'WithProposal' | 'Standard'
   >('All');
+  const {
+    sortState: spellRulesSort,
+    setSortState: setSpellRulesSort,
+    groupBy: spellRulesGroupBy,
+    setGroupBy: setSpellRulesGroupBy,
+    collapsedGroups: spellRulesCollapsedGroups,
+    setCollapsedGroups: setSpellRulesCollapsedGroups,
+  } = usePersistedTableView<SpellRuleSortKey, SpellRuleGroupBy>({
+    storageKey: `codex_table_view_defs_${subTab}`,
+    sortColumns: SPELL_RULE_SORT_COLUMNS,
+    groupOptions: SPELL_RULE_GROUP_OPTIONS,
+    defaultGroupBy: 'none',
+  });
+  const [spellRulesHeaderMenu, setSpellRulesHeaderMenu] =
+    useState<HeaderContextMenuState<SpellRuleSortKey> | null>(null);
 
   useEffect(() => {
     setSpellRulesSearch('');
     setSpellRulesCategory('All');
     setSpellRulesProposalFilter('All');
+    setSpellRulesHeaderMenu(null);
   }, [subTab]);
 
   const selectedSpellType = useMemo(
@@ -935,10 +1204,57 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
     setAlchemyModal(null);
   };
 
-  // Crafting & Imbues State
+  // Alchemy Table Sorting & Grouping State (persisted in localStorage)
+  const {
+    sortState: herbSort,
+    setSortState: setHerbSort,
+    groupBy: herbGroupBy,
+    setGroupBy: setHerbGroupBy,
+    collapsedGroups: herbCollapsedGroups,
+    setCollapsedGroups: setHerbCollapsedGroups,
+  } = usePersistedTableView<HerbSortKey, HerbGroupBy>({
+    storageKey: 'codex_table_view_alchemy_herbs',
+    sortColumns: HERB_SORT_COLUMNS,
+    groupOptions: HERB_GROUP_OPTIONS,
+    defaultGroupBy: 'none',
+  });
+  const [herbHeaderMenu, setHerbHeaderMenu] =
+    useState<HeaderContextMenuState<HerbSortKey> | null>(null);
+  const {
+    sortState: alchemyRecipeSort,
+    setSortState: setAlchemyRecipeSort,
+    groupBy: alchemyRecipeGroupBy,
+    setGroupBy: setAlchemyRecipeGroupBy,
+    collapsedGroups: alchemyRecipeCollapsedGroups,
+    setCollapsedGroups: setAlchemyRecipeCollapsedGroups,
+  } = usePersistedTableView<AlchemyRecipeSortKey, AlchemyRecipeGroupBy>({
+    storageKey: 'codex_table_view_alchemy_recipes',
+    sortColumns: ALCHEMY_RECIPE_SORT_COLUMNS,
+    groupOptions: ALCHEMY_RECIPE_GROUP_OPTIONS,
+    defaultGroupBy: 'none',
+  });
+  const [alchemyRecipeHeaderMenu, setAlchemyRecipeHeaderMenu] =
+    useState<HeaderContextMenuState<AlchemyRecipeSortKey> | null>(null);
+
+  // Crafting & Imbues State (table sort & grouping persisted in localStorage)
   const [materialSearch, setMaterialSearch] = useState('');
   const [materialBook, setMaterialBook] = useState<'All' | string>('All');
   const [materialTier, setMaterialTier] = useState<'All' | 'A' | 'B' | 'C'>('All');
+  const {
+    sortState: materialSort,
+    setSortState: setMaterialSort,
+    groupBy: materialGroupBy,
+    setGroupBy: setMaterialGroupBy,
+    collapsedGroups: materialCollapsedGroups,
+    setCollapsedGroups: setMaterialCollapsedGroups,
+  } = usePersistedTableView<MaterialSortKey, MaterialGroupBy>({
+    storageKey: 'codex_table_view_crafting_materials',
+    sortColumns: MATERIAL_SORT_COLUMNS,
+    groupOptions: MATERIAL_GROUP_OPTIONS,
+    defaultGroupBy: 'none',
+  });
+  const [materialHeaderMenu, setMaterialHeaderMenu] =
+    useState<HeaderContextMenuState<MaterialSortKey> | null>(null);
   const [selectedMaterialName, setSelectedMaterialName] = useState<string | null>(null);
   const [linkedMaterialSkillId, setLinkedMaterialSkillId] = useState<string | null>(null);
   const [selectedMundaneRecipeId, setSelectedMundaneRecipeId] = useState<string | null>(null);
@@ -946,6 +1262,21 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
   const [craftRecipeSearch, setCraftRecipeSearch] = useState('');
   const [craftRecipeBook, setCraftRecipeBook] = useState<'All' | string>('All');
   const [craftRecipeTier, setCraftRecipeTier] = useState<'All' | 'A' | 'B' | 'C'>('All');
+  const {
+    sortState: craftRecipeSort,
+    setSortState: setCraftRecipeSort,
+    groupBy: craftRecipeGroupBy,
+    setGroupBy: setCraftRecipeGroupBy,
+    collapsedGroups: craftRecipeCollapsedGroups,
+    setCollapsedGroups: setCraftRecipeCollapsedGroups,
+  } = usePersistedTableView<CraftRecipeSortKey, CraftRecipeGroupBy>({
+    storageKey: 'codex_table_view_crafting_recipes',
+    sortColumns: CRAFT_RECIPE_SORT_COLUMNS,
+    groupOptions: CRAFT_RECIPE_GROUP_OPTIONS,
+    defaultGroupBy: 'none',
+  });
+  const [craftRecipeHeaderMenu, setCraftRecipeHeaderMenu] =
+    useState<HeaderContextMenuState<CraftRecipeSortKey> | null>(null);
   const [masterCraftItems, setMasterCraftItems] = useState<Record<string, number>>({});
   const [calcMaterialName, setCalcMaterialName] = useState<string>(
     craftingMaterials[0]?.name ?? CRAFTING_MATERIALS[0].name
@@ -954,6 +1285,41 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
   const [imbueSearch, setImbueSearch] = useState('');
   const [imbueTypeFilter, setImbueTypeFilter] = useState<'All' | 'Rune' | 'Glyph' | 'Both'>('All');
   const [selectedImbueName, setSelectedImbueName] = useState<string | null>(null);
+  const {
+    sortState: imbueSort,
+    setSortState: setImbueSort,
+    groupBy: imbueGroupBy,
+    setGroupBy: setImbueGroupBy,
+    collapsedGroups: imbueCollapsedGroups,
+    setCollapsedGroups: setImbueCollapsedGroups,
+  } = usePersistedTableView<ImbueSortKey, ImbueGroupBy>({
+    storageKey: 'codex_table_view_imbues_standard',
+    sortColumns: IMBUE_SORT_COLUMNS,
+    groupOptions: IMBUE_GROUP_OPTIONS,
+    defaultGroupBy: 'none',
+  });
+  const [imbueHeaderMenu, setImbueHeaderMenu] =
+    useState<HeaderContextMenuState<ImbueSortKey> | null>(null);
+  const {
+    sortState: customImbueSort,
+    setSortState: setCustomImbueSort,
+    groupBy: customImbueGroupBy,
+    setGroupBy: setCustomImbueGroupBy,
+    collapsedGroups: customImbueCollapsedGroups,
+    setCollapsedGroups: setCustomImbueCollapsedGroups,
+  } = usePersistedTableView<ImbueSortKey, ImbueGroupBy>({
+    storageKey: 'codex_table_view_imbues_custom',
+    sortColumns: IMBUE_SORT_COLUMNS,
+    groupOptions: IMBUE_GROUP_OPTIONS,
+    defaultGroupBy: 'none',
+  });
+  const [customImbueHeaderMenu, setCustomImbueHeaderMenu] =
+    useState<HeaderContextMenuState<ImbueSortKey> | null>(null);
+
+  useEffect(() => {
+    setImbueHeaderMenu(null);
+    setCustomImbueHeaderMenu(null);
+  }, [subTab]);
 
   const inspectableItems = useMemo(
     () => items.filter((item) => canInspectItem(item, currentUser, roleDefinitions, revisions)),
@@ -1289,7 +1655,7 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
     setCraftInsertMatQty(1);
   };
 
-  const openEditMundaneModal = (rec: (typeof MUNDANE_CRAFT_RECIPES)[number]) => {
+  const openEditMundaneModal = (rec: MundaneCraftRecipe) => {
     const book = parseCraftBook(rec.requiredSkill);
     const tier = parseCraftTier(rec.requiredSkill);
     const matchingMat = findLinkedMaterialsForRecipe(rec.cost, rec.requiredSkill)[0]?.material;
@@ -1300,7 +1666,7 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
     setCraftItemCost(rec.cost);
     setCraftItemEffectNl(rec.effectNl);
     setCraftItemEffectEn(rec.effectEn);
-    setCraftItemCode(buildMundaneCode(rec.name, rec.cost, false));
+    setCraftItemCode(rec.code ?? buildMundaneCode(rec.name, rec.cost, false));
     setCraftItemCodeTouched(true);
     setCraftInsertMatName(
       matchingMat?.name ?? craftingMaterials[0]?.name ?? CRAFTING_MATERIALS[0].name
@@ -1597,6 +1963,79 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
     return map;
   }, [herbs, alchemyRecipes]);
 
+  const sortedHerbs = useMemo(() => {
+    if (!herbSort) return herbs;
+    const { key, direction } = herbSort;
+    const dir = direction === 'asc' ? 1 : -1;
+    return [...herbs].sort((a, b) => {
+      if (key === 'swapRule') {
+        const sa = a.replacesInspirationAt ?? null;
+        const sb = b.replacesInspirationAt ?? null;
+        if (sa === null && sb === null) {
+          return a.name.localeCompare(b.name, 'nl', { sensitivity: 'base' });
+        }
+        if (sa === null) return 1;
+        if (sb === null) return -1;
+        if (sa !== sb) return (sa - sb) * dir;
+        return a.name.localeCompare(b.name, 'nl', { sensitivity: 'base' });
+      }
+      let cmp = 0;
+      if (key === 'name') {
+        cmp = a.name.localeCompare(b.name, 'nl', { sensitivity: 'base' });
+      } else if (key === 'rarity') {
+        const ra = MATERIAL_RARITY_ORDER[a.rarity] ?? 9;
+        const rb = MATERIAL_RARITY_ORDER[b.rarity] ?? 9;
+        cmp = ra - rb;
+      } else if (key === 'primarySkill') {
+        cmp = a.primarySkill.localeCompare(b.primarySkill, 'nl', { sensitivity: 'base' });
+      } else if (key === 'recipeCount') {
+        cmp = (recipesByHerb[a.name]?.length ?? 0) - (recipesByHerb[b.name]?.length ?? 0);
+      }
+      if (cmp === 0) {
+        cmp = a.name.localeCompare(b.name, 'nl', { sensitivity: 'base' });
+      }
+      return cmp * dir;
+    });
+  }, [herbs, herbSort, recipesByHerb]);
+
+  const groupedHerbs = useMemo(() => {
+    if (herbGroupBy === 'none') return null;
+    const buckets = new Map<string, { label: string; order: number; rows: HerbInfo[] }>();
+    const pushRow = (key: string, label: string, order: number, herb: HerbInfo) => {
+      const existing = buckets.get(key);
+      if (existing) {
+        existing.rows.push(herb);
+      } else {
+        buckets.set(key, { label, order, rows: [herb] });
+      }
+    };
+    for (const herb of sortedHerbs) {
+      if (herbGroupBy === 'rarity') {
+        pushRow(herb.rarity, herb.rarity, MATERIAL_RARITY_ORDER[herb.rarity] ?? 9, herb);
+      } else if (herbGroupBy === 'primarySkill') {
+        const isMulti = herb.primarySkill.toLowerCase().includes('meerdere');
+        pushRow(herb.primarySkill, herb.primarySkill, isMulti ? 2 : 1, herb);
+      } else if (herbGroupBy === 'swapRule') {
+        if (herb.replacesInspirationAt) {
+          pushRow(
+            `swap-${herb.replacesInspirationAt}`,
+            `${herb.replacesInspirationAt}:1 Insp swap`,
+            herb.replacesInspirationAt,
+            herb
+          );
+        } else {
+          pushRow('swap-none', 'No swap rule', 999, herb);
+        }
+      }
+    }
+    return Array.from(buckets.entries())
+      .sort(([, a], [, b]) => {
+        if (a.order !== b.order) return a.order - b.order;
+        return a.label.localeCompare(b.label, 'nl', { sensitivity: 'base' });
+      })
+      .map(([key, value]) => ({ key, label: value.label, rows: value.rows }));
+  }, [sortedHerbs, herbGroupBy]);
+
   const selectedHerb = useMemo(
     () => herbs.find((h) => h.name === selectedHerbName) ?? null,
     [herbs, selectedHerbName]
@@ -1647,25 +2086,25 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
   }, [selectedRecipeId, linkedRecipeSkillId, alchemyModal, proposingTarget]);
 
   const craftBooks = useMemo(() => {
-    const names = Array.from(new Set(MUNDANE_CRAFT_RECIPES.map((r) => parseCraftBook(r.requiredSkill))));
+    const names = Array.from(new Set(craftingRecipes.map((r) => parseCraftBook(r.requiredSkill))));
     return names;
-  }, []);
+  }, [craftingRecipes]);
 
   const materialBooks = useMemo(() => {
     return Array.from(new Set(craftingMaterials.map((m) => parseCraftBook(m.requiredSkill))));
   }, [craftingMaterials]);
 
   const recipesByMaterial = useMemo(() => {
-    const map: Record<string, typeof MUNDANE_CRAFT_RECIPES> = {};
+    const map: Record<string, MundaneCraftRecipe[]> = {};
     for (const mat of craftingMaterials) {
-      map[mat.name] = MUNDANE_CRAFT_RECIPES.filter(
+      map[mat.name] = craftingRecipes.filter(
         (rec) =>
           recipeUsesMaterial(rec.cost, mat.name, craftingMaterials) ||
           rec.requiredSkill === mat.requiredSkill
       );
     }
     return map;
-  }, [craftingMaterials]);
+  }, [craftingMaterials, craftingRecipes]);
 
   const filteredCraftMaterials = useMemo(() => {
     const q = materialSearch.trim().toLowerCase();
@@ -1686,6 +2125,84 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
       );
     });
   }, [craftingMaterials, materialSearch, materialBook, materialTier]);
+
+  const sortedCraftMaterials = useMemo(() => {
+    if (!materialSort) return filteredCraftMaterials;
+    const { key, direction } = materialSort;
+    const dir = direction === 'asc' ? 1 : -1;
+    return [...filteredCraftMaterials].sort((a, b) => {
+      let cmp = 0;
+      if (key === 'name') {
+        cmp = a.name.localeCompare(b.name, 'nl', { sensitivity: 'base' });
+      } else if (key === 'rarity') {
+        const rankA = a.rarity ? (MATERIAL_RARITY_ORDER[a.rarity] ?? 4) : 4;
+        const rankB = b.rarity ? (MATERIAL_RARITY_ORDER[b.rarity] ?? 4) : 4;
+        cmp = rankA - rankB;
+      } else if (key === 'skill') {
+        const skillA = a.skillId
+          ? MOCK_SKILLS.find((s) => s.id === a.skillId)?.nameNl ?? a.requiredSkill
+          : a.requiredSkill;
+        const skillB = b.skillId
+          ? MOCK_SKILLS.find((s) => s.id === b.skillId)?.nameNl ?? b.requiredSkill
+          : b.requiredSkill;
+        cmp = skillA.localeCompare(skillB, 'nl', { sensitivity: 'base' });
+      } else if (key === 'inspirationCost') {
+        cmp = a.inspirationCost - b.inspirationCost;
+      } else if (key === 'imbueCap') {
+        cmp = a.imbueCap - b.imbueCap;
+      } else if (key === 'recipeCount') {
+        cmp =
+          (recipesByMaterial[a.name]?.length ?? 0) -
+          (recipesByMaterial[b.name]?.length ?? 0);
+      }
+      if (cmp === 0) {
+        cmp = a.name.localeCompare(b.name, 'nl', { sensitivity: 'base' });
+      }
+      return cmp * dir;
+    });
+  }, [filteredCraftMaterials, materialSort, recipesByMaterial]);
+
+  const groupedCraftMaterials = useMemo(() => {
+    if (materialGroupBy === 'none') return null;
+    const buckets = new Map<string, { label: string; order: number; rows: CraftingMaterial[] }>();
+    const pushRow = (key: string, label: string, order: number, mat: CraftingMaterial) => {
+      const existing = buckets.get(key);
+      if (existing) {
+        existing.rows.push(mat);
+      } else {
+        buckets.set(key, { label, order, rows: [mat] });
+      }
+    };
+    for (const mat of sortedCraftMaterials) {
+      if (materialGroupBy === 'rarity') {
+        const key = mat.rarity ?? 'Unranked';
+        const label = mat.rarity ?? 'Universal / Unranked';
+        const order = mat.rarity ? (MATERIAL_RARITY_ORDER[mat.rarity] ?? 9) : 9;
+        pushRow(key, label, order, mat);
+      } else if (materialGroupBy === 'skill') {
+        const book = parseCraftBook(mat.requiredSkill);
+        const order = isUniversalMaterial(mat.requiredSkill) ? 2 : 1;
+        pushRow(book, book, order, mat);
+      } else if (materialGroupBy === 'tier') {
+        const tier = parseCraftTier(mat.requiredSkill);
+        if (tier.includes('A') && !tier.includes('B') && !tier.includes('C')) {
+          pushRow('A', 'Tier A · Common', 1, mat);
+        } else if (tier.includes('B') && !tier.includes('A') && !tier.includes('C')) {
+          pushRow('B', 'Tier B · Scarce', 2, mat);
+        } else if (tier.includes('C') && !tier.includes('A') && !tier.includes('B')) {
+          pushRow('C', 'Tier C · Rare', 3, mat);
+        } else {
+          pushRow('All', 'All / Universal', 4, mat);
+        }
+      }
+    }
+    return Array.from(buckets.entries())
+      .sort(([, a], [, b]) => {
+        if (a.order !== b.order) return a.order - b.order;
+        return a.label.localeCompare(b.label, 'nl', { sensitivity: 'base' });
+      })
+      .map(([key, value]) => ({ key, label: value.label, rows: value.rows }));
+  }, [sortedCraftMaterials, materialGroupBy]);
 
   const masterCraftEntries = useMemo(() => {
     return Object.entries(masterCraftItems)
@@ -1783,7 +2300,7 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
 
   const filteredCraftRecipes = useMemo(() => {
     const q = craftRecipeSearch.trim().toLowerCase();
-    return MUNDANE_CRAFT_RECIPES.filter((rec) => {
+    return craftingRecipes.filter((rec) => {
       const book = parseCraftBook(rec.requiredSkill);
       const tier = parseCraftTier(rec.requiredSkill);
       if (craftRecipeBook !== 'All' && book !== craftRecipeBook) return false;
@@ -1800,7 +2317,100 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
         rec.effectEn.toLowerCase().includes(q)
       );
     });
-  }, [craftRecipeSearch, craftRecipeBook, craftRecipeTier]);
+  }, [craftingRecipes, craftRecipeSearch, craftRecipeBook, craftRecipeTier]);
+
+  const sortedCraftRecipes = useMemo(() => {
+    if (!craftRecipeSort) return filteredCraftRecipes;
+    const { key, direction } = craftRecipeSort;
+    const dir = direction === 'asc' ? 1 : -1;
+    return [...filteredCraftRecipes].sort((a, b) => {
+      if (key === 'insp') {
+        const na = parseInspSortNumber(a.cost);
+        const nb = parseInspSortNumber(b.cost);
+        if (na === null && nb === null) {
+          return a.name.localeCompare(b.name, 'nl', { sensitivity: 'base' });
+        }
+        if (na === null) return 1;
+        if (nb === null) return -1;
+        if (na !== nb) return (na - nb) * dir;
+        return a.name.localeCompare(b.name, 'nl', { sensitivity: 'base' });
+      }
+      if (key === 'materials') {
+        const ma = parseCraftMaterials(a.cost);
+        const mb = parseCraftMaterials(b.cost);
+        const aEmpty = ma === '—';
+        const bEmpty = mb === '—';
+        if (aEmpty && bEmpty) {
+          return a.name.localeCompare(b.name, 'nl', { sensitivity: 'base' });
+        }
+        if (aEmpty) return 1;
+        if (bEmpty) return -1;
+        const cmp = ma.localeCompare(mb, 'nl', { sensitivity: 'base' });
+        return (cmp !== 0 ? cmp : a.name.localeCompare(b.name, 'nl', { sensitivity: 'base' })) * dir;
+      }
+      let cmp = 0;
+      if (key === 'name') {
+        cmp = a.name.localeCompare(b.name, 'nl', { sensitivity: 'base' });
+      } else if (key === 'skill') {
+        const sa = a.skillId
+          ? MOCK_SKILLS.find((s) => s.id === a.skillId)?.nameNl ?? a.requiredSkill
+          : a.requiredSkill;
+        const sb = b.skillId
+          ? MOCK_SKILLS.find((s) => s.id === b.skillId)?.nameNl ?? b.requiredSkill
+          : b.requiredSkill;
+        cmp = sa.localeCompare(sb, 'nl', { sensitivity: 'base' });
+      } else if (key === 'effect') {
+        cmp = a.effectNl.localeCompare(b.effectNl, 'nl', { sensitivity: 'base' });
+      }
+      if (cmp === 0) {
+        cmp = a.name.localeCompare(b.name, 'nl', { sensitivity: 'base' });
+      }
+      return cmp * dir;
+    });
+  }, [filteredCraftRecipes, craftRecipeSort]);
+
+  const groupedCraftRecipes = useMemo(() => {
+    if (craftRecipeGroupBy === 'none') return null;
+    const buckets = new Map<string, { label: string; order: number; rows: MundaneCraftRecipe[] }>();
+    const pushRow = (key: string, label: string, order: number, rec: MundaneCraftRecipe) => {
+      const existing = buckets.get(key);
+      if (existing) {
+        existing.rows.push(rec);
+      } else {
+        buckets.set(key, { label, order, rows: [rec] });
+      }
+    };
+    for (const rec of sortedCraftRecipes) {
+      if (craftRecipeGroupBy === 'skill') {
+        const book = parseCraftBook(rec.requiredSkill);
+        pushRow(book, book, 1, rec);
+      } else if (craftRecipeGroupBy === 'tier') {
+        const tier = parseCraftTier(rec.requiredSkill);
+        if (tier.includes('A') && !tier.includes('B') && !tier.includes('C')) {
+          pushRow('A', 'Tier A', 1, rec);
+        } else if (tier.includes('B') && !tier.includes('A') && !tier.includes('C')) {
+          pushRow('B', 'Tier B', 2, rec);
+        } else if (tier.includes('C') && !tier.includes('A') && !tier.includes('B')) {
+          pushRow('C', 'Tier C', 3, rec);
+        } else {
+          pushRow('Other', 'Multi-tier / Other', 4, rec);
+        }
+      } else if (craftRecipeGroupBy === 'costType') {
+        const usesMaterials = parseCraftMaterials(rec.cost) !== '—';
+        if (usesMaterials) {
+          pushRow('materials', 'Material-based', 1, rec);
+        } else {
+          pushRow('insp', 'Inspiration only', 2, rec);
+        }
+      }
+    }
+    return Array.from(buckets.entries())
+      .sort(([, a], [, b]) => {
+        if (a.order !== b.order) return a.order - b.order;
+        return a.label.localeCompare(b.label, 'nl', { sensitivity: 'base' });
+      })
+      .map(([key, value]) => ({ key, label: value.label, rows: value.rows }));
+  }, [sortedCraftRecipes, craftRecipeGroupBy]);
 
   const selectedMaterial = useMemo(
     () => craftingMaterials.find((m) => m.name === selectedMaterialName) ?? null,
@@ -1816,8 +2426,8 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
   );
 
   const selectedMundaneRecipe = useMemo(
-    () => MUNDANE_CRAFT_RECIPES.find((r) => r.id === selectedMundaneRecipeId) ?? null,
-    [selectedMundaneRecipeId]
+    () => craftingRecipes.find((r) => r.id === selectedMundaneRecipeId) ?? null,
+    [craftingRecipes, selectedMundaneRecipeId]
   );
 
   const linkedMundaneSkill = useMemo(
@@ -2024,6 +2634,74 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
       );
     });
   }, [alchemyRecipes, alchemySearch, alchemyBook, alchemyTier]);
+
+  const sortedAlchemyRecipes = useMemo(() => {
+    if (!alchemyRecipeSort) return filteredRecipes;
+    const { key, direction } = alchemyRecipeSort;
+    const dir = direction === 'asc' ? 1 : -1;
+    return [...filteredRecipes].sort((a, b) => {
+      if (key === 'herbs') {
+        const ha = a.herbs.join(', ');
+        const hb = b.herbs.join(', ');
+        const aEmpty = !ha;
+        const bEmpty = !hb;
+        if (aEmpty && bEmpty) {
+          return a.name.localeCompare(b.name, 'nl', { sensitivity: 'base' });
+        }
+        if (aEmpty) return 1;
+        if (bEmpty) return -1;
+        const cmp = ha.localeCompare(hb, 'nl', { sensitivity: 'base' });
+        return (cmp !== 0 ? cmp : a.name.localeCompare(b.name, 'nl', { sensitivity: 'base' })) * dir;
+      }
+      let cmp = 0;
+      if (key === 'name') {
+        cmp = a.name.localeCompare(b.name, 'nl', { sensitivity: 'base' });
+      } else if (key === 'skill') {
+        const sa = MOCK_SKILLS.find((s) => s.id === a.skillId)?.nameNl ?? a.skill;
+        const sb = MOCK_SKILLS.find((s) => s.id === b.skillId)?.nameNl ?? b.skill;
+        cmp = sa.localeCompare(sb, 'nl', { sensitivity: 'base' });
+      } else if (key === 'inspiration') {
+        cmp = a.inspiration - b.inspiration;
+      } else if (key === 'effect') {
+        cmp = a.effectNl.localeCompare(b.effectNl, 'nl', { sensitivity: 'base' });
+      }
+      if (cmp === 0) {
+        cmp = a.name.localeCompare(b.name, 'nl', { sensitivity: 'base' });
+      }
+      return cmp * dir;
+    });
+  }, [filteredRecipes, alchemyRecipeSort]);
+
+  const groupedAlchemyRecipes = useMemo(() => {
+    if (alchemyRecipeGroupBy === 'none') return null;
+    const buckets = new Map<string, { label: string; order: number; rows: AlchemyRecipe[] }>();
+    const pushRow = (key: string, label: string, order: number, rec: AlchemyRecipe) => {
+      const existing = buckets.get(key);
+      if (existing) {
+        existing.rows.push(rec);
+      } else {
+        buckets.set(key, { label, order, rows: [rec] });
+      }
+    };
+    for (const rec of sortedAlchemyRecipes) {
+      if (alchemyRecipeGroupBy === 'skill') {
+        pushRow(rec.skill, rec.skill, 1, rec);
+      } else if (alchemyRecipeGroupBy === 'tier') {
+        if (rec.tier === 'A') pushRow('A', 'Tier A (Basic)', 1, rec);
+        else if (rec.tier === 'B') pushRow('B', 'Tier B (Basic)', 2, rec);
+        else pushRow('C', 'Tier C (Extra)', 3, rec);
+      } else if (alchemyRecipeGroupBy === 'herbUsage') {
+        if (rec.herbs.length > 0) pushRow('herbs', 'Herb-based', 1, rec);
+        else pushRow('insp', 'Inspiration only', 2, rec);
+      }
+    }
+    return Array.from(buckets.entries())
+      .sort(([, a], [, b]) => {
+        if (a.order !== b.order) return a.order - b.order;
+        return a.label.localeCompare(b.label, 'nl', { sensitivity: 'base' });
+      })
+      .map(([key, value]) => ({ key, label: value.label, rows: value.rows }));
+  }, [sortedAlchemyRecipes, alchemyRecipeGroupBy]);
 
   // Armour calculations
   const rawAp =
@@ -2259,6 +2937,7 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
           inspectableItems={inspectableItems}
           alchemyRecipes={alchemyRecipes}
           craftingMaterials={craftingMaterials}
+          craftingRecipes={craftingRecipes}
           onCreateItem={onCreateItem}
           onOpenProposal={(ruleId) => setSelectedRuleId(ruleId)}
         />
@@ -2271,6 +2950,7 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
           inspectableItems={inspectableItems}
           alchemyRecipes={alchemyRecipes}
           craftingMaterials={craftingMaterials}
+          craftingRecipes={craftingRecipes}
           onCreateItem={onCreateItem}
           onOpenProposal={(ruleId) => setSelectedRuleId(ruleId)}
         />
@@ -2368,6 +3048,98 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
           spellRulesCategory !== 'All' ||
           spellRulesProposalFilter !== 'All';
 
+        const sortedEntries = (() => {
+          if (!spellRulesSort) return filteredEntries;
+          const { key, direction } = spellRulesSort;
+          const dir = direction === 'asc' ? 1 : -1;
+          return [...filteredEntries].sort((a, b) => {
+            let cmp = 0;
+            if (key === 'name') {
+              cmp = a.name.localeCompare(b.name, 'nl', { sensitivity: 'base' });
+            } else if (key === 'ruleCategory') {
+              cmp = a.ruleCategory.localeCompare(b.ruleCategory, 'nl', { sensitivity: 'base' });
+            } else if (key === 'summary') {
+              cmp = a.summaryNl.localeCompare(b.summaryNl, 'nl', { sensitivity: 'base' });
+            }
+            if (cmp === 0) {
+              cmp = a.name.localeCompare(b.name, 'nl', { sensitivity: 'base' });
+            }
+            return cmp * dir;
+          });
+        })();
+
+        const groupedEntries = (() => {
+          if (spellRulesGroupBy === 'none') return null;
+          const buckets = new Map<
+            string,
+            { label: string; order: number; rows: typeof entries }
+          >();
+          const pushRow = (
+            key: string,
+            label: string,
+            order: number,
+            row: (typeof entries)[number]
+          ) => {
+            const existing = buckets.get(key);
+            if (existing) existing.rows.push(row);
+            else buckets.set(key, { label, order, rows: [row] });
+          };
+          for (const entry of sortedEntries) {
+            if (spellRulesGroupBy === 'ruleCategory') {
+              pushRow(entry.ruleCategory, entry.ruleCategory, 1, entry);
+            } else if (spellRulesGroupBy === 'proposalStatus') {
+              const hasProposal = Boolean(spellTypeProposalMap.get(entry.id));
+              if (hasProposal) {
+                pushRow('with-proposal', 'With active proposal', 1, entry);
+              } else {
+                pushRow('standard', 'No active proposal', 2, entry);
+              }
+            }
+          }
+          return Array.from(buckets.entries())
+            .sort(([, a], [, b]) => {
+              if (a.order !== b.order) return a.order - b.order;
+              return a.label.localeCompare(b.label, 'nl', { sensitivity: 'base' });
+            })
+            .map(([key, value]) => ({ key, label: value.label, rows: value.rows }));
+        })();
+
+        const colSpan = showActionsCol ? 5 : 4;
+        const activeSortLabel = spellRulesSort
+          ? SPELL_RULE_SORT_COLUMNS.find((c) => c.key === spellRulesSort.key)?.label ?? null
+          : null;
+        const activeGroupLabel =
+          spellRulesGroupBy !== 'none'
+            ? SPELL_RULE_GROUP_OPTIONS.find((g) => g.value === spellRulesGroupBy)?.label ?? null
+            : null;
+        const allGroupsCollapsed =
+          Boolean(groupedEntries?.length) &&
+          groupedEntries!.every((g) => spellRulesCollapsedGroups.has(g.key));
+
+        const openSpellRulesHeaderMenu = (
+          e: React.MouseEvent,
+          columnKey: SpellRuleSortKey,
+          columnLabel: string
+        ) => {
+          e.preventDefault();
+          e.stopPropagation();
+          setSpellRulesHeaderMenu({ x: e.clientX, y: e.clientY, columnKey, columnLabel });
+        };
+
+        const handleSetSpellRulesGroup = (next: SpellRuleGroupBy) => {
+          setSpellRulesGroupBy(next);
+          setSpellRulesCollapsedGroups(new Set());
+        };
+
+        const toggleSpellRulesGroupCollapse = (groupKey: string) => {
+          setSpellRulesCollapsedGroups((prev) => {
+            const next = new Set(prev);
+            if (next.has(groupKey)) next.delete(groupKey);
+            else next.add(groupKey);
+            return next;
+          });
+        };
+
         return (
           <div className="space-y-6">
             <div className="flex flex-wrap items-end justify-between gap-3 border-b border-[#EBE6DF] pb-5">
@@ -2379,7 +3151,7 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
                   {sectionTitle}
                 </h2>
                 <p className="mt-1 text-xs text-[#6B6560]">
-                  Select any row to view the full bilingual rule text.
+                  Select any row for full bilingual text. Click column headers to sort, or right-click for grouping &amp; options.
                 </p>
               </div>
               {canPropose && (
@@ -2559,14 +3331,57 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
               </div>
             )}
 
+            <ActiveTableViewBar
+              sortLabel={activeSortLabel}
+              sortDirection={spellRulesSort?.direction ?? null}
+              groupLabel={activeGroupLabel}
+              groupCount={groupedEntries?.length ?? 0}
+              allCollapsed={allGroupsCollapsed}
+              onClearSort={() => setSpellRulesSort(null)}
+              onClearGroup={() => handleSetSpellRulesGroup('none')}
+              onToggleCollapseAll={() => {
+                if (!groupedEntries) return;
+                setSpellRulesCollapsedGroups(
+                  allGroupsCollapsed
+                    ? new Set()
+                    : new Set(groupedEntries.map((g) => g.key))
+                );
+              }}
+              onResetAll={() => {
+                setSpellRulesSort(null);
+                handleSetSpellRulesGroup('none');
+              }}
+            />
+
             {/* Compact Table */}
             <div className="overflow-x-auto rounded-sm border border-[#EBE6DF] bg-white">
               <table className="w-full min-w-[680px] border-collapse text-left text-sm">
                 <thead>
                   <tr className="border-b border-[#EBE6DF] bg-[#FAF9F7] font-mono text-[10px] uppercase tracking-wider text-[#6B6560]">
-                    <th className="py-2 pl-4 pr-3 font-semibold">Rule (NL / EN)</th>
-                    <th className="px-3 py-2 font-semibold">Rule Category</th>
-                    <th className="px-3 py-2 font-semibold">Summary (NL / EN)</th>
+                    <SortableHeaderCell
+                      columnKey="name"
+                      label="Rule (NL / EN)"
+                      sortState={spellRulesSort}
+                      onToggleSort={(k) => setSpellRulesSort((prev) => cycleSortState(prev, k))}
+                      onOpenContextMenu={openSpellRulesHeaderMenu}
+                      className="py-2 pl-4 pr-3 font-semibold"
+                    />
+                    <SortableHeaderCell
+                      columnKey="ruleCategory"
+                      label="Rule Category"
+                      sortState={spellRulesSort}
+                      onToggleSort={(k) => setSpellRulesSort((prev) => cycleSortState(prev, k))}
+                      onOpenContextMenu={openSpellRulesHeaderMenu}
+                      className="px-3 py-2 font-semibold"
+                    />
+                    <SortableHeaderCell
+                      columnKey="summary"
+                      label="Summary (NL / EN)"
+                      sortState={spellRulesSort}
+                      onToggleSort={(k) => setSpellRulesSort((prev) => cycleSortState(prev, k))}
+                      onOpenContextMenu={openSpellRulesHeaderMenu}
+                      className="px-3 py-2 font-semibold"
+                    />
                     {showActionsCol && (
                       <th className="px-3 py-2 font-semibold">Actions</th>
                     )}
@@ -2574,10 +3389,10 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#EBE6DF]">
-                  {filteredEntries.length === 0 ? (
+                  {sortedEntries.length === 0 ? (
                     <tr>
                       <td
-                        colSpan={showActionsCol ? 5 : 4}
+                        colSpan={colSpan}
                         className="px-6 py-10 text-center text-xs text-[#6B6560]"
                       >
                         {entries.length === 0
@@ -2591,136 +3406,194 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
                           : 'No rules match the current filters.'}
                       </td>
                     </tr>
-                  ) : (
-                    filteredEntries.map((spellType) => {
-                    const editCode = codeBuilder(spellType.name, false, spellType.ruleCategory);
-                    const delCode = codeBuilder(spellType.name, true, spellType.ruleCategory);
-                    const specificRule = spellTypeProposalMap.get(spellType.id) ?? null;
+                  ) : (() => {
+                    const renderSpellTypeRow = (spellType: (typeof entries)[number]) => {
+                      const editCode = codeBuilder(spellType.name, false, spellType.ruleCategory);
+                      const delCode = codeBuilder(spellType.name, true, spellType.ruleCategory);
+                      const specificRule = spellTypeProposalMap.get(spellType.id) ?? null;
 
-                    return (
-                      <tr
-                        key={spellType.id}
-                        onClick={() => setSelectedSpellTypeId(spellType.id)}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter' || e.key === ' ') {
-                            e.preventDefault();
-                            setSelectedSpellTypeId(spellType.id);
-                          }
-                        }}
-                        tabIndex={0}
-                        role="button"
-                        aria-label={`View details for ${spellType.name}`}
-                        className="group cursor-pointer transition-colors hover:bg-[#FAF9F7] focus:bg-[#FAF9F7] focus:outline-none"
-                      >
-                        <td className="max-w-[230px] py-2.5 pl-4 pr-3">
-                          <p className="font-medium text-[#1C1917] group-hover:text-[#800020]">
-                            {spellType.name}
-                          </p>
-                          {spellType.nameEn && spellType.nameEn !== spellType.name && (
-                            <p className="font-mono text-[11px] italic text-[#6B6560]">
-                              {spellType.nameEn}
+                      return (
+                        <tr
+                          key={spellType.id}
+                          onClick={() => setSelectedSpellTypeId(spellType.id)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault();
+                              setSelectedSpellTypeId(spellType.id);
+                            }
+                          }}
+                          tabIndex={0}
+                          role="button"
+                          aria-label={`View details for ${spellType.name}`}
+                          className="group cursor-pointer transition-colors hover:bg-[#FAF9F7] focus:bg-[#FAF9F7] focus:outline-none"
+                        >
+                          <td className="max-w-[230px] py-2.5 pl-4 pr-3">
+                            <p className="font-medium text-[#1C1917] group-hover:text-[#800020]">
+                              {spellType.name}
                             </p>
-                          )}
-                        </td>
-                        <td className="whitespace-nowrap px-3 py-2.5 font-mono text-xs text-[#6B6560]">
-                          {spellType.ruleCategory}
-                        </td>
-                        <td className="px-3 py-2.5 text-xs leading-relaxed">
-                          <p className="text-[#444444]">{spellType.summaryNl}</p>
-                          <p className="mt-0.5 italic text-[#6B6560]">{spellType.summaryEn}</p>
-                        </td>
-                        {showActionsCol && (
-                          <td
-                            className="whitespace-nowrap px-3 py-2.5 text-xs"
-                            onClick={(e) => e.stopPropagation()}
-                          >
-                            <div className="flex items-center gap-1.5">
-                              {isCommittee && (
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setProposingTarget({
-                                      name: spellType.name,
-                                      descriptionNl: spellType.descriptionNl,
-                                      descriptionEn: spellType.descriptionEn,
-                                      sourceType: 'SpellType',
-                                      category: sectionRuleCategory,
-                                      sourceBook: `${sectionTitle} — ${spellType.ruleCategory} V07-Draft`,
-                                    });
-                                    setPropCode(editCode);
-                                    setPropCodeTouched(true);
-                                    setPropTitleNl(spellType.name);
-                                    setPropTitleEn(spellType.nameEn ?? spellType.name);
-                                    setPropContentNl(spellType.descriptionNl);
-                                    setPropContentEn(spellType.descriptionEn);
-                                    setPropTags(
-                                      `${spellType.name}, ${sectionTitle}, ${spellType.ruleCategory}, ${sectionRuleCategory}`
-                                    );
-                                  }}
-                                  className="inline-flex items-center gap-1 rounded-sm border border-[#EBE6DF] bg-white px-2 py-1 text-[10px] font-medium text-[#6B6560] transition-colors hover:border-[#800020]/40 hover:text-[#800020]"
-                                  title="Propose rule change"
-                                >
-                                  <Pencil className="h-3 w-3" />
-                                  <span>Edit</span>
-                                </button>
-                              )}
-                              {isCommittee && (
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setProposingTarget({
-                                      name: `${spellType.name} Removal`,
-                                      descriptionNl: spellType.descriptionNl,
-                                      descriptionEn: spellType.descriptionEn,
-                                      sourceType: 'RuleDeletion',
-                                      category: sectionRuleCategory,
-                                      sourceBook: `${sectionTitle} — ${spellType.ruleCategory} V07-Draft`,
-                                    });
-                                    setPropCode(delCode);
-                                    setPropTitleNl(`Verwijderingsvoorstel: ${spellType.name}`);
-                                    setPropTitleEn(`Removal proposal: ${spellType.name}`);
-                                    setPropContentNl(
-                                      `Voorstel om regel "${spellType.name}" (${spellType.ruleCategory}) te verwijderen.\n\nHuidige tekst:\n${spellType.descriptionNl}`
-                                    );
-                                    setPropContentEn(
-                                      `Proposal to remove rule "${spellType.name}" (${spellType.ruleCategory}).\n\nCurrent text:\n${spellType.descriptionEn}`
-                                    );
-                                    setPropTags(
-                                      `${spellType.name}, ${sectionTitle}, ${spellType.ruleCategory}, Removal Proposal, ${sectionRuleCategory}`
-                                    );
-                                  }}
-                                  className="inline-flex items-center gap-1 rounded-sm border border-[#EBE6DF] bg-white px-2 py-1 text-[10px] font-medium text-[#6B6560] transition-colors hover:border-[#DC2626]/40 hover:text-[#DC2626]"
-                                  title="Propose deletion"
-                                >
-                                  <Trash2 className="h-3 w-3" />
-                                  <span>Delete</span>
-                                </button>
-                              )}
-                              {specificRule && (
-                                <button
-                                  type="button"
-                                  onClick={() => setSelectedRuleId(specificRule.id)}
-                                  className="inline-flex items-center gap-1 rounded-sm border border-[#D97706]/40 bg-[#D97706]/10 px-2 py-1 text-[10px] font-semibold text-[#B45309] transition-colors hover:bg-[#D97706]/20"
-                                  title="Open proposal modal"
-                                >
-                                  <span>
-                                    Proposal ({specificRule.status === 'Draft' ? 'Draft' : 'In Review'})
-                                  </span>
-                                </button>
-                              )}
-                            </div>
+                            {spellType.nameEn && spellType.nameEn !== spellType.name && (
+                              <p className="font-mono text-[11px] italic text-[#6B6560]">
+                                {spellType.nameEn}
+                              </p>
+                            )}
                           </td>
-                        )}
-                        <td className="py-2.5 pr-3 text-right">
-                          <ChevronRight className="inline-block h-4 w-4 text-[#A8A29E] transition-colors group-hover:text-[#800020]" />
-                        </td>
-                      </tr>
-                    );
-                  })
-                  )}
+                          <td className="whitespace-nowrap px-3 py-2.5 font-mono text-xs text-[#6B6560]">
+                            {spellType.ruleCategory}
+                          </td>
+                          <td className="px-3 py-2.5 text-xs leading-relaxed">
+                            <p className="text-[#444444]">{spellType.summaryNl}</p>
+                            <p className="mt-0.5 italic text-[#6B6560]">{spellType.summaryEn}</p>
+                          </td>
+                          {showActionsCol && (
+                            <td
+                              className="whitespace-nowrap px-3 py-2.5 text-xs"
+                              onClick={(e) => e.stopPropagation()}
+                            >
+                              <div className="flex items-center gap-1.5">
+                                {isCommittee && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setProposingTarget({
+                                        name: spellType.name,
+                                        descriptionNl: spellType.descriptionNl,
+                                        descriptionEn: spellType.descriptionEn,
+                                        sourceType: 'SpellType',
+                                        category: sectionRuleCategory,
+                                        sourceBook: `${sectionTitle} — ${spellType.ruleCategory} V07-Draft`,
+                                      });
+                                      setPropCode(editCode);
+                                      setPropCodeTouched(true);
+                                      setPropTitleNl(spellType.name);
+                                      setPropTitleEn(spellType.nameEn ?? spellType.name);
+                                      setPropContentNl(spellType.descriptionNl);
+                                      setPropContentEn(spellType.descriptionEn);
+                                      setPropTags(
+                                        `${spellType.name}, ${sectionTitle}, ${spellType.ruleCategory}, ${sectionRuleCategory}`
+                                      );
+                                    }}
+                                    className="inline-flex items-center gap-1 rounded-sm border border-[#EBE6DF] bg-white px-2 py-1 text-[10px] font-medium text-[#6B6560] transition-colors hover:border-[#800020]/40 hover:text-[#800020]"
+                                    title="Propose rule change"
+                                  >
+                                    <Pencil className="h-3 w-3" />
+                                    <span>Edit</span>
+                                  </button>
+                                )}
+                                {isCommittee && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setProposingTarget({
+                                        name: `${spellType.name} Removal`,
+                                        descriptionNl: spellType.descriptionNl,
+                                        descriptionEn: spellType.descriptionEn,
+                                        sourceType: 'RuleDeletion',
+                                        category: sectionRuleCategory,
+                                        sourceBook: `${sectionTitle} — ${spellType.ruleCategory} V07-Draft`,
+                                      });
+                                      setPropCode(delCode);
+                                      setPropTitleNl(`Verwijderingsvoorstel: ${spellType.name}`);
+                                      setPropTitleEn(`Removal proposal: ${spellType.name}`);
+                                      setPropContentNl(
+                                        `Voorstel om regel "${spellType.name}" (${spellType.ruleCategory}) te verwijderen.\n\nHuidige tekst:\n${spellType.descriptionNl}`
+                                      );
+                                      setPropContentEn(
+                                        `Proposal to remove rule "${spellType.name}" (${spellType.ruleCategory}).\n\nCurrent text:\n${spellType.descriptionEn}`
+                                      );
+                                      setPropTags(
+                                        `${spellType.name}, ${sectionTitle}, ${spellType.ruleCategory}, Removal Proposal, ${sectionRuleCategory}`
+                                      );
+                                    }}
+                                    className="inline-flex items-center gap-1 rounded-sm border border-[#EBE6DF] bg-white px-2 py-1 text-[10px] font-medium text-[#6B6560] transition-colors hover:border-[#DC2626]/40 hover:text-[#DC2626]"
+                                    title="Propose deletion"
+                                  >
+                                    <Trash2 className="h-3 w-3" />
+                                    <span>Delete</span>
+                                  </button>
+                                )}
+                                {specificRule && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setSelectedRuleId(specificRule.id)}
+                                    className="inline-flex items-center gap-1 rounded-sm border border-[#D97706]/40 bg-[#D97706]/10 px-2 py-1 text-[10px] font-semibold text-[#B45309] transition-colors hover:bg-[#D97706]/20"
+                                    title="Open proposal modal"
+                                  >
+                                    <span>
+                                      Proposal ({specificRule.status === 'Draft' ? 'Draft' : 'In Review'})
+                                    </span>
+                                  </button>
+                                )}
+                              </div>
+                            </td>
+                          )}
+                          <td className="py-2.5 pr-3 text-right">
+                            <ChevronRight className="inline-block h-4 w-4 text-[#A8A29E] transition-colors group-hover:text-[#800020]" />
+                          </td>
+                        </tr>
+                      );
+                    };
+
+                    return groupedEntries
+                      ? groupedEntries.map((group) => {
+                          const isCollapsed = spellRulesCollapsedGroups.has(group.key);
+                          return (
+                            <React.Fragment key={group.key}>
+                              <tr className="bg-[#FAF9F7]">
+                                <td colSpan={colSpan} className="p-0">
+                                  <button
+                                    type="button"
+                                    onClick={() => toggleSpellRulesGroupCollapse(group.key)}
+                                    aria-expanded={!isCollapsed}
+                                    className="flex w-full items-center justify-between px-4 py-1.5 text-left transition-colors hover:bg-[#FAF9F7]/60"
+                                  >
+                                    <span className="inline-flex items-center gap-1.5 font-mono text-[10px] font-semibold uppercase tracking-wider text-[#1C1917]">
+                                      {isCollapsed ? (
+                                        <ChevronRight className="h-3.5 w-3.5 text-[#6B6560]" />
+                                      ) : (
+                                        <ChevronDown className="h-3.5 w-3.5 text-[#6B6560]" />
+                                      )}
+                                      <span>{group.label}</span>
+                                    </span>
+                                    <span className="font-mono text-[10px] tabular-nums text-[#6B6560]">
+                                      {group.rows.length}{' '}
+                                      {group.rows.length === 1 ? 'rule' : 'rules'}
+                                    </span>
+                                  </button>
+                                </td>
+                              </tr>
+                              {!isCollapsed && group.rows.map(renderSpellTypeRow)}
+                            </React.Fragment>
+                          );
+                        })
+                      : sortedEntries.map(renderSpellTypeRow);
+                  })()}
                 </tbody>
               </table>
             </div>
+
+            <TableHeaderContextMenu
+              menu={spellRulesHeaderMenu}
+              sortState={spellRulesSort}
+              sortColumns={SPELL_RULE_SORT_COLUMNS}
+              groupBy={spellRulesGroupBy}
+              groupOptions={SPELL_RULE_GROUP_OPTIONS}
+              noneGroupValue="none"
+              onSetSort={setSpellRulesSort}
+              onSetGroupBy={handleSetSpellRulesGroup}
+              onExpandAllGroups={() => setSpellRulesCollapsedGroups(new Set())}
+              onCollapseAllGroups={() => {
+                if (groupedEntries) {
+                  setSpellRulesCollapsedGroups(
+                    new Set(groupedEntries.map((g) => g.key))
+                  );
+                }
+              }}
+              onResetAll={() => {
+                setSpellRulesSort(null);
+                handleSetSpellRulesGroup('none');
+              }}
+              onClose={() => setSpellRulesHeaderMenu(null)}
+            />
 
             {/* Detail Modal */}
             {selectedSpellType && (() => {
@@ -3626,13 +4499,170 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
                   (specificRule.status === 'Under Review' || specificRule.status === 'Draft')
                 );
               });
+            const herbColSpan = showHerbActions ? 7 : 6;
+            const activeHerbSortLabel = herbSort
+              ? HERB_SORT_COLUMNS.find((c) => c.key === herbSort.key)?.label ?? null
+              : null;
+            const activeHerbGroupLabel =
+              herbGroupBy !== 'none'
+                ? HERB_GROUP_OPTIONS.find((g) => g.value === herbGroupBy)?.label ?? null
+                : null;
+            const allHerbGroupsCollapsed =
+              Boolean(groupedHerbs?.length) &&
+              groupedHerbs!.every((g) => herbCollapsedGroups.has(g.key));
+            const openHerbHeaderMenu = (
+              e: React.MouseEvent,
+              columnKey: HerbSortKey,
+              columnLabel: string
+            ) => {
+              e.preventDefault();
+              e.stopPropagation();
+              setAlchemyRecipeHeaderMenu(null);
+              setHerbHeaderMenu({
+                x: e.clientX,
+                y: e.clientY,
+                columnKey,
+                columnLabel,
+              });
+            };
+            const handleSetHerbGroup = (next: HerbGroupBy) => {
+              setHerbGroupBy(next);
+              setHerbCollapsedGroups(new Set());
+            };
+            const toggleHerbGroupCollapse = (groupKey: string) => {
+              setHerbCollapsedGroups((prev) => {
+                const next = new Set(prev);
+                if (next.has(groupKey)) next.delete(groupKey);
+                else next.add(groupKey);
+                return next;
+              });
+            };
+            const renderHerbRow = (herb: HerbInfo) => {
+              const count = recipesByHerb[herb.name]?.length ?? 0;
+              const specificRule = findSpecificRuleItem(herb.name, inspectableItems);
+              const hasProposal =
+                specificRule &&
+                (specificRule.status === 'Under Review' ||
+                  specificRule.status === 'Draft');
+              return (
+                <tr
+                  key={herb.name}
+                  onClick={() => setSelectedHerbName(herb.name)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      setSelectedHerbName(herb.name);
+                    }
+                  }}
+                  tabIndex={0}
+                  role="button"
+                  aria-label={`View details and recipes for ${herb.name}`}
+                  className="group cursor-pointer transition-colors hover:bg-[#FAF9F7] focus:bg-[#FAF9F7] focus:outline-none"
+                >
+                  <td className="whitespace-nowrap py-2 pl-4 pr-3 font-medium text-[#1C1917] group-hover:text-[#800020]">
+                    {herb.name}
+                  </td>
+                  <td className="whitespace-nowrap px-3 py-2">
+                    <span
+                      className={`rounded-sm border px-2 py-0.5 text-[10px] font-medium ${HERB_RARITY_STYLES[herb.rarity]}`}
+                    >
+                      {herb.rarity}
+                    </span>
+                  </td>
+                  <td className="whitespace-nowrap px-3 py-2 text-xs">
+                    <p className="text-[#444444]">{herb.primarySkill}</p>
+                    <p className="text-[11px] italic text-[#6B6560]">
+                      {getBookEn(herb.primarySkill)}
+                    </p>
+                  </td>
+                  <td className="whitespace-nowrap px-3 py-2 font-mono text-[11px] text-[#6B6560] tabular-nums">
+                    {herb.replacesInspirationAt
+                      ? `${herb.replacesInspirationAt}:1 Insp`
+                      : '—'}
+                  </td>
+                  <td className="whitespace-nowrap px-3 py-2 font-mono text-xs text-[#444444] tabular-nums">
+                    {count} {count === 1 ? 'recipe' : 'recipes'}
+                  </td>
+                  {showHerbActions && (
+                    <td
+                      className="whitespace-nowrap px-3 py-2 text-xs"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <div className="flex items-center gap-1.5">
+                        {isCommittee && (
+                          <button
+                            type="button"
+                            onClick={() => openEditHerbModal(herb)}
+                            className="inline-flex items-center gap-1 rounded-sm border border-[#EBE6DF] bg-white px-2 py-1 text-[10px] font-medium text-[#6B6560] hover:border-[#800020]/40 hover:text-[#800020]"
+                            title="Propose rule change"
+                          >
+                            <Pencil className="h-3 w-3" />
+                            <span>Edit</span>
+                          </button>
+                        )}
+                        {isCommittee && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setProposingTarget({
+                                name: `${herb.name} Removal`,
+                                descriptionNl: herb.loreNl,
+                                descriptionEn: herb.loreEn,
+                                sourceType: 'RuleDeletion',
+                                category: 'Alchemie',
+                                sourceBook: 'Alchemie & Kruiden V07-Draft',
+                              });
+                              setPropCode(
+                                `VA-HERB-${herb.name.replace(/[^A-Za-z0-9]/g, '').toUpperCase().slice(0, 8)}-DEL`
+                              );
+                              setPropTitleNl(`Verwijderingsvoorstel: ${herb.name}`);
+                              setPropTitleEn(`Removal proposal: ${herb.name}`);
+                              setPropContentNl(
+                                `Voorstel om kruid "${herb.name}" (${herb.rarity}, ${herb.primarySkill}) te verwijderen.\n\nHuidige tekst:\n${herb.loreNl}`
+                              );
+                              setPropContentEn(
+                                `Proposal to remove herb "${herb.name}" (${herb.rarity}, ${getBookEn(
+                                  herb.primarySkill
+                                )}).\n\nCurrent text:\n${herb.loreEn}`
+                              );
+                              setPropTags(
+                                `${herb.name}, Magical Herbs, Removal Proposal, Alchemie`
+                              );
+                            }}
+                            className="inline-flex items-center gap-1 rounded-sm border border-[#EBE6DF] bg-white px-2 py-1 text-[10px] font-medium text-[#6B6560] transition-colors hover:border-[#DC2626]/40 hover:text-[#DC2626]"
+                            title="Propose deletion"
+                          >
+                            <Trash2 className="h-3 w-3" />
+                            <span>Delete</span>
+                          </button>
+                        )}
+                        {hasProposal && (
+                          <button
+                            type="button"
+                            onClick={() => setSelectedRuleId(specificRule.id)}
+                            className="inline-flex items-center gap-1 rounded-sm border border-[#D97706]/40 bg-[#D97706]/10 px-2 py-1 text-[10px] font-semibold text-[#B45309] hover:bg-[#D97706]/20"
+                            title="Open proposal modal"
+                          >
+                            <Megaphone className="h-3 w-3" />
+                            <span>Proposal</span>
+                          </button>
+                        )}
+                      </div>
+                    </td>
+                  )}
+                  <td className="py-2 pr-3 text-right text-[#A8A29E] group-hover:text-[#800020]">
+                    <ChevronRight className="ml-auto h-4 w-4" />
+                  </td>
+                </tr>
+              );
+            };
             return (
               <div className="space-y-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <h2 className="font-serif text-xl font-semibold text-[#1C1917]">Magical Herbs</h2>
                     <span className="text-xs text-[#6B6560]">
-                      Select a herb to view full details and known recipes.
+                      Select a herb for full details. Click column headers to sort, or right-click for grouping &amp; options.
                     </span>
                   </div>
                   {canPropose && (
@@ -3647,142 +4677,135 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
                   )}
                 </div>
 
+                <ActiveTableViewBar
+                  sortLabel={activeHerbSortLabel}
+                  sortDirection={herbSort?.direction ?? null}
+                  groupLabel={activeHerbGroupLabel}
+                  groupCount={groupedHerbs?.length ?? 0}
+                  allCollapsed={allHerbGroupsCollapsed}
+                  onClearSort={() => setHerbSort(null)}
+                  onClearGroup={() => handleSetHerbGroup('none')}
+                  onToggleCollapseAll={() => {
+                    if (!groupedHerbs) return;
+                    setHerbCollapsedGroups(
+                      allHerbGroupsCollapsed
+                        ? new Set()
+                        : new Set(groupedHerbs.map((g) => g.key))
+                    );
+                  }}
+                  onResetAll={() => {
+                    setHerbSort(null);
+                    handleSetHerbGroup('none');
+                  }}
+                />
+
                 <div className="overflow-x-auto rounded-sm border border-[#EBE6DF] bg-white">
                   <table className="w-full min-w-[640px] border-collapse text-left text-sm">
                     <thead>
                       <tr className="border-b border-[#EBE6DF] bg-[#FAF9F7] font-mono text-[10px] uppercase tracking-wider text-[#6B6560]">
-                        <th className="py-2 pl-4 pr-3 font-semibold">Herb</th>
-                        <th className="px-3 py-2 font-semibold">Rarity</th>
-                        <th className="px-3 py-2 font-semibold">Primary Skill</th>
-                        <th className="px-3 py-2 font-semibold">Swap Rule</th>
-                        <th className="px-3 py-2 font-semibold">Recipes</th>
+                        <SortableHeaderCell
+                          columnKey="name"
+                          label="Herb"
+                          sortState={herbSort}
+                          onToggleSort={(k) => setHerbSort((prev) => cycleSortState(prev, k))}
+                          onOpenContextMenu={openHerbHeaderMenu}
+                          className="py-2 pl-4 pr-3 font-semibold"
+                        />
+                        <SortableHeaderCell
+                          columnKey="rarity"
+                          label="Rarity"
+                          sortState={herbSort}
+                          onToggleSort={(k) => setHerbSort((prev) => cycleSortState(prev, k))}
+                          onOpenContextMenu={openHerbHeaderMenu}
+                          className="px-3 py-2 font-semibold"
+                        />
+                        <SortableHeaderCell
+                          columnKey="primarySkill"
+                          label="Primary Skill"
+                          sortState={herbSort}
+                          onToggleSort={(k) => setHerbSort((prev) => cycleSortState(prev, k))}
+                          onOpenContextMenu={openHerbHeaderMenu}
+                          className="px-3 py-2 font-semibold"
+                        />
+                        <SortableHeaderCell
+                          columnKey="swapRule"
+                          label="Swap Rule"
+                          sortState={herbSort}
+                          onToggleSort={(k) => setHerbSort((prev) => cycleSortState(prev, k))}
+                          onOpenContextMenu={openHerbHeaderMenu}
+                          className="px-3 py-2 font-semibold"
+                        />
+                        <SortableHeaderCell
+                          columnKey="recipeCount"
+                          label="Recipes"
+                          sortState={herbSort}
+                          onToggleSort={(k) => setHerbSort((prev) => cycleSortState(prev, k))}
+                          onOpenContextMenu={openHerbHeaderMenu}
+                          className="px-3 py-2 font-semibold"
+                        />
                         {showHerbActions && <th className="px-3 py-2 font-semibold">Actions</th>}
                         <th className="w-8 py-2 pr-3" aria-label="Open herb details" />
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[#EBE6DF]">
-                      {herbs.map((herb) => {
-                        const count = recipesByHerb[herb.name]?.length ?? 0;
-                        const specificRule = findSpecificRuleItem(herb.name, inspectableItems);
-                        const hasProposal =
-                          specificRule &&
-                          (specificRule.status === 'Under Review' ||
-                            specificRule.status === 'Draft');
-                        return (
-                          <tr
-                            key={herb.name}
-                            onClick={() => setSelectedHerbName(herb.name)}
-                            onKeyDown={(e) => {
-                              if (e.key === 'Enter' || e.key === ' ') {
-                                e.preventDefault();
-                                setSelectedHerbName(herb.name);
-                              }
-                            }}
-                            tabIndex={0}
-                            role="button"
-                            aria-label={`View details and recipes for ${herb.name}`}
-                            className="group cursor-pointer transition-colors hover:bg-[#FAF9F7] focus:bg-[#FAF9F7] focus:outline-none"
-                          >
-                            <td className="whitespace-nowrap py-2 pl-4 pr-3 font-medium text-[#1C1917] group-hover:text-[#800020]">
-                              {herb.name}
-                            </td>
-                            <td className="whitespace-nowrap px-3 py-2">
-                              <span
-                                className={`rounded-sm border px-2 py-0.5 text-[10px] font-medium ${HERB_RARITY_STYLES[herb.rarity]}`}
-                              >
-                                {herb.rarity}
-                              </span>
-                            </td>
-                            <td className="whitespace-nowrap px-3 py-2 text-xs">
-                              <p className="text-[#444444]">{herb.primarySkill}</p>
-                              <p className="text-[11px] italic text-[#6B6560]">
-                                {getBookEn(herb.primarySkill)}
-                              </p>
-                            </td>
-                            <td className="whitespace-nowrap px-3 py-2 font-mono text-[11px] text-[#6B6560] tabular-nums">
-                              {herb.replacesInspirationAt
-                                ? `${herb.replacesInspirationAt}:1 Insp`
-                                : '—'}
-                            </td>
-                            <td className="whitespace-nowrap px-3 py-2 font-mono text-xs text-[#444444] tabular-nums">
-                              {count} {count === 1 ? 'recipe' : 'recipes'}
-                            </td>
-                            {showHerbActions && (
-                              <td
-                                className="whitespace-nowrap px-3 py-2 text-xs"
-                                onClick={(e) => e.stopPropagation()}
-                              >
-                                <div className="flex items-center gap-1.5">
-                                  {isCommittee && (
+                      {groupedHerbs
+                        ? groupedHerbs.map((group) => {
+                            const isCollapsed = herbCollapsedGroups.has(group.key);
+                            return (
+                              <React.Fragment key={group.key}>
+                                <tr className="bg-[#FAF9F7]">
+                                  <td colSpan={herbColSpan} className="p-0">
                                     <button
                                       type="button"
-                                      onClick={() => openEditHerbModal(herb)}
-                                      className="inline-flex items-center gap-1 rounded-sm border border-[#EBE6DF] bg-white px-2 py-1 text-[10px] font-medium text-[#6B6560] hover:border-[#800020]/40 hover:text-[#800020]"
-                                      title="Propose rule change"
+                                      onClick={() => toggleHerbGroupCollapse(group.key)}
+                                      aria-expanded={!isCollapsed}
+                                      className="flex w-full items-center justify-between px-4 py-1.5 text-left transition-colors hover:bg-[#FAF9F7]/60"
                                     >
-                                      <Pencil className="h-3 w-3" />
-                                      <span>Edit</span>
+                                      <span className="inline-flex items-center gap-1.5 font-mono text-[10px] font-semibold uppercase tracking-wider text-[#1C1917]">
+                                        {isCollapsed ? (
+                                          <ChevronRight className="h-3.5 w-3.5 text-[#6B6560]" />
+                                        ) : (
+                                          <ChevronDown className="h-3.5 w-3.5 text-[#6B6560]" />
+                                        )}
+                                        <span>{group.label}</span>
+                                      </span>
+                                      <span className="font-mono text-[10px] tabular-nums text-[#6B6560]">
+                                        {group.rows.length}{' '}
+                                        {group.rows.length === 1 ? 'herb' : 'herbs'}
+                                      </span>
                                     </button>
-                                  )}
-                                  {isCommittee && (
-                                    <button
-                                      type="button"
-                                      onClick={() => {
-                                        setProposingTarget({
-                                          name: `${herb.name} Removal`,
-                                          descriptionNl: herb.loreNl,
-                                          descriptionEn: herb.loreEn,
-                                          sourceType: 'RuleDeletion',
-                                          category: 'Alchemie',
-                                          sourceBook: 'Alchemie & Kruiden V07-Draft',
-                                        });
-                                        setPropCode(
-                                          `VA-HERB-${herb.name.replace(/[^A-Za-z0-9]/g, '').toUpperCase().slice(0, 8)}-DEL`
-                                        );
-                                        setPropTitleNl(`Verwijderingsvoorstel: ${herb.name}`);
-                                        setPropTitleEn(`Removal proposal: ${herb.name}`);
-                                        setPropContentNl(
-                                          `Voorstel om kruid "${herb.name}" (${herb.rarity}, ${herb.primarySkill}) te verwijderen.\n\nHuidige tekst:\n${herb.loreNl}`
-                                        );
-                                        setPropContentEn(
-                                          `Proposal to remove herb "${herb.name}" (${herb.rarity}, ${getBookEn(
-                                            herb.primarySkill
-                                          )}).\n\nCurrent text:\n${herb.loreEn}`
-                                        );
-                                        setPropTags(
-                                          `${herb.name}, Magical Herbs, Removal Proposal, Alchemie`
-                                        );
-                                      }}
-                                      className="inline-flex items-center gap-1 rounded-sm border border-[#EBE6DF] bg-white px-2 py-1 text-[10px] font-medium text-[#6B6560] transition-colors hover:border-[#DC2626]/40 hover:text-[#DC2626]"
-                                      title="Propose deletion"
-                                    >
-                                      <Trash2 className="h-3 w-3" />
-                                      <span>Delete</span>
-                                    </button>
-                                  )}
-                                  {hasProposal && (
-                                    <button
-                                      type="button"
-                                      onClick={() => setSelectedRuleId(specificRule.id)}
-                                      className="inline-flex items-center gap-1 rounded-sm border border-[#D97706]/40 bg-[#D97706]/10 px-2 py-1 text-[10px] font-semibold text-[#B45309] hover:bg-[#D97706]/20"
-                                      title="Open proposal modal"
-                                    >
-                                      <Megaphone className="h-3 w-3" />
-                                      <span>Proposal</span>
-                                    </button>
-                                  )}
-                                </div>
-                              </td>
-                            )}
-                            <td className="py-2 pr-3 text-right text-[#A8A29E] group-hover:text-[#800020]">
-                              <ChevronRight className="ml-auto h-4 w-4" />
-                            </td>
-                          </tr>
-                        );
-                      })}
+                                  </td>
+                                </tr>
+                                {!isCollapsed && group.rows.map(renderHerbRow)}
+                              </React.Fragment>
+                            );
+                          })
+                        : sortedHerbs.map(renderHerbRow)}
                     </tbody>
                   </table>
                 </div>
+
+                <TableHeaderContextMenu
+                  menu={herbHeaderMenu}
+                  sortState={herbSort}
+                  sortColumns={HERB_SORT_COLUMNS}
+                  groupBy={herbGroupBy}
+                  groupOptions={HERB_GROUP_OPTIONS}
+                  noneGroupValue="none"
+                  onSetSort={setHerbSort}
+                  onSetGroupBy={handleSetHerbGroup}
+                  onExpandAllGroups={() => setHerbCollapsedGroups(new Set())}
+                  onCollapseAllGroups={() => {
+                    if (groupedHerbs) {
+                      setHerbCollapsedGroups(new Set(groupedHerbs.map((g) => g.key)));
+                    }
+                  }}
+                  onResetAll={() => {
+                    setHerbSort(null);
+                    handleSetHerbGroup('none');
+                  }}
+                  onClose={() => setHerbHeaderMenu(null)}
+                />
               </div>
             );
           })()}
@@ -3799,6 +4822,169 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
                   (specificRule.status === 'Under Review' || specificRule.status === 'Draft')
                 );
               });
+            const recipeColSpan = showRecipeActions ? 7 : 6;
+            const activeAlchemySortLabel = alchemyRecipeSort
+              ? ALCHEMY_RECIPE_SORT_COLUMNS.find((c) => c.key === alchemyRecipeSort.key)?.label ??
+                null
+              : null;
+            const activeAlchemyGroupLabel =
+              alchemyRecipeGroupBy !== 'none'
+                ? ALCHEMY_RECIPE_GROUP_OPTIONS.find((g) => g.value === alchemyRecipeGroupBy)
+                    ?.label ?? null
+                : null;
+            const allAlchemyGroupsCollapsed =
+              Boolean(groupedAlchemyRecipes?.length) &&
+              groupedAlchemyRecipes!.every((g) => alchemyRecipeCollapsedGroups.has(g.key));
+            const openAlchemyHeaderMenu = (
+              e: React.MouseEvent,
+              columnKey: AlchemyRecipeSortKey,
+              columnLabel: string
+            ) => {
+              e.preventDefault();
+              e.stopPropagation();
+              setHerbHeaderMenu(null);
+              setAlchemyRecipeHeaderMenu({
+                x: e.clientX,
+                y: e.clientY,
+                columnKey,
+                columnLabel,
+              });
+            };
+            const handleSetAlchemyGroup = (next: AlchemyRecipeGroupBy) => {
+              setAlchemyRecipeGroupBy(next);
+              setAlchemyRecipeCollapsedGroups(new Set());
+            };
+            const toggleAlchemyGroupCollapse = (groupKey: string) => {
+              setAlchemyRecipeCollapsedGroups((prev) => {
+                const next = new Set(prev);
+                if (next.has(groupKey)) next.delete(groupKey);
+                else next.add(groupKey);
+                return next;
+              });
+            };
+            const renderAlchemyRecipeRow = (rec: AlchemyRecipe) => {
+              const matchedSkill =
+                MOCK_SKILLS.find((s) => s.id === rec.skillId) ?? null;
+              const specificRule = findSpecificRuleItem(rec.name, inspectableItems);
+              const hasProposal =
+                specificRule &&
+                (specificRule.status === 'Under Review' ||
+                  specificRule.status === 'Draft');
+              return (
+                <tr
+                  key={rec.id}
+                  onClick={() => setSelectedRecipeId(rec.id)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      setSelectedRecipeId(rec.id);
+                    }
+                  }}
+                  tabIndex={0}
+                  role="button"
+                  aria-label={`View details for ${rec.name}`}
+                  className="group cursor-pointer transition-colors hover:bg-[#FAF9F7] focus:bg-[#FAF9F7] focus:outline-none"
+                >
+                  <td className="px-4 py-2.5 font-semibold text-[#1C1917] group-hover:text-[#800020]">
+                    {rec.name}
+                  </td>
+                  <td className="whitespace-nowrap px-4 py-2.5">
+                    <p className="font-medium text-[#1C1917]">
+                      {matchedSkill ? matchedSkill.nameNl : rec.skill}
+                    </p>
+                    <p className="mt-0.5 italic text-[#6B6560]">
+                      {matchedSkill
+                        ? formatSkillEnLabel(matchedSkill)
+                        : `${getBookEn(rec.skill)} ${rec.tier}`}
+                    </p>
+                  </td>
+                  <td className="px-4 py-2.5 font-mono tabular-nums text-[#800020]">
+                    {rec.inspiration}
+                  </td>
+                  <td className="px-4 py-2.5 text-[#444444]">
+                    {rec.herbs.length > 0 ? rec.herbs.join(', ') : '—'}
+                  </td>
+                  <td className="px-4 py-2.5 leading-relaxed">
+                    <p className="text-[#444444]">{rec.effectNl}</p>
+                    <p className="mt-0.5 italic text-[#6B6560]">{rec.effectEn}</p>
+                  </td>
+                  {showRecipeActions && (
+                    <td
+                      className="whitespace-nowrap px-4 py-2.5 text-xs"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <div className="flex items-center gap-1.5">
+                        {isCommittee && (
+                          <button
+                            type="button"
+                            onClick={() => openEditConcoctionModal(rec)}
+                            className="inline-flex items-center gap-1 rounded-sm border border-[#EBE6DF] bg-white px-2 py-1 text-[10px] font-medium text-[#6B6560] hover:border-[#800020]/40 hover:text-[#800020]"
+                            title="Propose rule change"
+                          >
+                            <Pencil className="h-3 w-3" />
+                            <span>Edit</span>
+                          </button>
+                        )}
+                        {isCommittee && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const delSkillName = matchedSkill
+                                ? matchedSkill.nameNl
+                                : `${rec.skill} ${rec.tier}`;
+                              const delSkillNameEn = matchedSkill
+                                ? formatSkillEnLabel(matchedSkill)
+                                : `${getBookEn(rec.skill)} ${rec.tier}`;
+                              setProposingTarget({
+                                name: `${rec.name} Removal`,
+                                descriptionNl: rec.effectNl,
+                                descriptionEn: rec.effectEn,
+                                sourceType: 'RuleDeletion',
+                                category: 'Alchemie',
+                                sourceBook: delSkillName,
+                              });
+                              setPropCode(
+                                `VA-ALC-${rec.name.replace(/[^A-Za-z0-9]/g, '').toUpperCase().slice(0, 8)}-DEL`
+                              );
+                              setPropTitleNl(`Verwijderingsvoorstel: ${rec.name}`);
+                              setPropTitleEn(`Removal proposal: ${rec.name}`);
+                              setPropContentNl(
+                                `Voorstel om alchemierecept "${rec.name}" (${delSkillName}) te verwijderen.\n\nHuidige tekst:\n${rec.effectNl}`
+                              );
+                              setPropContentEn(
+                                `Proposal to remove alchemy recipe "${rec.name}" (${delSkillNameEn}).\n\nCurrent text:\n${rec.effectEn}`
+                              );
+                              setPropTags(
+                                `${rec.name}, Concoction Recipes, Removal Proposal, Alchemie`
+                              );
+                            }}
+                            className="inline-flex items-center gap-1 rounded-sm border border-[#EBE6DF] bg-white px-2 py-1 text-[10px] font-medium text-[#6B6560] transition-colors hover:border-[#DC2626]/40 hover:text-[#DC2626]"
+                            title="Propose deletion"
+                          >
+                            <Trash2 className="h-3 w-3" />
+                            <span>Delete</span>
+                          </button>
+                        )}
+                        {hasProposal && (
+                          <button
+                            type="button"
+                            onClick={() => setSelectedRuleId(specificRule.id)}
+                            className="inline-flex items-center gap-1 rounded-sm border border-[#D97706]/40 bg-[#D97706]/10 px-2 py-1 text-[10px] font-semibold text-[#B45309] hover:bg-[#D97706]/20"
+                            title="Open proposal modal"
+                          >
+                            <Megaphone className="h-3 w-3" />
+                            <span>Proposal</span>
+                          </button>
+                        )}
+                      </div>
+                    </td>
+                  )}
+                  <td className="py-2.5 pr-3 text-right text-[#A8A29E] group-hover:text-[#800020]">
+                    <ChevronRight className="ml-auto h-4 w-4" />
+                  </td>
+                </tr>
+              );
+            };
             return (
               <div className="space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -3807,7 +4993,7 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
                       Concoction Recipes
                     </h2>
                     <span className="text-xs text-[#6B6560]">
-                      Select any recipe to view full details and its linked Skill.
+                      Select any recipe for full details. Click column headers to sort, or right-click for grouping &amp; options.
                     </span>
                   </div>
                   {canPropose && (
@@ -3867,157 +5053,158 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
                   </div>
                 </div>
 
+                <ActiveTableViewBar
+                  sortLabel={activeAlchemySortLabel}
+                  sortDirection={alchemyRecipeSort?.direction ?? null}
+                  groupLabel={activeAlchemyGroupLabel}
+                  groupCount={groupedAlchemyRecipes?.length ?? 0}
+                  allCollapsed={allAlchemyGroupsCollapsed}
+                  onClearSort={() => setAlchemyRecipeSort(null)}
+                  onClearGroup={() => handleSetAlchemyGroup('none')}
+                  onToggleCollapseAll={() => {
+                    if (!groupedAlchemyRecipes) return;
+                    setAlchemyRecipeCollapsedGroups(
+                      allAlchemyGroupsCollapsed
+                        ? new Set()
+                        : new Set(groupedAlchemyRecipes.map((g) => g.key))
+                    );
+                  }}
+                  onResetAll={() => {
+                    setAlchemyRecipeSort(null);
+                    handleSetAlchemyGroup('none');
+                  }}
+                />
+
                 <div className="overflow-x-auto rounded-sm border border-[#EBE6DF] bg-white">
                   <table className="w-full text-left text-xs">
                     <thead>
                       <tr className="border-b border-[#EBE6DF] bg-[#FAF9F7] text-[#6B6560]">
-                        <th className="px-4 py-2.5 font-medium">Name</th>
-                        <th className="px-4 py-2.5 font-medium">Skill (NL / EN)</th>
-                        <th className="px-4 py-2.5 font-medium">Insp.</th>
-                        <th className="px-4 py-2.5 font-medium">Herbs</th>
-                        <th className="px-4 py-2.5 font-medium">Effect (NL / EN)</th>
+                        <SortableHeaderCell
+                          columnKey="name"
+                          label="Name"
+                          sortState={alchemyRecipeSort}
+                          onToggleSort={(k) =>
+                            setAlchemyRecipeSort((prev) => cycleSortState(prev, k))
+                          }
+                          onOpenContextMenu={openAlchemyHeaderMenu}
+                          className="px-4 py-2.5 font-medium"
+                        />
+                        <SortableHeaderCell
+                          columnKey="skill"
+                          label="Skill (NL / EN)"
+                          sortState={alchemyRecipeSort}
+                          onToggleSort={(k) =>
+                            setAlchemyRecipeSort((prev) => cycleSortState(prev, k))
+                          }
+                          onOpenContextMenu={openAlchemyHeaderMenu}
+                          className="px-4 py-2.5 font-medium"
+                        />
+                        <SortableHeaderCell
+                          columnKey="inspiration"
+                          label="Insp."
+                          sortState={alchemyRecipeSort}
+                          onToggleSort={(k) =>
+                            setAlchemyRecipeSort((prev) => cycleSortState(prev, k))
+                          }
+                          onOpenContextMenu={openAlchemyHeaderMenu}
+                          className="px-4 py-2.5 font-medium"
+                        />
+                        <SortableHeaderCell
+                          columnKey="herbs"
+                          label="Herbs"
+                          sortState={alchemyRecipeSort}
+                          onToggleSort={(k) =>
+                            setAlchemyRecipeSort((prev) => cycleSortState(prev, k))
+                          }
+                          onOpenContextMenu={openAlchemyHeaderMenu}
+                          className="px-4 py-2.5 font-medium"
+                        />
+                        <SortableHeaderCell
+                          columnKey="effect"
+                          label="Effect (NL / EN)"
+                          sortState={alchemyRecipeSort}
+                          onToggleSort={(k) =>
+                            setAlchemyRecipeSort((prev) => cycleSortState(prev, k))
+                          }
+                          onOpenContextMenu={openAlchemyHeaderMenu}
+                          className="px-4 py-2.5 font-medium"
+                        />
                         {showRecipeActions && <th className="px-4 py-2.5 font-medium">Actions</th>}
                         <th className="w-8 py-2.5 pr-3" aria-label="Open recipe details" />
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[#EBE6DF]">
-                      {filteredRecipes.length === 0 ? (
+                      {sortedAlchemyRecipes.length === 0 ? (
                         <tr>
                           <td
-                            colSpan={showRecipeActions ? 7 : 6}
+                            colSpan={recipeColSpan}
                             className="px-4 py-8 text-center text-xs text-[#6B6560]"
                           >
                             No concoction recipes match your search or filters.
                           </td>
                         </tr>
+                      ) : groupedAlchemyRecipes ? (
+                        groupedAlchemyRecipes.map((group) => {
+                          const isCollapsed = alchemyRecipeCollapsedGroups.has(group.key);
+                          return (
+                            <React.Fragment key={group.key}>
+                              <tr className="bg-[#FAF9F7]">
+                                <td colSpan={recipeColSpan} className="p-0">
+                                  <button
+                                    type="button"
+                                    onClick={() => toggleAlchemyGroupCollapse(group.key)}
+                                    aria-expanded={!isCollapsed}
+                                    className="flex w-full items-center justify-between px-4 py-1.5 text-left transition-colors hover:bg-[#FAF9F7]/60"
+                                  >
+                                    <span className="inline-flex items-center gap-1.5 font-mono text-[10px] font-semibold uppercase tracking-wider text-[#1C1917]">
+                                      {isCollapsed ? (
+                                        <ChevronRight className="h-3.5 w-3.5 text-[#6B6560]" />
+                                      ) : (
+                                        <ChevronDown className="h-3.5 w-3.5 text-[#6B6560]" />
+                                      )}
+                                      <span>{group.label}</span>
+                                    </span>
+                                    <span className="font-mono text-[10px] tabular-nums text-[#6B6560]">
+                                      {group.rows.length}{' '}
+                                      {group.rows.length === 1 ? 'recipe' : 'recipes'}
+                                    </span>
+                                  </button>
+                                </td>
+                              </tr>
+                              {!isCollapsed && group.rows.map(renderAlchemyRecipeRow)}
+                            </React.Fragment>
+                          );
+                        })
                       ) : (
-                        filteredRecipes.map((rec) => {
-                        const matchedSkill =
-                          MOCK_SKILLS.find((s) => s.id === rec.skillId) ?? null;
-                        const specificRule = findSpecificRuleItem(rec.name, inspectableItems);
-                        const hasProposal =
-                          specificRule &&
-                          (specificRule.status === 'Under Review' ||
-                            specificRule.status === 'Draft');
-                        return (
-                          <tr
-                            key={rec.id}
-                            onClick={() => setSelectedRecipeId(rec.id)}
-                            onKeyDown={(e) => {
-                              if (e.key === 'Enter' || e.key === ' ') {
-                                e.preventDefault();
-                                setSelectedRecipeId(rec.id);
-                              }
-                            }}
-                            tabIndex={0}
-                            role="button"
-                            aria-label={`View details for ${rec.name}`}
-                            className="group cursor-pointer transition-colors hover:bg-[#FAF9F7] focus:bg-[#FAF9F7] focus:outline-none"
-                          >
-                            <td className="px-4 py-2.5 font-semibold text-[#1C1917] group-hover:text-[#800020]">
-                              {rec.name}
-                            </td>
-                            <td className="whitespace-nowrap px-4 py-2.5">
-                              <p className="font-medium text-[#1C1917]">
-                                {matchedSkill ? matchedSkill.nameNl : rec.skill}
-                              </p>
-                              <p className="mt-0.5 italic text-[#6B6560]">
-                                {matchedSkill
-                                  ? formatSkillEnLabel(matchedSkill)
-                                  : `${getBookEn(rec.skill)} ${rec.tier}`}
-                              </p>
-                            </td>
-                            <td className="px-4 py-2.5 font-mono tabular-nums text-[#800020]">
-                              {rec.inspiration}
-                            </td>
-                            <td className="px-4 py-2.5 text-[#444444]">
-                              {rec.herbs.length > 0 ? rec.herbs.join(', ') : '—'}
-                            </td>
-                            <td className="px-4 py-2.5 leading-relaxed">
-                              <p className="text-[#444444]">{rec.effectNl}</p>
-                              <p className="mt-0.5 italic text-[#6B6560]">{rec.effectEn}</p>
-                            </td>
-                            {showRecipeActions && (
-                              <td
-                                className="whitespace-nowrap px-4 py-2.5 text-xs"
-                                onClick={(e) => e.stopPropagation()}
-                              >
-                                <div className="flex items-center gap-1.5">
-                                  {isCommittee && (
-                                    <button
-                                      type="button"
-                                      onClick={() => openEditConcoctionModal(rec)}
-                                      className="inline-flex items-center gap-1 rounded-sm border border-[#EBE6DF] bg-white px-2 py-1 text-[10px] font-medium text-[#6B6560] hover:border-[#800020]/40 hover:text-[#800020]"
-                                      title="Propose rule change"
-                                    >
-                                      <Pencil className="h-3 w-3" />
-                                      <span>Edit</span>
-                                    </button>
-                                  )}
-                                  {isCommittee && (
-                                    <button
-                                      type="button"
-                                      onClick={() => {
-                                        const delSkillName = matchedSkill
-                                          ? matchedSkill.nameNl
-                                          : `${rec.skill} ${rec.tier}`;
-                                        const delSkillNameEn = matchedSkill
-                                          ? formatSkillEnLabel(matchedSkill)
-                                          : `${getBookEn(rec.skill)} ${rec.tier}`;
-                                        setProposingTarget({
-                                          name: `${rec.name} Removal`,
-                                          descriptionNl: rec.effectNl,
-                                          descriptionEn: rec.effectEn,
-                                          sourceType: 'RuleDeletion',
-                                          category: 'Alchemie',
-                                          sourceBook: delSkillName,
-                                        });
-                                        setPropCode(
-                                          `VA-ALC-${rec.name.replace(/[^A-Za-z0-9]/g, '').toUpperCase().slice(0, 8)}-DEL`
-                                        );
-                                        setPropTitleNl(`Verwijderingsvoorstel: ${rec.name}`);
-                                        setPropTitleEn(`Removal proposal: ${rec.name}`);
-                                        setPropContentNl(
-                                          `Voorstel om alchemierecept "${rec.name}" (${delSkillName}) te verwijderen.\n\nHuidige tekst:\n${rec.effectNl}`
-                                        );
-                                        setPropContentEn(
-                                          `Proposal to remove alchemy recipe "${rec.name}" (${delSkillNameEn}).\n\nCurrent text:\n${rec.effectEn}`
-                                        );
-                                        setPropTags(
-                                          `${rec.name}, Concoction Recipes, Removal Proposal, Alchemie`
-                                        );
-                                      }}
-                                      className="inline-flex items-center gap-1 rounded-sm border border-[#EBE6DF] bg-white px-2 py-1 text-[10px] font-medium text-[#6B6560] transition-colors hover:border-[#DC2626]/40 hover:text-[#DC2626]"
-                                      title="Propose deletion"
-                                    >
-                                      <Trash2 className="h-3 w-3" />
-                                      <span>Delete</span>
-                                    </button>
-                                  )}
-                                  {hasProposal && (
-                                    <button
-                                      type="button"
-                                      onClick={() => setSelectedRuleId(specificRule.id)}
-                                      className="inline-flex items-center gap-1 rounded-sm border border-[#D97706]/40 bg-[#D97706]/10 px-2 py-1 text-[10px] font-semibold text-[#B45309] hover:bg-[#D97706]/20"
-                                      title="Open proposal modal"
-                                    >
-                                      <Megaphone className="h-3 w-3" />
-                                      <span>Proposal</span>
-                                    </button>
-                                  )}
-                                </div>
-                              </td>
-                            )}
-                            <td className="py-2.5 pr-3 text-right text-[#A8A29E] group-hover:text-[#800020]">
-                              <ChevronRight className="ml-auto h-4 w-4" />
-                            </td>
-                          </tr>
-                        );
-                      })
+                        sortedAlchemyRecipes.map(renderAlchemyRecipeRow)
                       )}
                     </tbody>
                   </table>
                 </div>
+
+                <TableHeaderContextMenu
+                  menu={alchemyRecipeHeaderMenu}
+                  sortState={alchemyRecipeSort}
+                  sortColumns={ALCHEMY_RECIPE_SORT_COLUMNS}
+                  groupBy={alchemyRecipeGroupBy}
+                  groupOptions={ALCHEMY_RECIPE_GROUP_OPTIONS}
+                  noneGroupValue="none"
+                  onSetSort={setAlchemyRecipeSort}
+                  onSetGroupBy={handleSetAlchemyGroup}
+                  onExpandAllGroups={() => setAlchemyRecipeCollapsedGroups(new Set())}
+                  onCollapseAllGroups={() => {
+                    if (groupedAlchemyRecipes) {
+                      setAlchemyRecipeCollapsedGroups(
+                        new Set(groupedAlchemyRecipes.map((g) => g.key))
+                      );
+                    }
+                  }}
+                  onResetAll={() => {
+                    setAlchemyRecipeSort(null);
+                    handleSetAlchemyGroup('none');
+                  }}
+                  onClose={() => setAlchemyRecipeHeaderMenu(null)}
+                />
               </div>
             );
           })()}
@@ -4243,6 +5430,230 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
                   (specificRule.status === 'Under Review' || specificRule.status === 'Draft')
                 );
               });
+            const materialColSpan = showMaterialActions ? 8 : 7;
+            const activeMatSortLabel = materialSort
+              ? MATERIAL_SORT_COLUMNS.find((c) => c.key === materialSort.key)?.label ?? null
+              : null;
+            const activeMatGroupLabel =
+              materialGroupBy !== 'none'
+                ? MATERIAL_GROUP_OPTIONS.find((g) => g.value === materialGroupBy)?.label ?? null
+                : null;
+            const allMatGroupsCollapsed =
+              Boolean(groupedCraftMaterials?.length) &&
+              groupedCraftMaterials!.every((g) => materialCollapsedGroups.has(g.key));
+            const openMatHeaderMenu = (
+              e: React.MouseEvent,
+              columnKey: MaterialSortKey,
+              columnLabel: string
+            ) => {
+              e.preventDefault();
+              e.stopPropagation();
+              setCraftRecipeHeaderMenu(null);
+              setMaterialHeaderMenu({
+                x: e.clientX,
+                y: e.clientY,
+                columnKey,
+                columnLabel,
+              });
+            };
+            const handleSetMaterialGroup = (next: MaterialGroupBy) => {
+              setMaterialGroupBy(next);
+              setMaterialCollapsedGroups(new Set());
+            };
+            const toggleMatGroupCollapse = (groupKey: string) => {
+              setMaterialCollapsedGroups((prev) => {
+                const next = new Set(prev);
+                if (next.has(groupKey)) next.delete(groupKey);
+                else next.add(groupKey);
+                return next;
+              });
+            };
+            const renderMaterialRow = (mat: CraftingMaterial) => {
+              const matchedSkill = mat.skillId
+                ? MOCK_SKILLS.find((s) => s.id === mat.skillId) ?? null
+                : null;
+              const recipeCount = recipesByMaterial[mat.name]?.length ?? 0;
+              const specificRule = findSpecificRuleItem(mat.name, inspectableItems);
+              const hasProposal =
+                specificRule &&
+                (specificRule.status === 'Under Review' ||
+                  specificRule.status === 'Draft');
+              return (
+                <tr
+                  key={mat.name}
+                  onClick={() => setSelectedMaterialName(mat.name)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      setSelectedMaterialName(mat.name);
+                    }
+                  }}
+                  tabIndex={0}
+                  role="button"
+                  aria-label={`View details and recipes for ${mat.name}`}
+                  className="group cursor-pointer transition-colors hover:bg-[#FAF9F7] focus:bg-[#FAF9F7] focus:outline-none"
+                >
+                  <td className="whitespace-nowrap py-2 pl-4 pr-3">
+                    <p className="font-medium text-[#1C1917] group-hover:text-[#800020]">
+                      {mat.name}
+                    </p>
+                    {getMaterialNameEn(mat.name) && (
+                      <p className="text-[11px] italic text-[#6B6560]">
+                        {getMaterialNameEn(mat.name)}
+                      </p>
+                    )}
+                  </td>
+                  <td className="whitespace-nowrap px-3 py-2">
+                    {mat.rarity ? (
+                      <span
+                        className={`rounded-sm border px-2 py-0.5 text-[10px] font-medium ${HERB_RARITY_STYLES[mat.rarity]}`}
+                      >
+                        {mat.rarity}
+                      </span>
+                    ) : (
+                      <span className="font-mono text-[11px] text-[#6B6560]">—</span>
+                    )}
+                  </td>
+                  <td className="whitespace-nowrap px-3 py-2 text-xs">
+                    <p className="font-medium text-[#1C1917]">
+                      {matchedSkill ? matchedSkill.nameNl : mat.requiredSkill}
+                    </p>
+                    <p className="text-[11px] italic text-[#6B6560]">
+                      {matchedSkill
+                        ? formatSkillEnLabel(matchedSkill)
+                        : getSkillEn(mat.requiredSkill)}
+                    </p>
+                  </td>
+                  <td className="whitespace-nowrap px-3 py-2 font-mono text-xs text-[#444444] tabular-nums">
+                    {mat.inspirationCost}
+                  </td>
+                  <td className="whitespace-nowrap px-3 py-2 font-mono text-xs text-[#444444] tabular-nums">
+                    {mat.imbueCap}
+                  </td>
+                  <td className="whitespace-nowrap px-3 py-2 font-mono text-xs text-[#444444] tabular-nums">
+                    {recipeCount} {recipeCount === 1 ? 'recipe' : 'recipes'}
+                  </td>
+                  {showMaterialActions && (
+                    <td
+                      className="whitespace-nowrap px-3 py-2 text-xs"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <div className="flex items-center gap-1.5">
+                        {isCommittee && (
+                          <button
+                            type="button"
+                            onClick={() => openEditMaterialModal(mat)}
+                            className="inline-flex items-center gap-1 rounded-sm border border-[#EBE6DF] bg-white px-2 py-1 text-[10px] font-medium text-[#6B6560] hover:border-[#800020]/40 hover:text-[#800020]"
+                            title="Propose rule change"
+                          >
+                            <Pencil className="h-3 w-3" />
+                            <span>Edit</span>
+                          </button>
+                        )}
+                        {isCommittee && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const formatted = formatMaterialProposalContent({
+                                name: mat.name,
+                                nameEn: getMaterialNameEn(mat.name) ?? undefined,
+                                requiredSkill: mat.requiredSkill,
+                                inspirationCost: mat.inspirationCost,
+                                imbueCap: mat.imbueCap,
+                              });
+                              const affected = findAffectedMundaneRecipesForMaterial(
+                                mat.name,
+                                items
+                              );
+                              const affectedBlockNl =
+                                affected.length > 0
+                                  ? `\n\nGekoppelde Mundane Items in gebruik (${affected.length}):\n${affected
+                                      .map(
+                                        (rec) =>
+                                          `- ${rec.name} [${rec.code}] (${rec.requiredSkill} · ${rec.cost})${
+                                            rec.source === 'proposal'
+                                              ? ` [${rec.proposalStatus ?? 'Proposal'}]`
+                                              : ''
+                                          }`
+                                      )
+                                      .join('\n')}`
+                                  : '\n\nGebruikscheck: geen Mundane Item recepten gebruiken deze grondstof momenteel.';
+                              const affectedBlockEn =
+                                affected.length > 0
+                                  ? `\n\nLinked Mundane Items using this material (${affected.length}):\n${affected
+                                      .map(
+                                        (rec) =>
+                                          `- ${rec.name} [${rec.code}] (${getSkillEn(
+                                            rec.requiredSkill
+                                          )} · ${rec.cost})${
+                                            rec.source === 'proposal'
+                                              ? ` [${rec.proposalStatus ?? 'Proposal'}]`
+                                              : ''
+                                          }`
+                                      )
+                                      .join('\n')}`
+                                  : '\n\nIn-use check: no Mundane Item recipes currently reference this material.';
+                              const affectedTags = Array.from(
+                                new Set(affected.map((rec) => rec.name))
+                              );
+                              setProposingTarget({
+                                name: `${mat.name} Removal`,
+                                descriptionNl: formatted.contentNl,
+                                descriptionEn: formatted.contentEn,
+                                sourceType: 'RuleDeletion',
+                                category: 'Ambacht & Imbues',
+                                sourceBook: `Crafting Materials (${mat.requiredSkill})`,
+                                materialName: mat.name,
+                                affectedMundaneItems: affected,
+                              });
+                              setPropCode(`${buildMaterialCode(mat.name, false)}-DEL`);
+                              setPropTitleNl(`Verwijderingsvoorstel: ${mat.name}`);
+                              setPropTitleEn(`Removal proposal: ${mat.name}`);
+                              setPropContentNl(
+                                `Voorstel om grondstof "${mat.name}" (${mat.requiredSkill}) te verwijderen.${affectedBlockNl}`
+                              );
+                              setPropContentEn(
+                                `Proposal to remove crafting material "${mat.name}" (${getSkillEn(
+                                  mat.requiredSkill
+                                )}).${affectedBlockEn}`
+                              );
+                              setPropTags(
+                                [
+                                  mat.name,
+                                  'Crafting Materials',
+                                  'Removal Proposal',
+                                  'Ambacht & Imbues',
+                                  ...affectedTags,
+                                ].join(', ')
+                              );
+                            }}
+                            className="inline-flex items-center gap-1 rounded-sm border border-[#EBE6DF] bg-white px-2 py-1 text-[10px] font-medium text-[#6B6560] transition-colors hover:border-[#DC2626]/40 hover:text-[#DC2626]"
+                            title="Propose deletion"
+                          >
+                            <Trash2 className="h-3 w-3" />
+                            <span>Delete</span>
+                          </button>
+                        )}
+                        {hasProposal && (
+                          <button
+                            type="button"
+                            onClick={() => setSelectedRuleId(specificRule.id)}
+                            className="inline-flex items-center gap-1 rounded-sm border border-[#D97706]/40 bg-[#D97706]/10 px-2 py-1 text-[10px] font-semibold text-[#B45309] hover:bg-[#D97706]/20"
+                            title="Open proposal modal"
+                          >
+                            <Megaphone className="h-3 w-3" />
+                            <span>Proposal</span>
+                          </button>
+                        )}
+                      </div>
+                    </td>
+                  )}
+                  <td className="py-2 pr-3 text-right text-[#A8A29E] group-hover:text-[#800020]">
+                    <ChevronRight className="ml-auto h-4 w-4" />
+                  </td>
+                </tr>
+              );
+            };
             return (
               <div className="space-y-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -4251,7 +5662,7 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
                       Crafting Materials
                     </h2>
                     <span className="text-xs text-[#6B6560]">
-                      Select a material to view full details and matching recipes.
+                      Select a material for full details. Click column headers to sort, or right-click for grouping &amp; options.
                     </span>
                   </div>
                   {canPropose && (
@@ -4311,7 +5722,29 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
                   </div>
                 </div>
 
-                {filteredCraftMaterials.length === 0 ? (
+                <ActiveTableViewBar
+                  sortLabel={activeMatSortLabel}
+                  sortDirection={materialSort?.direction ?? null}
+                  groupLabel={activeMatGroupLabel}
+                  groupCount={groupedCraftMaterials?.length ?? 0}
+                  allCollapsed={allMatGroupsCollapsed}
+                  onClearSort={() => setMaterialSort(null)}
+                  onClearGroup={() => handleSetMaterialGroup('none')}
+                  onToggleCollapseAll={() => {
+                    if (!groupedCraftMaterials) return;
+                    setMaterialCollapsedGroups(
+                      allMatGroupsCollapsed
+                        ? new Set()
+                        : new Set(groupedCraftMaterials.map((g) => g.key))
+                    );
+                  }}
+                  onResetAll={() => {
+                    setMaterialSort(null);
+                    handleSetMaterialGroup('none');
+                  }}
+                />
+
+                {sortedCraftMaterials.length === 0 ? (
                   <div className="rounded-sm border border-[#EBE6DF] bg-[#FAF9F7] px-6 py-8 text-center text-xs text-[#6B6560]">
                     No materials match your search or filters.
                   </div>
@@ -4320,12 +5753,54 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
                     <table className="w-full min-w-[600px] border-collapse text-left text-sm">
                       <thead>
                         <tr className="border-b border-[#EBE6DF] bg-[#FAF9F7] font-mono text-[10px] uppercase tracking-wider text-[#6B6560]">
-                          <th className="py-2 pl-4 pr-3 font-semibold">Material</th>
-                          <th className="px-3 py-2 font-semibold">Rarity</th>
-                          <th className="px-3 py-2 font-semibold">Primary Skill</th>
-                          <th className="px-3 py-2 font-semibold">Insp / unit</th>
-                          <th className="px-3 py-2 font-semibold">Cap / unit</th>
-                          <th className="px-3 py-2 font-semibold">Recipes</th>
+                          <SortableHeaderCell
+                            columnKey="name"
+                            label="Material"
+                            sortState={materialSort}
+                            onToggleSort={(k) => setMaterialSort((prev) => cycleSortState(prev, k))}
+                            onOpenContextMenu={openMatHeaderMenu}
+                            className="py-2 pl-4 pr-3 font-semibold"
+                          />
+                          <SortableHeaderCell
+                            columnKey="rarity"
+                            label="Rarity"
+                            sortState={materialSort}
+                            onToggleSort={(k) => setMaterialSort((prev) => cycleSortState(prev, k))}
+                            onOpenContextMenu={openMatHeaderMenu}
+                            className="px-3 py-2 font-semibold"
+                          />
+                          <SortableHeaderCell
+                            columnKey="skill"
+                            label="Primary Skill"
+                            sortState={materialSort}
+                            onToggleSort={(k) => setMaterialSort((prev) => cycleSortState(prev, k))}
+                            onOpenContextMenu={openMatHeaderMenu}
+                            className="px-3 py-2 font-semibold"
+                          />
+                          <SortableHeaderCell
+                            columnKey="inspirationCost"
+                            label="Insp / unit"
+                            sortState={materialSort}
+                            onToggleSort={(k) => setMaterialSort((prev) => cycleSortState(prev, k))}
+                            onOpenContextMenu={openMatHeaderMenu}
+                            className="px-3 py-2 font-semibold"
+                          />
+                          <SortableHeaderCell
+                            columnKey="imbueCap"
+                            label="Cap / unit"
+                            sortState={materialSort}
+                            onToggleSort={(k) => setMaterialSort((prev) => cycleSortState(prev, k))}
+                            onOpenContextMenu={openMatHeaderMenu}
+                            className="px-3 py-2 font-semibold"
+                          />
+                          <SortableHeaderCell
+                            columnKey="recipeCount"
+                            label="Recipes"
+                            sortState={materialSort}
+                            onToggleSort={(k) => setMaterialSort((prev) => cycleSortState(prev, k))}
+                            onOpenContextMenu={openMatHeaderMenu}
+                            className="px-3 py-2 font-semibold"
+                          />
                           {showMaterialActions && (
                             <th className="px-3 py-2 font-semibold">Actions</th>
                           )}
@@ -4333,196 +5808,67 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-[#EBE6DF]">
-                        {filteredCraftMaterials.map((mat) => {
-                          const matchedSkill = mat.skillId
-                            ? MOCK_SKILLS.find((s) => s.id === mat.skillId) ?? null
-                            : null;
-                          const recipeCount = recipesByMaterial[mat.name]?.length ?? 0;
-                          const specificRule = findSpecificRuleItem(mat.name, inspectableItems);
-                          const hasProposal =
-                            specificRule &&
-                            (specificRule.status === 'Under Review' ||
-                              specificRule.status === 'Draft');
-                          return (
-                            <tr
-                              key={mat.name}
-                              onClick={() => setSelectedMaterialName(mat.name)}
-                              onKeyDown={(e) => {
-                                if (e.key === 'Enter' || e.key === ' ') {
-                                  e.preventDefault();
-                                  setSelectedMaterialName(mat.name);
-                                }
-                              }}
-                              tabIndex={0}
-                              role="button"
-                              aria-label={`View details and recipes for ${mat.name}`}
-                              className="group cursor-pointer transition-colors hover:bg-[#FAF9F7] focus:bg-[#FAF9F7] focus:outline-none"
-                            >
-                              <td className="whitespace-nowrap py-2 pl-4 pr-3">
-                                <p className="font-medium text-[#1C1917] group-hover:text-[#800020]">
-                                  {mat.name}
-                                </p>
-                                {getMaterialNameEn(mat.name) && (
-                                  <p className="text-[11px] italic text-[#6B6560]">
-                                    {getMaterialNameEn(mat.name)}
-                                  </p>
-                                )}
-                              </td>
-                              <td className="whitespace-nowrap px-3 py-2">
-                                {mat.rarity ? (
-                                  <span
-                                    className={`rounded-sm border px-2 py-0.5 text-[10px] font-medium ${HERB_RARITY_STYLES[mat.rarity]}`}
-                                  >
-                                    {mat.rarity}
-                                  </span>
-                                ) : (
-                                  <span className="font-mono text-[11px] text-[#6B6560]">—</span>
-                                )}
-                              </td>
-                              <td className="whitespace-nowrap px-3 py-2 text-xs">
-                                <p className="font-medium text-[#1C1917]">
-                                  {matchedSkill ? matchedSkill.nameNl : mat.requiredSkill}
-                                </p>
-                                <p className="text-[11px] italic text-[#6B6560]">
-                                  {matchedSkill
-                                    ? formatSkillEnLabel(matchedSkill)
-                                    : getSkillEn(mat.requiredSkill)}
-                                </p>
-                              </td>
-                              <td className="whitespace-nowrap px-3 py-2 font-mono text-xs text-[#444444] tabular-nums">
-                                {mat.inspirationCost}
-                              </td>
-                              <td className="whitespace-nowrap px-3 py-2 font-mono text-xs text-[#444444] tabular-nums">
-                                {mat.imbueCap}
-                              </td>
-                              <td className="whitespace-nowrap px-3 py-2 font-mono text-xs text-[#444444] tabular-nums">
-                                {recipeCount} {recipeCount === 1 ? 'recipe' : 'recipes'}
-                              </td>
-                              {showMaterialActions && (
-                                <td
-                                  className="whitespace-nowrap px-3 py-2 text-xs"
-                                  onClick={(e) => e.stopPropagation()}
-                                >
-                                  <div className="flex items-center gap-1.5">
-                                    {isCommittee && (
+                        {groupedCraftMaterials
+                          ? groupedCraftMaterials.map((group) => {
+                              const isCollapsed = materialCollapsedGroups.has(group.key);
+                              return (
+                                <React.Fragment key={group.key}>
+                                  <tr className="bg-[#FAF9F7]">
+                                    <td colSpan={materialColSpan} className="p-0">
                                       <button
                                         type="button"
-                                        onClick={() => openEditMaterialModal(mat)}
-                                        className="inline-flex items-center gap-1 rounded-sm border border-[#EBE6DF] bg-white px-2 py-1 text-[10px] font-medium text-[#6B6560] hover:border-[#800020]/40 hover:text-[#800020]"
-                                        title="Propose rule change"
+                                        onClick={() => toggleMatGroupCollapse(group.key)}
+                                        aria-expanded={!isCollapsed}
+                                        className="flex w-full items-center justify-between px-4 py-1.5 text-left transition-colors hover:bg-[#FAF9F7]/60"
                                       >
-                                        <Pencil className="h-3 w-3" />
-                                        <span>Edit</span>
+                                        <span className="inline-flex items-center gap-1.5 font-mono text-[10px] font-semibold uppercase tracking-wider text-[#1C1917]">
+                                          {isCollapsed ? (
+                                            <ChevronRight className="h-3.5 w-3.5 text-[#6B6560]" />
+                                          ) : (
+                                            <ChevronDown className="h-3.5 w-3.5 text-[#6B6560]" />
+                                          )}
+                                          <span>{group.label}</span>
+                                        </span>
+                                        <span className="font-mono text-[10px] tabular-nums text-[#6B6560]">
+                                          {group.rows.length}{' '}
+                                          {group.rows.length === 1 ? 'material' : 'materials'}
+                                        </span>
                                       </button>
-                                    )}
-                                    {isCommittee && (
-                                      <button
-                                        type="button"
-                                        onClick={() => {
-                                          const formatted = formatMaterialProposalContent({
-                                            name: mat.name,
-                                            nameEn: getMaterialNameEn(mat.name) ?? undefined,
-                                            requiredSkill: mat.requiredSkill,
-                                            inspirationCost: mat.inspirationCost,
-                                            imbueCap: mat.imbueCap,
-                                          });
-                                          const affected = findAffectedMundaneRecipesForMaterial(
-                                            mat.name,
-                                            items
-                                          );
-                                          const affectedBlockNl =
-                                            affected.length > 0
-                                              ? `\n\nGekoppelde Mundane Items in gebruik (${affected.length}):\n${affected
-                                                  .map(
-                                                    (rec) =>
-                                                      `- ${rec.name} [${rec.code}] (${rec.requiredSkill} · ${rec.cost})${
-                                                        rec.source === 'proposal'
-                                                          ? ` [${rec.proposalStatus ?? 'Proposal'}]`
-                                                          : ''
-                                                      }`
-                                                  )
-                                                  .join('\n')}`
-                                              : '\n\nGebruikscheck: geen Mundane Item recepten gebruiken deze grondstof momenteel.';
-                                          const affectedBlockEn =
-                                            affected.length > 0
-                                              ? `\n\nLinked Mundane Items using this material (${affected.length}):\n${affected
-                                                  .map(
-                                                    (rec) =>
-                                                      `- ${rec.name} [${rec.code}] (${getSkillEn(
-                                                        rec.requiredSkill
-                                                      )} · ${rec.cost})${
-                                                        rec.source === 'proposal'
-                                                          ? ` [${rec.proposalStatus ?? 'Proposal'}]`
-                                                          : ''
-                                                      }`
-                                                  )
-                                                  .join('\n')}`
-                                              : '\n\nIn-use check: no Mundane Item recipes currently reference this material.';
-                                          const affectedTags = Array.from(
-                                            new Set(affected.map((rec) => rec.name))
-                                          );
-                                          setProposingTarget({
-                                            name: `${mat.name} Removal`,
-                                            descriptionNl: formatted.contentNl,
-                                            descriptionEn: formatted.contentEn,
-                                            sourceType: 'RuleDeletion',
-                                            category: 'Ambacht & Imbues',
-                                            sourceBook: `Crafting Materials (${mat.requiredSkill})`,
-                                            materialName: mat.name,
-                                            affectedMundaneItems: affected,
-                                          });
-                                          setPropCode(`${buildMaterialCode(mat.name, false)}-DEL`);
-                                          setPropTitleNl(`Verwijderingsvoorstel: ${mat.name}`);
-                                          setPropTitleEn(`Removal proposal: ${mat.name}`);
-                                          setPropContentNl(
-                                            `Voorstel om grondstof "${mat.name}" (${mat.requiredSkill}) te verwijderen.${affectedBlockNl}`
-                                          );
-                                          setPropContentEn(
-                                            `Proposal to remove crafting material "${mat.name}" (${getSkillEn(
-                                              mat.requiredSkill
-                                            )}).${affectedBlockEn}`
-                                          );
-                                          setPropTags(
-                                            [
-                                              mat.name,
-                                              'Crafting Materials',
-                                              'Removal Proposal',
-                                              'Ambacht & Imbues',
-                                              ...affectedTags,
-                                            ].join(', ')
-                                          );
-                                        }}
-                                        className="inline-flex items-center gap-1 rounded-sm border border-[#EBE6DF] bg-white px-2 py-1 text-[10px] font-medium text-[#6B6560] transition-colors hover:border-[#DC2626]/40 hover:text-[#DC2626]"
-                                        title="Propose deletion"
-                                      >
-                                        <Trash2 className="h-3 w-3" />
-                                        <span>Delete</span>
-                                      </button>
-                                    )}
-                                    {hasProposal && (
-                                      <button
-                                        type="button"
-                                        onClick={() => setSelectedRuleId(specificRule.id)}
-                                        className="inline-flex items-center gap-1 rounded-sm border border-[#D97706]/40 bg-[#D97706]/10 px-2 py-1 text-[10px] font-semibold text-[#B45309] hover:bg-[#D97706]/20"
-                                        title="Open proposal modal"
-                                      >
-                                        <Megaphone className="h-3 w-3" />
-                                        <span>Proposal</span>
-                                      </button>
-                                    )}
-                                  </div>
-                                </td>
-                              )}
-                              <td className="py-2 pr-3 text-right text-[#A8A29E] group-hover:text-[#800020]">
-                                <ChevronRight className="ml-auto h-4 w-4" />
-                              </td>
-                            </tr>
-                          );
-                        })}
+                                    </td>
+                                  </tr>
+                                  {!isCollapsed && group.rows.map(renderMaterialRow)}
+                                </React.Fragment>
+                              );
+                            })
+                          : sortedCraftMaterials.map(renderMaterialRow)}
                       </tbody>
                     </table>
                   </div>
                 )}
+
+                <TableHeaderContextMenu
+                  menu={materialHeaderMenu}
+                  sortState={materialSort}
+                  sortColumns={MATERIAL_SORT_COLUMNS}
+                  groupBy={materialGroupBy}
+                  groupOptions={MATERIAL_GROUP_OPTIONS}
+                  noneGroupValue="none"
+                  onSetSort={setMaterialSort}
+                  onSetGroupBy={handleSetMaterialGroup}
+                  onExpandAllGroups={() => setMaterialCollapsedGroups(new Set())}
+                  onCollapseAllGroups={() => {
+                    if (groupedCraftMaterials) {
+                      setMaterialCollapsedGroups(
+                        new Set(groupedCraftMaterials.map((g) => g.key))
+                      );
+                    }
+                  }}
+                  onResetAll={() => {
+                    setMaterialSort(null);
+                    handleSetMaterialGroup('none');
+                  }}
+                  onClose={() => setMaterialHeaderMenu(null)}
+                />
               </div>
             );
           })()}
@@ -4539,6 +5885,193 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
                   (specificRule.status === 'Under Review' || specificRule.status === 'Draft')
                 );
               });
+            const recipeColSpan = showCraftRecipeActions ? 7 : 6;
+            const activeRecipeSortLabel = craftRecipeSort
+              ? CRAFT_RECIPE_SORT_COLUMNS.find((c) => c.key === craftRecipeSort.key)?.label ??
+                null
+              : null;
+            const activeRecipeGroupLabel =
+              craftRecipeGroupBy !== 'none'
+                ? CRAFT_RECIPE_GROUP_OPTIONS.find((g) => g.value === craftRecipeGroupBy)?.label ??
+                  null
+                : null;
+            const allRecipeGroupsCollapsed =
+              Boolean(groupedCraftRecipes?.length) &&
+              groupedCraftRecipes!.every((g) => craftRecipeCollapsedGroups.has(g.key));
+            const openRecipeHeaderMenu = (
+              e: React.MouseEvent,
+              columnKey: CraftRecipeSortKey,
+              columnLabel: string
+            ) => {
+              e.preventDefault();
+              e.stopPropagation();
+              setMaterialHeaderMenu(null);
+              setCraftRecipeHeaderMenu({
+                x: e.clientX,
+                y: e.clientY,
+                columnKey,
+                columnLabel,
+              });
+            };
+            const handleSetRecipeGroup = (next: CraftRecipeGroupBy) => {
+              setCraftRecipeGroupBy(next);
+              setCraftRecipeCollapsedGroups(new Set());
+            };
+            const toggleRecipeGroupCollapse = (groupKey: string) => {
+              setCraftRecipeCollapsedGroups((prev) => {
+                const next = new Set(prev);
+                if (next.has(groupKey)) next.delete(groupKey);
+                else next.add(groupKey);
+                return next;
+              });
+            };
+            const renderCraftRecipeRow = (rec: MundaneCraftRecipe) => {
+              const matchedSkill = rec.skillId
+                ? MOCK_SKILLS.find((s) => s.id === rec.skillId) ?? null
+                : null;
+              const specificRule = findSpecificRuleItem(
+                rec.name,
+                inspectableItems,
+                rec.cost
+              );
+              const hasProposal =
+                specificRule &&
+                (specificRule.status === 'Under Review' ||
+                  specificRule.status === 'Draft');
+              return (
+                <tr
+                  key={rec.id}
+                  onClick={() => setSelectedMundaneRecipeId(rec.id)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      setSelectedMundaneRecipeId(rec.id);
+                    }
+                  }}
+                  tabIndex={0}
+                  role="button"
+                  aria-label={`View details for ${rec.name}`}
+                  className="group cursor-pointer transition-colors hover:bg-[#FAF9F7] focus:bg-[#FAF9F7] focus:outline-none"
+                >
+                  <td className="px-4 py-2.5 font-semibold text-[#1C1917] group-hover:text-[#800020]">
+                    {rec.name}
+                  </td>
+                  <td className="whitespace-nowrap px-4 py-2.5">
+                    <p className="font-medium text-[#1C1917]">
+                      {matchedSkill ? matchedSkill.nameNl : rec.requiredSkill}
+                    </p>
+                    <p className="mt-0.5 italic text-[#6B6560]">
+                      {matchedSkill
+                        ? formatSkillEnLabel(matchedSkill)
+                        : getSkillEn(rec.requiredSkill)}
+                    </p>
+                  </td>
+                  <td className="whitespace-nowrap px-4 py-2.5 font-mono text-[#800020] tabular-nums">
+                    {parseCraftInsp(rec.cost)}
+                  </td>
+                  <td className="px-4 py-2.5 text-[#444444]">
+                    {parseCraftMaterials(rec.cost)}
+                  </td>
+                  <td className="px-4 py-2.5 leading-relaxed">
+                    <p className="whitespace-pre-line text-[#444444]">{rec.effectNl}</p>
+                    <p className="mt-0.5 whitespace-pre-line italic text-[#6B6560]">
+                      {rec.effectEn}
+                    </p>
+                  </td>
+                  {showCraftRecipeActions && (
+                    <td
+                      className="whitespace-nowrap px-4 py-2.5 text-xs"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <div className="flex items-center gap-1.5">
+                        {isCommittee && (
+                          <button
+                            type="button"
+                            onClick={() => openEditMundaneModal(rec)}
+                            className="inline-flex items-center gap-1 rounded-sm border border-[#EBE6DF] bg-white px-2 py-1 text-[10px] font-medium text-[#6B6560] hover:border-[#800020]/40 hover:text-[#800020]"
+                            title="Propose rule change"
+                          >
+                            <Pencil className="h-3 w-3" />
+                            <span>Edit</span>
+                          </button>
+                        )}
+                        {isCommittee && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const linked = findLinkedMaterialsForRecipe(
+                                rec.cost,
+                                rec.requiredSkill
+                              );
+                              const formatted = formatMundaneProposalContent({
+                                name: rec.name,
+                                requiredSkill: rec.requiredSkill,
+                                cost: rec.cost,
+                                effectNl: rec.effectNl,
+                                effectEn: rec.effectEn,
+                                linkedMaterials: linked,
+                              });
+                              setProposingTarget({
+                                name: `${rec.name} Removal`,
+                                descriptionNl: rec.effectNl,
+                                descriptionEn: rec.effectEn,
+                                sourceType: 'RuleDeletion',
+                                category: 'Ambacht & Imbues',
+                                sourceBook: `Mundane Item Crafting (${rec.requiredSkill})`,
+                              });
+                              setPropCode(
+                                `${rec.code ?? buildMundaneCode(rec.name, rec.cost, false)}-DEL`
+                              );
+                              setPropTitleNl(`Verwijderingsvoorstel: ${rec.name}`);
+                              setPropTitleEn(`Removal proposal: ${rec.name}`);
+                              setPropContentNl(
+                                `Voorstel om voorwerp "${rec.name}" (${rec.requiredSkill}, ${rec.cost}) te verwijderen.\n\nHuidige details:\n${formatted.contentNl}`
+                              );
+                              setPropContentEn(
+                                `Proposal to remove mundane item "${rec.name}" (${getSkillEn(
+                                  rec.requiredSkill
+                                )}, ${rec.cost}).\n\nCurrent details:\n${formatted.contentEn}`
+                              );
+                              setPropTags(
+                                Array.from(
+                                  new Set([
+                                    rec.name,
+                                    `${rec.name} (${rec.cost})`,
+                                    'Mundane Item Crafting',
+                                    'Removal Proposal',
+                                    'Ambacht & Imbues',
+                                    ...linked.map((l) => l.material.name),
+                                  ])
+                                ).join(', ')
+                              );
+                            }}
+                            className="inline-flex items-center gap-1 rounded-sm border border-[#EBE6DF] bg-white px-2 py-1 text-[10px] font-medium text-[#6B6560] transition-colors hover:border-[#DC2626]/40 hover:text-[#DC2626]"
+                            title="Propose deletion"
+                          >
+                            <Trash2 className="h-3 w-3" />
+                            <span>Delete</span>
+                          </button>
+                        )}
+                        {hasProposal && (
+                          <button
+                            type="button"
+                            onClick={() => setSelectedRuleId(specificRule.id)}
+                            className="inline-flex items-center gap-1 rounded-sm border border-[#D97706]/40 bg-[#D97706]/10 px-2 py-1 text-[10px] font-semibold text-[#B45309] hover:bg-[#D97706]/20"
+                            title="Open proposal modal"
+                          >
+                            <Megaphone className="h-3 w-3" />
+                            <span>Proposal</span>
+                          </button>
+                        )}
+                      </div>
+                    </td>
+                  )}
+                  <td className="py-2.5 pr-3 text-right text-[#A8A29E] group-hover:text-[#800020]">
+                    <ChevronRight className="ml-auto h-4 w-4" />
+                  </td>
+                </tr>
+              );
+            };
             return (
               <div className="space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -4547,7 +6080,7 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
                       Mundane Item Crafting
                     </h2>
                     <p className="mt-0.5 text-xs text-[#6B6560]">
-                      Normale voorwerpen gemaakt met ambachtsvaardigheden (geen meesterwerk systeem).
+                      Normale voorwerpen gemaakt met ambachtsvaardigheden (geen meesterwerk systeem). Click column headers to sort, or right-click for grouping &amp; options.
                     </p>
                   </div>
                   {canPropose && (
@@ -4620,15 +6153,82 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
                   </div>
                 </div>
 
+                <ActiveTableViewBar
+                  sortLabel={activeRecipeSortLabel}
+                  sortDirection={craftRecipeSort?.direction ?? null}
+                  groupLabel={activeRecipeGroupLabel}
+                  groupCount={groupedCraftRecipes?.length ?? 0}
+                  allCollapsed={allRecipeGroupsCollapsed}
+                  onClearSort={() => setCraftRecipeSort(null)}
+                  onClearGroup={() => handleSetRecipeGroup('none')}
+                  onToggleCollapseAll={() => {
+                    if (!groupedCraftRecipes) return;
+                    setCraftRecipeCollapsedGroups(
+                      allRecipeGroupsCollapsed
+                        ? new Set()
+                        : new Set(groupedCraftRecipes.map((g) => g.key))
+                    );
+                  }}
+                  onResetAll={() => {
+                    setCraftRecipeSort(null);
+                    handleSetRecipeGroup('none');
+                  }}
+                />
+
                 <div className="overflow-x-auto rounded-sm border border-[#EBE6DF] bg-white">
                   <table className="w-full text-left text-xs">
                     <thead>
                       <tr className="border-b border-[#EBE6DF] bg-[#FAF9F7] text-[#6B6560]">
-                        <th className="px-4 py-2.5 font-medium">Name</th>
-                        <th className="px-4 py-2.5 font-medium">Skill (NL / EN)</th>
-                        <th className="px-4 py-2.5 font-medium">Insp.</th>
-                        <th className="px-4 py-2.5 font-medium">Materials</th>
-                        <th className="px-4 py-2.5 font-medium">Effect (NL / EN)</th>
+                        <SortableHeaderCell
+                          columnKey="name"
+                          label="Name"
+                          sortState={craftRecipeSort}
+                          onToggleSort={(k) =>
+                            setCraftRecipeSort((prev) => cycleSortState(prev, k))
+                          }
+                          onOpenContextMenu={openRecipeHeaderMenu}
+                          className="px-4 py-2.5 font-medium"
+                        />
+                        <SortableHeaderCell
+                          columnKey="skill"
+                          label="Skill (NL / EN)"
+                          sortState={craftRecipeSort}
+                          onToggleSort={(k) =>
+                            setCraftRecipeSort((prev) => cycleSortState(prev, k))
+                          }
+                          onOpenContextMenu={openRecipeHeaderMenu}
+                          className="px-4 py-2.5 font-medium"
+                        />
+                        <SortableHeaderCell
+                          columnKey="insp"
+                          label="Insp."
+                          sortState={craftRecipeSort}
+                          onToggleSort={(k) =>
+                            setCraftRecipeSort((prev) => cycleSortState(prev, k))
+                          }
+                          onOpenContextMenu={openRecipeHeaderMenu}
+                          className="px-4 py-2.5 font-medium"
+                        />
+                        <SortableHeaderCell
+                          columnKey="materials"
+                          label="Materials"
+                          sortState={craftRecipeSort}
+                          onToggleSort={(k) =>
+                            setCraftRecipeSort((prev) => cycleSortState(prev, k))
+                          }
+                          onOpenContextMenu={openRecipeHeaderMenu}
+                          className="px-4 py-2.5 font-medium"
+                        />
+                        <SortableHeaderCell
+                          columnKey="effect"
+                          label="Effect (NL / EN)"
+                          sortState={craftRecipeSort}
+                          onToggleSort={(k) =>
+                            setCraftRecipeSort((prev) => cycleSortState(prev, k))
+                          }
+                          onOpenContextMenu={openRecipeHeaderMenu}
+                          className="px-4 py-2.5 font-medium"
+                        />
                         {showCraftRecipeActions && (
                           <th className="px-4 py-2.5 font-medium">Actions</th>
                         )}
@@ -4636,167 +6236,77 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[#EBE6DF]">
-                      {filteredCraftRecipes.length === 0 ? (
+                      {sortedCraftRecipes.length === 0 ? (
                         <tr>
                           <td
-                            colSpan={showCraftRecipeActions ? 7 : 6}
+                            colSpan={recipeColSpan}
                             className="px-4 py-8 text-center text-xs text-[#6B6560]"
                           >
                             No crafting recipes match your selected filters.
                           </td>
                         </tr>
-                      ) : (
-                        filteredCraftRecipes.map((rec) => {
-                          const matchedSkill = rec.skillId
-                            ? MOCK_SKILLS.find((s) => s.id === rec.skillId) ?? null
-                            : null;
-                          const specificRule = findSpecificRuleItem(
-                            rec.name,
-                            inspectableItems,
-                            rec.cost
-                          );
-                          const hasProposal =
-                            specificRule &&
-                            (specificRule.status === 'Under Review' ||
-                              specificRule.status === 'Draft');
+                      ) : groupedCraftRecipes ? (
+                        groupedCraftRecipes.map((group) => {
+                          const isCollapsed = craftRecipeCollapsedGroups.has(group.key);
                           return (
-                            <tr
-                              key={rec.id}
-                              onClick={() => setSelectedMundaneRecipeId(rec.id)}
-                              onKeyDown={(e) => {
-                                if (e.key === 'Enter' || e.key === ' ') {
-                                  e.preventDefault();
-                                  setSelectedMundaneRecipeId(rec.id);
-                                }
-                              }}
-                              tabIndex={0}
-                              role="button"
-                              aria-label={`View details for ${rec.name}`}
-                              className="group cursor-pointer transition-colors hover:bg-[#FAF9F7] focus:bg-[#FAF9F7] focus:outline-none"
-                            >
-                              <td className="px-4 py-2.5 font-semibold text-[#1C1917] group-hover:text-[#800020]">
-                                {rec.name}
-                              </td>
-                              <td className="whitespace-nowrap px-4 py-2.5">
-                                <p className="font-medium text-[#1C1917]">
-                                  {matchedSkill ? matchedSkill.nameNl : rec.requiredSkill}
-                                </p>
-                                <p className="mt-0.5 italic text-[#6B6560]">
-                                  {matchedSkill
-                                    ? formatSkillEnLabel(matchedSkill)
-                                    : getSkillEn(rec.requiredSkill)}
-                                </p>
-                              </td>
-                              <td className="whitespace-nowrap px-4 py-2.5 font-mono text-[#800020] tabular-nums">
-                                {parseCraftInsp(rec.cost)}
-                              </td>
-                              <td className="px-4 py-2.5 text-[#444444]">
-                                {parseCraftMaterials(rec.cost)}
-                              </td>
-                              <td className="px-4 py-2.5 leading-relaxed">
-                                <p className="whitespace-pre-line text-[#444444]">{rec.effectNl}</p>
-                                <p className="mt-0.5 whitespace-pre-line italic text-[#6B6560]">
-                                  {rec.effectEn}
-                                </p>
-                              </td>
-                              {showCraftRecipeActions && (
-                                <td
-                                  className="whitespace-nowrap px-4 py-2.5 text-xs"
-                                  onClick={(e) => e.stopPropagation()}
-                                >
-                                  <div className="flex items-center gap-1.5">
-                                    {isCommittee && (
-                                      <button
-                                        type="button"
-                                        onClick={() => openEditMundaneModal(rec)}
-                                        className="inline-flex items-center gap-1 rounded-sm border border-[#EBE6DF] bg-white px-2 py-1 text-[10px] font-medium text-[#6B6560] hover:border-[#800020]/40 hover:text-[#800020]"
-                                        title="Propose rule change"
-                                      >
-                                        <Pencil className="h-3 w-3" />
-                                        <span>Edit</span>
-                                      </button>
-                                    )}
-                                    {isCommittee && (
-                                      <button
-                                        type="button"
-                                        onClick={() => {
-                                          const linked = findLinkedMaterialsForRecipe(
-                                            rec.cost,
-                                            rec.requiredSkill
-                                          );
-                                          const formatted = formatMundaneProposalContent({
-                                            name: rec.name,
-                                            requiredSkill: rec.requiredSkill,
-                                            cost: rec.cost,
-                                            effectNl: rec.effectNl,
-                                            effectEn: rec.effectEn,
-                                            linkedMaterials: linked,
-                                          });
-                                          setProposingTarget({
-                                            name: `${rec.name} Removal`,
-                                            descriptionNl: rec.effectNl,
-                                            descriptionEn: rec.effectEn,
-                                            sourceType: 'RuleDeletion',
-                                            category: 'Ambacht & Imbues',
-                                            sourceBook: `Mundane Item Crafting (${rec.requiredSkill})`,
-                                          });
-                                          setPropCode(
-                                            `${buildMundaneCode(rec.name, rec.cost, false)}-DEL`
-                                          );
-                                          setPropTitleNl(`Verwijderingsvoorstel: ${rec.name}`);
-                                          setPropTitleEn(`Removal proposal: ${rec.name}`);
-                                          setPropContentNl(
-                                            `Voorstel om voorwerp "${rec.name}" (${rec.requiredSkill}, ${rec.cost}) te verwijderen.\n\nHuidige details:\n${formatted.contentNl}`
-                                          );
-                                          setPropContentEn(
-                                            `Proposal to remove mundane item "${rec.name}" (${getSkillEn(
-                                              rec.requiredSkill
-                                            )}, ${rec.cost}).\n\nCurrent details:\n${formatted.contentEn}`
-                                          );
-                                          setPropTags(
-                                            Array.from(
-                                              new Set([
-                                                rec.name,
-                                                `${rec.name} (${rec.cost})`,
-                                                'Mundane Item Crafting',
-                                                'Removal Proposal',
-                                                'Ambacht & Imbues',
-                                                ...linked.map((l) => l.material.name),
-                                              ])
-                                            ).join(', ')
-                                          );
-                                        }}
-                                        className="inline-flex items-center gap-1 rounded-sm border border-[#EBE6DF] bg-white px-2 py-1 text-[10px] font-medium text-[#6B6560] transition-colors hover:border-[#DC2626]/40 hover:text-[#DC2626]"
-                                        title="Propose deletion"
-                                      >
-                                        <Trash2 className="h-3 w-3" />
-                                        <span>Delete</span>
-                                      </button>
-                                    )}
-                                    {hasProposal && (
-                                      <button
-                                        type="button"
-                                        onClick={() => setSelectedRuleId(specificRule.id)}
-                                        className="inline-flex items-center gap-1 rounded-sm border border-[#D97706]/40 bg-[#D97706]/10 px-2 py-1 text-[10px] font-semibold text-[#B45309] hover:bg-[#D97706]/20"
-                                        title="Open proposal modal"
-                                      >
-                                        <Megaphone className="h-3 w-3" />
-                                        <span>Proposal</span>
-                                      </button>
-                                    )}
-                                  </div>
+                            <React.Fragment key={group.key}>
+                              <tr className="bg-[#FAF9F7]">
+                                <td colSpan={recipeColSpan} className="p-0">
+                                  <button
+                                    type="button"
+                                    onClick={() => toggleRecipeGroupCollapse(group.key)}
+                                    aria-expanded={!isCollapsed}
+                                    className="flex w-full items-center justify-between px-4 py-1.5 text-left transition-colors hover:bg-[#FAF9F7]/60"
+                                  >
+                                    <span className="inline-flex items-center gap-1.5 font-mono text-[10px] font-semibold uppercase tracking-wider text-[#1C1917]">
+                                      {isCollapsed ? (
+                                        <ChevronRight className="h-3.5 w-3.5 text-[#6B6560]" />
+                                      ) : (
+                                        <ChevronDown className="h-3.5 w-3.5 text-[#6B6560]" />
+                                      )}
+                                      <span>{group.label}</span>
+                                    </span>
+                                    <span className="font-mono text-[10px] tabular-nums text-[#6B6560]">
+                                      {group.rows.length}{' '}
+                                      {group.rows.length === 1 ? 'recipe' : 'recipes'}
+                                    </span>
+                                  </button>
                                 </td>
-                              )}
-                              <td className="py-2.5 pr-3 text-right text-[#A8A29E] group-hover:text-[#800020]">
-                                <ChevronRight className="ml-auto h-4 w-4" />
-                              </td>
-                            </tr>
+                              </tr>
+                              {!isCollapsed && group.rows.map(renderCraftRecipeRow)}
+                            </React.Fragment>
                           );
                         })
+                      ) : (
+                        sortedCraftRecipes.map(renderCraftRecipeRow)
                       )}
                     </tbody>
                   </table>
                 </div>
+
+                <TableHeaderContextMenu
+                  menu={craftRecipeHeaderMenu}
+                  sortState={craftRecipeSort}
+                  sortColumns={CRAFT_RECIPE_SORT_COLUMNS}
+                  groupBy={craftRecipeGroupBy}
+                  groupOptions={CRAFT_RECIPE_GROUP_OPTIONS}
+                  noneGroupValue="none"
+                  onSetSort={setCraftRecipeSort}
+                  onSetGroupBy={handleSetRecipeGroup}
+                  onExpandAllGroups={() => setCraftRecipeCollapsedGroups(new Set())}
+                  onCollapseAllGroups={() => {
+                    if (groupedCraftRecipes) {
+                      setCraftRecipeCollapsedGroups(
+                        new Set(groupedCraftRecipes.map((g) => g.key))
+                      );
+                    }
+                  }}
+                  onResetAll={() => {
+                    setCraftRecipeSort(null);
+                    handleSetRecipeGroup('none');
+                  }}
+                  onClose={() => setCraftRecipeHeaderMenu(null)}
+                />
               </div>
             );
           })()}
@@ -4806,34 +6316,206 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
       {/* TAB 6: IMBUES */}
       {subTab === 'imbues' && (() => {
         const isCommittee = Boolean(currentUser?.roles.includes('Committee'));
+        const getImbueProposal = (name: string) => {
+          const specificRule = findSpecificRuleItem(
+            name,
+            inspectableItems,
+            undefined,
+            'imbue'
+          );
+          return specificRule &&
+            (specificRule.status === 'Under Review' || specificRule.status === 'Draft')
+            ? specificRule
+            : null;
+        };
+
+        const standardProposalMap = new Map(
+          filteredImbues.map((ins) => [ins.name, getImbueProposal(ins.name)])
+        );
+        const customProposalMap = new Map(
+          filteredCustomImbues.map((ins) => [ins.name, getImbueProposal(ins.name)])
+        );
+
         const showStandardImbueActions =
-          isCommittee ||
-          filteredImbues.some((ins) => {
-            const specificRule = findSpecificRuleItem(
-              ins.name,
-              inspectableItems,
-              undefined,
-              'imbue'
-            );
-            return (
-              specificRule &&
-              (specificRule.status === 'Under Review' || specificRule.status === 'Draft')
-            );
-          });
+          isCommittee || Array.from(standardProposalMap.values()).some(Boolean);
         const showCustomImbueActions =
-          isCommittee ||
-          filteredCustomImbues.some((ins) => {
-            const specificRule = findSpecificRuleItem(
-              ins.name,
-              inspectableItems,
-              undefined,
-              'imbue'
-            );
-            return (
-              specificRule &&
-              (specificRule.status === 'Under Review' || specificRule.status === 'Draft')
-            );
+          isCommittee || Array.from(customProposalMap.values()).some(Boolean);
+        const standardColSpan = showStandardImbueActions ? 6 : 5;
+        const customColSpan = showCustomImbueActions ? 6 : 5;
+
+        const sortedStandardImbues = sortImbueEntries(filteredImbues, imbueSort);
+        const groupedStandardImbues = groupImbueEntries(
+          sortedStandardImbues,
+          imbueGroupBy,
+          (ins) => Boolean(standardProposalMap.get(ins.name))
+        );
+        const activeImbueSortLabel = imbueSort
+          ? IMBUE_SORT_COLUMNS.find((c) => c.key === imbueSort.key)?.label ?? null
+          : null;
+        const activeImbueGroupLabel =
+          imbueGroupBy !== 'none'
+            ? IMBUE_GROUP_OPTIONS.find((g) => g.value === imbueGroupBy)?.label ?? null
+            : null;
+        const allImbueGroupsCollapsed =
+          Boolean(groupedStandardImbues?.length) &&
+          groupedStandardImbues!.every((g) => imbueCollapsedGroups.has(g.key));
+
+        const openImbueHeaderMenu = (
+          e: React.MouseEvent,
+          columnKey: ImbueSortKey,
+          columnLabel: string
+        ) => {
+          e.preventDefault();
+          e.stopPropagation();
+          setImbueHeaderMenu({ x: e.clientX, y: e.clientY, columnKey, columnLabel });
+        };
+
+        const handleSetImbueGroupBy = (next: ImbueGroupBy) => {
+          setImbueGroupBy(next);
+          setImbueCollapsedGroups(new Set());
+        };
+
+        const toggleImbueGroupCollapse = (groupKey: string) => {
+          setImbueCollapsedGroups((prev) => {
+            const next = new Set(prev);
+            if (next.has(groupKey)) next.delete(groupKey);
+            else next.add(groupKey);
+            return next;
           });
+        };
+
+        const sortedCustomImbues = sortImbueEntries(
+          filteredCustomImbues,
+          customImbueSort
+        );
+        const groupedCustomImbues = groupImbueEntries(
+          sortedCustomImbues,
+          customImbueGroupBy,
+          (ins) => Boolean(customProposalMap.get(ins.name))
+        );
+        const activeCustomImbueSortLabel = customImbueSort
+          ? IMBUE_SORT_COLUMNS.find((c) => c.key === customImbueSort.key)?.label ?? null
+          : null;
+        const activeCustomImbueGroupLabel =
+          customImbueGroupBy !== 'none'
+            ? IMBUE_GROUP_OPTIONS.find((g) => g.value === customImbueGroupBy)?.label ?? null
+            : null;
+        const allCustomImbueGroupsCollapsed =
+          Boolean(groupedCustomImbues?.length) &&
+          groupedCustomImbues!.every((g) => customImbueCollapsedGroups.has(g.key));
+
+        const openCustomImbueHeaderMenu = (
+          e: React.MouseEvent,
+          columnKey: ImbueSortKey,
+          columnLabel: string
+        ) => {
+          e.preventDefault();
+          e.stopPropagation();
+          setCustomImbueHeaderMenu({ x: e.clientX, y: e.clientY, columnKey, columnLabel });
+        };
+
+        const handleSetCustomImbueGroupBy = (next: ImbueGroupBy) => {
+          setCustomImbueGroupBy(next);
+          setCustomImbueCollapsedGroups(new Set());
+        };
+
+        const toggleCustomImbueGroupCollapse = (groupKey: string) => {
+          setCustomImbueCollapsedGroups((prev) => {
+            const next = new Set(prev);
+            if (next.has(groupKey)) next.delete(groupKey);
+            else next.add(groupKey);
+            return next;
+          });
+        };
+
+        const renderImbueRow = (
+          ins: ImbueInscription,
+          isCustom: boolean,
+          showActions: boolean,
+          proposalMap: Map<string, RulesetItem | null>
+        ) => {
+          const specificRule = proposalMap.get(ins.name) ?? null;
+          return (
+            <tr
+              key={ins.name}
+              onClick={() => setSelectedImbueName(ins.name)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  setSelectedImbueName(ins.name);
+                }
+              }}
+              tabIndex={0}
+              role="button"
+              aria-label={`View details for ${ins.name}`}
+              className="group cursor-pointer transition-colors hover:bg-[#FAF9F7] focus:bg-[#FAF9F7] focus:outline-none"
+            >
+              <td className="w-[200px] max-w-[200px] py-2 pl-4 pr-3 align-top">
+                <p className="font-medium leading-snug text-[#1C1917] group-hover:text-[#800020]">
+                  {ins.name}
+                </p>
+                <p className="mt-0.5 text-[11px] italic leading-snug text-[#6B6560]">
+                  {ins.nameEn}
+                </p>
+              </td>
+              <td className="w-16 whitespace-nowrap px-2.5 py-2 align-top text-xs text-[#444444]">
+                {ins.type}
+              </td>
+              <td className="w-[105px] max-w-[115px] px-2.5 py-2 align-top font-mono text-xs leading-snug text-[#800020] tabular-nums">
+                {ins.costText}
+              </td>
+              <td className="min-w-[260px] px-3 py-2 align-top text-xs leading-relaxed">
+                <p className="text-[#444444]">{ins.requirementsNl}</p>
+                <p className="mt-0.5 italic text-[#6B6560]">{ins.requirementsEn}</p>
+              </td>
+              {showActions && (
+                <td
+                  className="w-1 whitespace-nowrap px-2.5 py-2 align-top text-xs"
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  <div className="flex items-center gap-1.5">
+                    {isCommittee && (
+                      <button
+                        type="button"
+                        onClick={() => openEditImbueModal(ins, isCustom)}
+                        className="inline-flex items-center gap-1 rounded-sm border border-[#EBE6DF] bg-white px-2 py-1 text-[10px] font-medium text-[#6B6560] hover:border-[#800020]/40 hover:text-[#800020]"
+                        title="Propose rule change"
+                      >
+                        <Pencil className="h-3 w-3" />
+                        <span>Edit</span>
+                      </button>
+                    )}
+                    {isCommittee && (
+                      <button
+                        type="button"
+                        onClick={() => openDeleteImbueModal(ins, isCustom)}
+                        className="inline-flex items-center gap-1 rounded-sm border border-[#EBE6DF] bg-white px-2 py-1 text-[10px] font-medium text-[#6B6560] transition-colors hover:border-[#DC2626]/40 hover:text-[#DC2626]"
+                        title="Propose deletion"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                        <span>Delete</span>
+                      </button>
+                    )}
+                    {specificRule && (
+                      <button
+                        type="button"
+                        onClick={() => setSelectedRuleId(specificRule.id)}
+                        className="inline-flex items-center gap-1 rounded-sm border border-[#D97706]/40 bg-[#D97706]/10 px-2 py-1 text-[10px] font-semibold text-[#B45309] hover:bg-[#D97706]/20"
+                        title="Open proposal modal"
+                      >
+                        <Megaphone className="h-3 w-3" />
+                        <span>Proposal</span>
+                      </button>
+                    )}
+                  </div>
+                </td>
+              )}
+              <td className="py-2 pr-3 text-right text-[#A8A29E] group-hover:text-[#800020]">
+                <ChevronRight className="ml-auto h-4 w-4" />
+              </td>
+            </tr>
+          );
+        };
 
         return (
           <div className="space-y-6">
@@ -4889,6 +6571,28 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
                 </div>
               </div>
 
+              <ActiveTableViewBar
+                sortLabel={activeImbueSortLabel}
+                sortDirection={imbueSort?.direction ?? null}
+                groupLabel={activeImbueGroupLabel}
+                groupCount={groupedStandardImbues?.length ?? 0}
+                allCollapsed={allImbueGroupsCollapsed}
+                onClearSort={() => setImbueSort(null)}
+                onClearGroup={() => handleSetImbueGroupBy('none')}
+                onToggleCollapseAll={() => {
+                  if (!groupedStandardImbues) return;
+                  setImbueCollapsedGroups(
+                    allImbueGroupsCollapsed
+                      ? new Set()
+                      : new Set(groupedStandardImbues.map((g) => g.key))
+                  );
+                }}
+                onResetAll={() => {
+                  setImbueSort(null);
+                  handleSetImbueGroupBy('none');
+                }}
+              />
+
               {filteredImbues.length === 0 ? (
                 <div className="rounded-sm border border-[#EBE6DF] bg-[#FAF9F7] px-6 py-8 text-center text-xs text-[#6B6560]">
                   No imbue inscriptions match your search or filter.
@@ -4898,10 +6602,46 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
                   <table className="w-full min-w-[720px] border-collapse text-left text-sm">
                     <thead>
                       <tr className="border-b border-[#EBE6DF] bg-[#FAF9F7] font-mono text-[10px] uppercase tracking-wider text-[#6B6560]">
-                        <th className="w-[200px] max-w-[200px] py-2 pl-4 pr-3 font-semibold">Inscription (NL / EN)</th>
-                        <th className="w-16 px-2.5 py-2 font-semibold">Type</th>
-                        <th className="w-[105px] max-w-[115px] px-2.5 py-2 font-semibold">Cost</th>
-                        <th className="min-w-[260px] px-3 py-2 font-semibold">Requirements (NL / EN)</th>
+                        <SortableHeaderCell
+                          columnKey="name"
+                          label="Inscription (NL / EN)"
+                          sortState={imbueSort}
+                          onToggleSort={(k) =>
+                            setImbueSort((prev) => cycleSortState(prev, k))
+                          }
+                          onOpenContextMenu={openImbueHeaderMenu}
+                          className="w-[200px] max-w-[200px] py-2 pl-4 pr-3 font-semibold"
+                        />
+                        <SortableHeaderCell
+                          columnKey="type"
+                          label="Type"
+                          sortState={imbueSort}
+                          onToggleSort={(k) =>
+                            setImbueSort((prev) => cycleSortState(prev, k))
+                          }
+                          onOpenContextMenu={openImbueHeaderMenu}
+                          className="w-16 px-2.5 py-2 font-semibold"
+                        />
+                        <SortableHeaderCell
+                          columnKey="cost"
+                          label="Cost"
+                          sortState={imbueSort}
+                          onToggleSort={(k) =>
+                            setImbueSort((prev) => cycleSortState(prev, k))
+                          }
+                          onOpenContextMenu={openImbueHeaderMenu}
+                          className="w-[105px] max-w-[115px] px-2.5 py-2 font-semibold"
+                        />
+                        <SortableHeaderCell
+                          columnKey="requirements"
+                          label="Requirements (NL / EN)"
+                          sortState={imbueSort}
+                          onToggleSort={(k) =>
+                            setImbueSort((prev) => cycleSortState(prev, k))
+                          }
+                          onOpenContextMenu={openImbueHeaderMenu}
+                          className="min-w-[260px] px-3 py-2 font-semibold"
+                        />
                         {showStandardImbueActions && (
                           <th className="w-1 whitespace-nowrap px-2.5 py-2 font-semibold">Actions</th>
                         )}
@@ -4909,102 +6649,81 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[#EBE6DF]">
-                      {filteredImbues.map((ins) => {
-                        const specificRule = findSpecificRuleItem(
-                          ins.name,
-                          inspectableItems,
-                          undefined,
-                          'imbue'
-                        );
-                        const hasProposal =
-                          specificRule &&
-                          (specificRule.status === 'Under Review' ||
-                            specificRule.status === 'Draft');
-                        return (
-                          <tr
-                            key={ins.name}
-                            onClick={() => setSelectedImbueName(ins.name)}
-                            onKeyDown={(e) => {
-                              if (e.key === 'Enter' || e.key === ' ') {
-                                e.preventDefault();
-                                setSelectedImbueName(ins.name);
-                              }
-                            }}
-                            tabIndex={0}
-                            role="button"
-                            aria-label={`View details for ${ins.name}`}
-                            className="group cursor-pointer transition-colors hover:bg-[#FAF9F7] focus:bg-[#FAF9F7] focus:outline-none"
-                          >
-                            <td className="w-[200px] max-w-[200px] py-2 pl-4 pr-3 align-top">
-                              <p className="font-medium leading-snug text-[#1C1917] group-hover:text-[#800020]">
-                                {ins.name}
-                              </p>
-                              <p className="mt-0.5 text-[11px] italic leading-snug text-[#6B6560]">
-                                {ins.nameEn}
-                              </p>
-                            </td>
-                            <td className="w-16 whitespace-nowrap px-2.5 py-2 align-top text-xs text-[#444444]">
-                              {ins.type}
-                            </td>
-                            <td className="w-[105px] max-w-[115px] px-2.5 py-2 align-top font-mono text-xs leading-snug text-[#800020] tabular-nums">
-                              {ins.costText}
-                            </td>
-                            <td className="min-w-[260px] px-3 py-2 align-top text-xs leading-relaxed">
-                              <p className="text-[#444444]">{ins.requirementsNl}</p>
-                              <p className="mt-0.5 italic text-[#6B6560]">{ins.requirementsEn}</p>
-                            </td>
-                            {showStandardImbueActions && (
-                              <td
-                                className="w-1 whitespace-nowrap px-2.5 py-2 align-top text-xs"
-                                onClick={(e) => e.stopPropagation()}
-                              >
-                                <div className="flex items-center gap-1.5">
-                                  {isCommittee && (
+                      {groupedStandardImbues
+                        ? groupedStandardImbues.map((group) => {
+                            const isCollapsed = imbueCollapsedGroups.has(group.key);
+                            return (
+                              <React.Fragment key={group.key}>
+                                <tr className="bg-[#FAF9F7]">
+                                  <td colSpan={standardColSpan} className="p-0">
                                     <button
                                       type="button"
-                                      onClick={() => openEditImbueModal(ins, false)}
-                                      className="inline-flex items-center gap-1 rounded-sm border border-[#EBE6DF] bg-white px-2 py-1 text-[10px] font-medium text-[#6B6560] hover:border-[#800020]/40 hover:text-[#800020]"
-                                      title="Propose rule change"
+                                      onClick={() => toggleImbueGroupCollapse(group.key)}
+                                      aria-expanded={!isCollapsed}
+                                      className="flex w-full items-center justify-between px-4 py-1.5 text-left transition-colors hover:bg-[#FAF9F7]/60"
                                     >
-                                      <Pencil className="h-3 w-3" />
-                                      <span>Edit</span>
+                                      <span className="inline-flex items-center gap-1.5 font-mono text-[10px] font-semibold uppercase tracking-wider text-[#1C1917]">
+                                        {isCollapsed ? (
+                                          <ChevronRight className="h-3.5 w-3.5 text-[#6B6560]" />
+                                        ) : (
+                                          <ChevronDown className="h-3.5 w-3.5 text-[#6B6560]" />
+                                        )}
+                                        <span>{group.label}</span>
+                                      </span>
+                                      <span className="font-mono text-[10px] tabular-nums text-[#6B6560]">
+                                        {group.rows.length}{' '}
+                                        {group.rows.length === 1 ? 'inscription' : 'inscriptions'}
+                                      </span>
                                     </button>
+                                  </td>
+                                </tr>
+                                {!isCollapsed &&
+                                  group.rows.map((ins) =>
+                                    renderImbueRow(
+                                      ins,
+                                      false,
+                                      showStandardImbueActions,
+                                      standardProposalMap
+                                    )
                                   )}
-                                  {isCommittee && (
-                                    <button
-                                      type="button"
-                                      onClick={() => openDeleteImbueModal(ins, false)}
-                                      className="inline-flex items-center gap-1 rounded-sm border border-[#EBE6DF] bg-white px-2 py-1 text-[10px] font-medium text-[#6B6560] transition-colors hover:border-[#DC2626]/40 hover:text-[#DC2626]"
-                                      title="Propose deletion"
-                                    >
-                                      <Trash2 className="h-3 w-3" />
-                                      <span>Delete</span>
-                                    </button>
-                                  )}
-                                  {hasProposal && (
-                                    <button
-                                      type="button"
-                                      onClick={() => setSelectedRuleId(specificRule.id)}
-                                      className="inline-flex items-center gap-1 rounded-sm border border-[#D97706]/40 bg-[#D97706]/10 px-2 py-1 text-[10px] font-semibold text-[#B45309] hover:bg-[#D97706]/20"
-                                      title="Open proposal modal"
-                                    >
-                                      <Megaphone className="h-3 w-3" />
-                                      <span>Proposal</span>
-                                    </button>
-                                  )}
-                                </div>
-                              </td>
-                            )}
-                            <td className="py-2 pr-3 text-right text-[#A8A29E] group-hover:text-[#800020]">
-                              <ChevronRight className="ml-auto h-4 w-4" />
-                            </td>
-                          </tr>
-                        );
-                      })}
+                              </React.Fragment>
+                            );
+                          })
+                        : sortedStandardImbues.map((ins) =>
+                            renderImbueRow(
+                              ins,
+                              false,
+                              showStandardImbueActions,
+                              standardProposalMap
+                            )
+                          )}
                     </tbody>
                   </table>
                 </div>
               )}
+
+              <TableHeaderContextMenu
+                menu={imbueHeaderMenu}
+                sortState={imbueSort}
+                sortColumns={IMBUE_SORT_COLUMNS}
+                groupBy={imbueGroupBy}
+                groupOptions={IMBUE_GROUP_OPTIONS}
+                noneGroupValue="none"
+                onSetSort={setImbueSort}
+                onSetGroupBy={handleSetImbueGroupBy}
+                onExpandAllGroups={() => setImbueCollapsedGroups(new Set())}
+                onCollapseAllGroups={() => {
+                  if (!groupedStandardImbues) return;
+                  setImbueCollapsedGroups(
+                    new Set(groupedStandardImbues.map((g) => g.key))
+                  );
+                }}
+                onResetAll={() => {
+                  setImbueSort(null);
+                  handleSetImbueGroupBy('none');
+                }}
+                onClose={() => setImbueHeaderMenu(null)}
+              />
 
               {proposedNewStandardImbues.length > 0 && (
                 <div className="space-y-2 rounded-sm border border-[#EBE6DF] bg-[#FAF9F7] p-3.5">
@@ -5076,14 +6795,72 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
                 </div>
               </div>
 
+              <ActiveTableViewBar
+                sortLabel={activeCustomImbueSortLabel}
+                sortDirection={customImbueSort?.direction ?? null}
+                groupLabel={activeCustomImbueGroupLabel}
+                groupCount={groupedCustomImbues?.length ?? 0}
+                allCollapsed={allCustomImbueGroupsCollapsed}
+                onClearSort={() => setCustomImbueSort(null)}
+                onClearGroup={() => handleSetCustomImbueGroupBy('none')}
+                onToggleCollapseAll={() => {
+                  if (!groupedCustomImbues) return;
+                  setCustomImbueCollapsedGroups(
+                    allCustomImbueGroupsCollapsed
+                      ? new Set()
+                      : new Set(groupedCustomImbues.map((g) => g.key))
+                  );
+                }}
+                onResetAll={() => {
+                  setCustomImbueSort(null);
+                  handleSetCustomImbueGroupBy('none');
+                }}
+              />
+
               <div className="overflow-x-auto rounded-sm border border-[#EBE6DF] bg-white">
                 <table className="w-full min-w-[720px] border-collapse text-left text-sm">
                   <thead>
                     <tr className="border-b border-[#EBE6DF] bg-[#FAF9F7] font-mono text-[10px] uppercase tracking-wider text-[#6B6560]">
-                      <th className="w-[200px] max-w-[200px] py-2 pl-4 pr-3 font-semibold">Inscription (NL / EN)</th>
-                      <th className="w-16 px-2.5 py-2 font-semibold">Type</th>
-                      <th className="w-[105px] max-w-[115px] px-2.5 py-2 font-semibold">Cost</th>
-                      <th className="min-w-[260px] px-3 py-2 font-semibold">Requirements (NL / EN)</th>
+                      <SortableHeaderCell
+                        columnKey="name"
+                        label="Inscription (NL / EN)"
+                        sortState={customImbueSort}
+                        onToggleSort={(k) =>
+                          setCustomImbueSort((prev) => cycleSortState(prev, k))
+                        }
+                        onOpenContextMenu={openCustomImbueHeaderMenu}
+                        className="w-[200px] max-w-[200px] py-2 pl-4 pr-3 font-semibold"
+                      />
+                      <SortableHeaderCell
+                        columnKey="type"
+                        label="Type"
+                        sortState={customImbueSort}
+                        onToggleSort={(k) =>
+                          setCustomImbueSort((prev) => cycleSortState(prev, k))
+                        }
+                        onOpenContextMenu={openCustomImbueHeaderMenu}
+                        className="w-16 px-2.5 py-2 font-semibold"
+                      />
+                      <SortableHeaderCell
+                        columnKey="cost"
+                        label="Cost"
+                        sortState={customImbueSort}
+                        onToggleSort={(k) =>
+                          setCustomImbueSort((prev) => cycleSortState(prev, k))
+                        }
+                        onOpenContextMenu={openCustomImbueHeaderMenu}
+                        className="w-[105px] max-w-[115px] px-2.5 py-2 font-semibold"
+                      />
+                      <SortableHeaderCell
+                        columnKey="requirements"
+                        label="Requirements (NL / EN)"
+                        sortState={customImbueSort}
+                        onToggleSort={(k) =>
+                          setCustomImbueSort((prev) => cycleSortState(prev, k))
+                        }
+                        onOpenContextMenu={openCustomImbueHeaderMenu}
+                        className="min-w-[260px] px-3 py-2 font-semibold"
+                      />
                       {showCustomImbueActions && (
                         <th className="w-1 whitespace-nowrap px-2.5 py-2 font-semibold">Actions</th>
                       )}
@@ -5091,112 +6868,91 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[#EBE6DF]">
-                    {filteredCustomImbues.length === 0 ? (
+                    {sortedCustomImbues.length === 0 ? (
                       <tr>
                         <td
-                          colSpan={showCustomImbueActions ? 6 : 5}
+                          colSpan={customColSpan}
                           className="px-4 py-8 text-center text-xs text-[#6B6560]"
                         >
                           No custom imbue inscriptions added yet.
                         </td>
                       </tr>
-                    ) : (
-                      filteredCustomImbues.map((ins) => {
-                        const specificRule = findSpecificRuleItem(
-                          ins.name,
-                          inspectableItems,
-                          undefined,
-                          'imbue'
-                        );
-                        const hasProposal =
-                          specificRule &&
-                          (specificRule.status === 'Under Review' ||
-                            specificRule.status === 'Draft');
+                    ) : groupedCustomImbues ? (
+                      groupedCustomImbues.map((group) => {
+                        const isCollapsed = customImbueCollapsedGroups.has(group.key);
                         return (
-                          <tr
-                            key={ins.name}
-                            onClick={() => setSelectedImbueName(ins.name)}
-                            onKeyDown={(e) => {
-                              if (e.key === 'Enter' || e.key === ' ') {
-                                e.preventDefault();
-                                setSelectedImbueName(ins.name);
-                              }
-                            }}
-                            tabIndex={0}
-                            role="button"
-                            aria-label={`View details for ${ins.name}`}
-                            className="group cursor-pointer transition-colors hover:bg-[#FAF9F7] focus:bg-[#FAF9F7] focus:outline-none"
-                          >
-                            <td className="w-[200px] max-w-[200px] py-2 pl-4 pr-3 align-top">
-                              <p className="font-medium leading-snug text-[#1C1917] group-hover:text-[#800020]">
-                                {ins.name}
-                              </p>
-                              <p className="mt-0.5 text-[11px] italic leading-snug text-[#6B6560]">
-                                {ins.nameEn}
-                              </p>
-                            </td>
-                            <td className="w-16 whitespace-nowrap px-2.5 py-2 align-top text-xs text-[#444444]">
-                              {ins.type}
-                            </td>
-                            <td className="w-[105px] max-w-[115px] px-2.5 py-2 align-top font-mono text-xs leading-snug text-[#800020] tabular-nums">
-                              {ins.costText}
-                            </td>
-                            <td className="min-w-[260px] px-3 py-2 align-top text-xs leading-relaxed">
-                              <p className="text-[#444444]">{ins.requirementsNl}</p>
-                              <p className="mt-0.5 italic text-[#6B6560]">{ins.requirementsEn}</p>
-                            </td>
-                            {showCustomImbueActions && (
-                              <td
-                                className="w-1 whitespace-nowrap px-2.5 py-2 align-top text-xs"
-                                onClick={(e) => e.stopPropagation()}
-                              >
-                                <div className="flex items-center gap-1.5">
-                                  {isCommittee && (
-                                    <button
-                                      type="button"
-                                      onClick={() => openEditImbueModal(ins, true)}
-                                      className="inline-flex items-center gap-1 rounded-sm border border-[#EBE6DF] bg-white px-2 py-1 text-[10px] font-medium text-[#6B6560] hover:border-[#800020]/40 hover:text-[#800020]"
-                                      title="Propose rule change"
-                                    >
-                                      <Pencil className="h-3 w-3" />
-                                      <span>Edit</span>
-                                    </button>
-                                  )}
-                                  {isCommittee && (
-                                    <button
-                                      type="button"
-                                      onClick={() => openDeleteImbueModal(ins, true)}
-                                      className="inline-flex items-center gap-1 rounded-sm border border-[#EBE6DF] bg-white px-2 py-1 text-[10px] font-medium text-[#6B6560] transition-colors hover:border-[#DC2626]/40 hover:text-[#DC2626]"
-                                      title="Propose deletion"
-                                    >
-                                      <Trash2 className="h-3 w-3" />
-                                      <span>Delete</span>
-                                    </button>
-                                  )}
-                                  {hasProposal && (
-                                    <button
-                                      type="button"
-                                      onClick={() => setSelectedRuleId(specificRule.id)}
-                                      className="inline-flex items-center gap-1 rounded-sm border border-[#D97706]/40 bg-[#D97706]/10 px-2 py-1 text-[10px] font-semibold text-[#B45309] hover:bg-[#D97706]/20"
-                                      title="Open proposal modal"
-                                    >
-                                      <Megaphone className="h-3 w-3" />
-                                      <span>Proposal</span>
-                                    </button>
-                                  )}
-                                </div>
+                          <React.Fragment key={group.key}>
+                            <tr className="bg-[#FAF9F7]">
+                              <td colSpan={customColSpan} className="p-0">
+                                <button
+                                  type="button"
+                                  onClick={() => toggleCustomImbueGroupCollapse(group.key)}
+                                  aria-expanded={!isCollapsed}
+                                  className="flex w-full items-center justify-between px-4 py-1.5 text-left transition-colors hover:bg-[#FAF9F7]/60"
+                                >
+                                  <span className="inline-flex items-center gap-1.5 font-mono text-[10px] font-semibold uppercase tracking-wider text-[#1C1917]">
+                                    {isCollapsed ? (
+                                      <ChevronRight className="h-3.5 w-3.5 text-[#6B6560]" />
+                                    ) : (
+                                      <ChevronDown className="h-3.5 w-3.5 text-[#6B6560]" />
+                                    )}
+                                    <span>{group.label}</span>
+                                  </span>
+                                  <span className="font-mono text-[10px] tabular-nums text-[#6B6560]">
+                                    {group.rows.length}{' '}
+                                    {group.rows.length === 1 ? 'inscription' : 'inscriptions'}
+                                  </span>
+                                </button>
                               </td>
-                            )}
-                            <td className="py-2 pr-3 text-right text-[#A8A29E] group-hover:text-[#800020]">
-                              <ChevronRight className="ml-auto h-4 w-4" />
-                            </td>
-                          </tr>
+                            </tr>
+                            {!isCollapsed &&
+                              group.rows.map((ins) =>
+                                renderImbueRow(
+                                  ins,
+                                  true,
+                                  showCustomImbueActions,
+                                  customProposalMap
+                                )
+                              )}
+                          </React.Fragment>
                         );
                       })
+                    ) : (
+                      sortedCustomImbues.map((ins) =>
+                        renderImbueRow(
+                          ins,
+                          true,
+                          showCustomImbueActions,
+                          customProposalMap
+                        )
+                      )
                     )}
                   </tbody>
                 </table>
               </div>
+
+              <TableHeaderContextMenu
+                menu={customImbueHeaderMenu}
+                sortState={customImbueSort}
+                sortColumns={IMBUE_SORT_COLUMNS}
+                groupBy={customImbueGroupBy}
+                groupOptions={IMBUE_GROUP_OPTIONS}
+                noneGroupValue="none"
+                onSetSort={setCustomImbueSort}
+                onSetGroupBy={handleSetCustomImbueGroupBy}
+                onExpandAllGroups={() => setCustomImbueCollapsedGroups(new Set())}
+                onCollapseAllGroups={() => {
+                  if (!groupedCustomImbues) return;
+                  setCustomImbueCollapsedGroups(
+                    new Set(groupedCustomImbues.map((g) => g.key))
+                  );
+                }}
+                onResetAll={() => {
+                  setCustomImbueSort(null);
+                  handleSetCustomImbueGroupBy('none');
+                }}
+                onClose={() => setCustomImbueHeaderMenu(null)}
+              />
 
               {proposedCustomImbues.length > 0 && (
                 <div className="space-y-2 rounded-sm border border-[#EBE6DF] bg-[#FAF9F7] p-3.5">
@@ -6425,7 +8181,7 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
           linkedMaterials={craftingMaterials.filter(
             (m) => m.skillId === linkedMaterialSkill.id
           )}
-          linkedMundaneRecipes={MUNDANE_CRAFT_RECIPES.filter(
+          linkedMundaneRecipes={craftingRecipes.filter(
             (r) => r.skillId === linkedMaterialSkill.id
           )}
           isSecondary
@@ -6501,7 +8257,7 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
                 category: 'Ambacht & Imbues',
                 sourceBook: `Mundane Item Crafting (${rec.requiredSkill})`,
               });
-              setPropCode(`${buildMundaneCode(rec.name, rec.cost, false)}-DEL`);
+              setPropCode(`${rec.code ?? buildMundaneCode(rec.name, rec.cost, false)}-DEL`);
               setPropTitleNl(`Verwijderingsvoorstel: ${rec.name}`);
               setPropTitleEn(`Removal proposal: ${rec.name}`);
               setPropContentNl(
@@ -6548,7 +8304,7 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
           linkedMaterials={craftingMaterials.filter(
             (m) => m.skillId === linkedMundaneSkill.id
           )}
-          linkedMundaneRecipes={MUNDANE_CRAFT_RECIPES.filter(
+          linkedMundaneRecipes={craftingRecipes.filter(
             (r) => r.skillId === linkedMundaneSkill.id
           )}
           isSecondary

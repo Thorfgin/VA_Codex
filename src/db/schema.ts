@@ -312,6 +312,51 @@ export const craftingMaterialsTable = pgTable('crafting_materials', {
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 });
 
+export const craftingRecipesTable = pgTable('crafting_recipes', {
+  id: text('id').primaryKey(),
+  code: text('code').notNull(),
+  name: text('name').notNull(),
+  requiredSkill: text('required_skill').notNull(),
+  skillId: text('skill_id').notNull().default(''),
+  cost: text('cost').notNull().default(''),
+  effectNl: text('effect_nl').notNull().default(''),
+  effectEn: text('effect_en').notNull().default(''),
+  categorySlug: text('category_slug')
+    .notNull()
+    .references(() => ruleCategoriesTable.slug, { onDelete: 'restrict' }),
+  versionId: text('version_id')
+    .notNull()
+    .references(() => rulesetVersionsTable.id, { onDelete: 'restrict' }),
+  sectionRef: text('section_ref'),
+  status: text('status').$type<RuleStatus>().notNull().default('Draft'),
+  sortOrder: integer('sort_order').notNull().default(0),
+  importBatchId: text('import_batch_id').references(() => importBatchesTable.id, {
+    onDelete: 'set null',
+  }),
+  createdById: text('created_by_id').references(() => usersTable.id, {
+    onDelete: 'set null',
+  }),
+  updatedByName: text('updated_by_name').notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const craftingRecipeMaterialsTable = pgTable(
+  'crafting_recipe_materials',
+  {
+    recipeId: text('recipe_id')
+      .notNull()
+      .references(() => craftingRecipesTable.id, { onDelete: 'cascade' }),
+    materialId: text('material_id').references(() => craftingMaterialsTable.id, {
+      onDelete: 'set null',
+    }),
+    materialName: text('material_name').notNull(),
+    quantity: integer('quantity').notNull().default(1),
+    quantityExpr: text('quantity_expr'),
+  },
+  (table) => [primaryKey({ columns: [table.recipeId, table.materialName] })]
+);
+
 // ---------------------------------------------------------------------------
 // 5. Normalized Tagging
 // ---------------------------------------------------------------------------
@@ -322,7 +367,8 @@ export type DomainEntityType =
   | 'game_signal'
   | 'herb'
   | 'alchemy_recipe'
-  | 'crafting_material';
+  | 'crafting_material'
+  | 'crafting_recipe';
 
 export const tagsTable = pgTable('tags', {
   id: text('id').primaryKey(),

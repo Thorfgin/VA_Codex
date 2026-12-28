@@ -5,6 +5,7 @@ import type {
   CraftingMaterial,
   GameSignal,
   HerbInfo,
+  MundaneCraftRecipe,
   RuleCategory,
   RuleStatus,
   RulesetItem,
@@ -16,6 +17,8 @@ import {
   alchemyRecipesTable,
   combatCallsTable,
   craftingMaterialsTable,
+  craftingRecipeMaterialsTable,
+  craftingRecipesTable,
   entityTagsTable,
   gameSignalsTable,
   herbsTable,
@@ -34,6 +37,10 @@ import {
   formatHerbRequirementList,
   parseHerbRequirementList,
 } from '../../src/data/alchemyRecipesSeed.js';
+import {
+  RecipeMaterialRequirement,
+  parseCostMaterialRequirements,
+} from '../../src/data/craftingRecipesSeed.js';
 import { getAlchemySkillId, getCraftingSkillId } from '../../src/data/skills.js';
 import type { CodexDatabase } from './client.js';
 
@@ -337,6 +344,95 @@ export function parseMaterialMetaFromText(
   };
 }
 
+export function parseCraftingRecipeMetaFromText(
+  contentNl: string,
+  contentEn: string,
+  fallback?: Partial<{
+    requiredSkill: string;
+    skillId: string;
+    cost: string;
+    materials: RecipeMaterialRequirement[];
+  }>,
+  knownMaterialNames?: string[]
+): {
+  requiredSkill: string;
+  skillId: string;
+  cost: string;
+  materials: RecipeMaterialRequirement[];
+  effectNl: string;
+  effectEn: string;
+} {
+  const itemLineMatch = contentNl.match(/^(?:Voorwerp|Item):\s*(.+)$/im);
+  const skillMatch = contentNl.match(/^(?:Vaardigheid|Required skill):\s*(.+)$/im);
+  const costMatch = contentNl.match(/^(?:Kosten|Cost):\s*(.+)$/im);
+  const linkedMatch = contentNl.match(/^(?:Gekoppelde materialen|Linked materials):\s*(.+)$/im);
+
+  const requiredSkill =
+    skillMatch?.[1]?.trim() ?? fallback?.requiredSkill ?? 'Meestersmid A';
+  const cost = costMatch?.[1]?.trim() ?? fallback?.cost ?? '1 insp';
+  const skillId = getCraftingSkillId(requiredSkill) ?? fallback?.skillId ?? '';
+
+  const materials = costMatch
+    ? parseCostMaterialRequirements(cost, knownMaterialNames)
+    : (fallback?.materials ?? parseCostMaterialRequirements(cost, knownMaterialNames));
+
+  const stripMeta = (text: string) =>
+    text
+      .replace(/^(?:Voorwerp|Item):\s*.*\n?/gim, '')
+      .replace(/^(?:Vaardigheid|Required skill):\s*.*\n?/gim, '')
+      .replace(/^(?:Kosten|Cost):\s*.*\n?/gim, '')
+      .replace(/^(?:Gekoppelde materialen|Linked materials):\s*.*\n?/gim, '')
+      .replace(/^\s+/, '');
+
+  const hasMetaNl = Boolean(itemLineMatch || skillMatch || costMatch || linkedMatch);
+  const hasMetaEn = /^(?:Item|Required skill|Cost|Linked materials):/im.test(contentEn);
+
+  return {
+    requiredSkill,
+    skillId,
+    cost,
+    materials,
+    effectNl: hasMetaNl ? stripMeta(contentNl) : contentNl,
+    effectEn: hasMetaEn ? stripMeta(contentEn) : contentEn,
+  };
+}
+
+export async function syncCraftingRecipeMaterials(
+  db: DbExecutor,
+  recipeId: string,
+  materials: RecipeMaterialRequirement[]
+): Promise<void> {
+  await db
+    .delete(craftingRecipeMaterialsTable)
+    .where(eq(craftingRecipeMaterialsTable.recipeId, recipeId));
+
+  if (materials.length === 0) return;
+
+  const existingMats = await db
+    .select({ id: craftingMaterialsTable.id, name: craftingMaterialsTable.name })
+    .from(craftingMaterialsTable);
+  const matIdByName = new Map(
+    existingMats.map((m) => [m.name.trim().toLowerCase(), m.id])
+  );
+  const validMatIds = new Set(existingMats.map((m) => m.id));
+
+  await db
+    .insert(craftingRecipeMaterialsTable)
+    .values(
+      materials.map((mat) => ({
+        recipeId,
+        materialId:
+          (mat.materialId && validMatIds.has(mat.materialId) ? mat.materialId : null) ??
+          matIdByName.get(mat.materialName.trim().toLowerCase()) ??
+          null,
+        materialName: mat.materialName,
+        quantity: Math.max(1, Math.floor(mat.quantity || 1)),
+        quantityExpr: mat.quantityExpr ?? null,
+      }))
+    )
+    .onConflictDoNothing();
+}
+
 export async function syncRecipeHerbs(
   db: DbExecutor,
   recipeId: string,
@@ -526,6 +622,7 @@ export interface LoadedDomainCatalog {
   herbs: HerbInfo[];
   alchemyRecipes: AlchemyRecipe[];
   craftingMaterials: CraftingMaterial[];
+  craftingRecipes: MundaneCraftRecipe[];
   entityTypeById: Map<string, DomainEntityType>;
   versionLabelById: Map<string, string>;
   rawRules: (typeof rulesTable.$inferSelect)[];
@@ -534,7 +631,9 @@ export interface LoadedDomainCatalog {
   rawHerbs: (typeof herbsTable.$inferSelect)[];
   rawRecipes: (typeof alchemyRecipesTable.$inferSelect)[];
   rawMaterials: (typeof craftingMaterialsTable.$inferSelect)[];
+  rawCraftingRecipes: (typeof craftingRecipesTable.$inferSelect)[];
   recipeHerbsById: Map<string, RecipeHerbIngredient[]>;
+  craftingRecipeMaterialsById: Map<string, RecipeMaterialRequirement[]>;
   tagsByEntity: Map<string, string[]>;
 }
 
@@ -548,6 +647,8 @@ export async function loadDomainCatalog(db: CodexDatabase): Promise<LoadedDomain
     recipeRows,
     recipeHerbRows,
     materialRows,
+    craftingRecipeRows,
+    craftingRecipeMaterialRows,
     tagRows,
     entityTagRows,
     voteRows,
@@ -560,6 +661,8 @@ export async function loadDomainCatalog(db: CodexDatabase): Promise<LoadedDomain
     db.select().from(alchemyRecipesTable),
     db.select().from(alchemyRecipeHerbsTable),
     db.select().from(craftingMaterialsTable),
+    db.select().from(craftingRecipesTable),
+    db.select().from(craftingRecipeMaterialsTable),
     db.select().from(tagsTable),
     db.select().from(entityTagsTable),
     db.select().from(reviewVotesTable),
@@ -806,6 +909,53 @@ export async function loadDomainCatalog(db: CodexDatabase): Promise<LoadedDomain
     };
   });
 
+  const craftingRecipeMaterialsById = new Map<string, RecipeMaterialRequirement[]>();
+  for (const rm of craftingRecipeMaterialRows) {
+    const list = craftingRecipeMaterialsById.get(rm.recipeId) ?? [];
+    list.push({
+      materialName: rm.materialName,
+      quantity: rm.quantity,
+      quantityExpr: rm.quantityExpr ?? null,
+      materialId: rm.materialId ?? null,
+    });
+    craftingRecipeMaterialsById.set(rm.recipeId, list);
+  }
+  for (const list of craftingRecipeMaterialsById.values()) {
+    list.sort((a, b) => a.materialName.localeCompare(b.materialName));
+  }
+
+  const sortedCraftingRecipes = craftingRecipeRows
+    .slice()
+    .sort((a, b) => a.sortOrder - b.sortOrder || a.name.localeCompare(b.name));
+
+  const craftingRecipeItems: RulesetItem[] = sortedCraftingRecipes.map((row) => {
+    entityTypeById.set(row.id, 'crafting_recipe');
+    const k = entityKey('crafting_recipe', row.id);
+    const votes = votesByEntity.get(k);
+    return {
+      id: row.id,
+      code: row.code,
+      titleNl: row.name,
+      titleEn: row.name,
+      category: row.categorySlug as RuleCategory,
+      itemKind: 'crafting_recipe',
+      sourceBook: row.sectionRef || 'Crafting Recipes Reference V06',
+      importBatchId: row.importBatchId ?? undefined,
+      version: versionLabelById.get(row.versionId) ?? row.versionId,
+      status: row.status,
+      contentNl: row.effectNl,
+      contentEn: row.effectEn,
+      tags: tagsByEntity.get(k) ?? [],
+      updatedAt: formatDateOnly(row.updatedAt),
+      updatedBy: row.updatedByName,
+      createdById: row.createdById ?? undefined,
+      votesFor: votes?.votesFor ?? 0,
+      votesAgainst: votes?.votesAgainst ?? 0,
+      votesAbstain: votes?.votesAbstain ?? 0,
+      votedBy: votes?.votedBy ?? {},
+    };
+  });
+
   // Only show the canonical published baseline (or latest non-draft) in the reference tables;
   // Draft / Under Review proposals are attached via inspectableItems in the UI.
   const combatCalls: CombatCall[] = sortedCalls
@@ -882,6 +1032,21 @@ export async function loadDomainCatalog(db: CodexDatabase): Promise<LoadedDomain
       notesEn: row.notesEn,
     }));
 
+  const craftingRecipes: MundaneCraftRecipe[] = sortedCraftingRecipes
+    .filter((row) => row.status === 'Published')
+    .map((row) => ({
+      itemId: row.id,
+      code: row.code,
+      status: row.status,
+      id: row.id,
+      name: row.name,
+      requiredSkill: row.requiredSkill,
+      skillId: row.skillId,
+      cost: row.cost,
+      effectNl: row.effectNl,
+      effectEn: row.effectEn,
+    }));
+
   return {
     items: [
       ...ruleItems,
@@ -890,12 +1055,14 @@ export async function loadDomainCatalog(db: CodexDatabase): Promise<LoadedDomain
       ...herbItems,
       ...recipeItems,
       ...materialItems,
+      ...craftingRecipeItems,
     ],
     combatCalls,
     gameSignals,
     herbs,
     alchemyRecipes,
     craftingMaterials,
+    craftingRecipes,
     entityTypeById,
     versionLabelById,
     rawRules: ruleRows,
@@ -904,7 +1071,9 @@ export async function loadDomainCatalog(db: CodexDatabase): Promise<LoadedDomain
     rawHerbs: sortedHerbs,
     rawRecipes: sortedRecipes,
     rawMaterials: sortedMaterials,
+    rawCraftingRecipes: sortedCraftingRecipes,
     recipeHerbsById,
+    craftingRecipeMaterialsById,
     tagsByEntity,
   };
 }
@@ -919,56 +1088,397 @@ export interface LocatedDomainEntity {
   herbRow?: typeof herbsTable.$inferSelect;
   recipeRow?: typeof alchemyRecipesTable.$inferSelect;
   materialRow?: typeof craftingMaterialsTable.$inferSelect;
+  craftingRecipeRow?: typeof craftingRecipesTable.$inferSelect;
   recipeIngredients?: RecipeHerbIngredient[];
+  craftingRecipeMaterials?: RecipeMaterialRequirement[];
+}
+
+async function loadSingleEntityMeta(
+  db: CodexDatabase,
+  entityType: DomainEntityType,
+  id: string,
+  versionId: string
+): Promise<{
+  versionLabel: string;
+  tags: string[];
+  votesFor: number;
+  votesAgainst: number;
+  votesAbstain: number;
+  votedBy: Record<string, 'for' | 'against' | 'abstain'>;
+}> {
+  const [versionRows, tagRows, voteRows] = await Promise.all([
+    db
+      .select({ version: rulesetVersionsTable.version })
+      .from(rulesetVersionsTable)
+      .where(eq(rulesetVersionsTable.id, versionId)),
+    db
+      .select({ name: tagsTable.name })
+      .from(entityTagsTable)
+      .innerJoin(tagsTable, eq(entityTagsTable.tagId, tagsTable.id))
+      .where(
+        and(
+          eq(entityTagsTable.entityType, entityType),
+          eq(entityTagsTable.entityId, id)
+        )
+      ),
+    db
+      .select({
+        userId: reviewVotesTable.userId,
+        vote: reviewVotesTable.vote,
+      })
+      .from(reviewVotesTable)
+      .where(
+        and(
+          eq(reviewVotesTable.entityType, entityType),
+          eq(reviewVotesTable.entityId, id)
+        )
+      ),
+  ]);
+
+  let votesFor = 0;
+  let votesAgainst = 0;
+  let votesAbstain = 0;
+  const votedBy: Record<string, 'for' | 'against' | 'abstain'> = {};
+  for (const v of voteRows) {
+    votedBy[v.userId] = v.vote;
+    if (v.vote === 'for') votesFor += 1;
+    else if (v.vote === 'against') votesAgainst += 1;
+    else if (v.vote === 'abstain') votesAbstain += 1;
+  }
+
+  return {
+    versionLabel: versionRows[0]?.version ?? versionId,
+    tags: tagRows.map((t) => t.name),
+    votesFor,
+    votesAgainst,
+    votesAbstain,
+    votedBy,
+  };
 }
 
 export async function findDomainEntityById(
   db: CodexDatabase,
   id: string
 ): Promise<LocatedDomainEntity | null> {
-  const catalog = await loadDomainCatalog(db);
-  const item = catalog.items.find((i) => i.id === id);
-  if (!item) return null;
-  const entityType = catalog.entityTypeById.get(id) ?? 'rule';
-  if (entityType === 'combat_call') {
-    const callRow = catalog.rawCalls.find((c) => c.id === id);
-    return callRow
-      ? { entityType, id, item, versionId: callRow.versionId, callRow }
-      : null;
+  const trimmedId = id.trim();
+  if (!trimmedId) return null;
+
+  // Fast-path by common ID prefix first, then fallback to parallel PK lookup
+  const tryRule = async () =>
+    (await db.select().from(rulesTable).where(eq(rulesTable.id, trimmedId)))[0] ?? null;
+  const tryCall = async () =>
+    (await db.select().from(combatCallsTable).where(eq(combatCallsTable.id, trimmedId)))[0] ?? null;
+  const trySignal = async () =>
+    (await db.select().from(gameSignalsTable).where(eq(gameSignalsTable.id, trimmedId)))[0] ?? null;
+  const tryHerb = async () =>
+    (await db.select().from(herbsTable).where(eq(herbsTable.id, trimmedId)))[0] ?? null;
+  const tryRecipe = async () =>
+    (await db.select().from(alchemyRecipesTable).where(eq(alchemyRecipesTable.id, trimmedId)))[0] ?? null;
+  const tryMaterial = async () =>
+    (await db.select().from(craftingMaterialsTable).where(eq(craftingMaterialsTable.id, trimmedId)))[0] ?? null;
+  const tryCraftingRecipe = async () =>
+    (await db.select().from(craftingRecipesTable).where(eq(craftingRecipesTable.id, trimmedId)))[0] ?? null;
+
+  let ruleRow: typeof rulesTable.$inferSelect | null = null;
+  let callRow: typeof combatCallsTable.$inferSelect | null = null;
+  let signalRow: typeof gameSignalsTable.$inferSelect | null = null;
+  let herbRow: typeof herbsTable.$inferSelect | null = null;
+  let recipeRow: typeof alchemyRecipesTable.$inferSelect | null = null;
+  let materialRow: typeof craftingMaterialsTable.$inferSelect | null = null;
+  let craftingRecipeRow: typeof craftingRecipesTable.$inferSelect | null = null;
+
+  if (trimmedId.startsWith('rule-')) ruleRow = await tryRule();
+  else if (trimmedId.startsWith('call-')) callRow = await tryCall();
+  else if (trimmedId.startsWith('sig-')) signalRow = await trySignal();
+  else if (trimmedId.startsWith('herb-')) herbRow = await tryHerb();
+  else if (trimmedId.startsWith('alc-')) recipeRow = await tryRecipe();
+  else if (trimmedId.startsWith('mat-')) materialRow = await tryMaterial();
+  else if (trimmedId.startsWith('mcr-')) craftingRecipeRow = await tryCraftingRecipe();
+
+  if (
+    !ruleRow &&
+    !callRow &&
+    !signalRow &&
+    !herbRow &&
+    !recipeRow &&
+    !materialRow &&
+    !craftingRecipeRow
+  ) {
+    [ruleRow, callRow, signalRow, herbRow, recipeRow, materialRow, craftingRecipeRow] =
+      await Promise.all([
+        tryRule(),
+        tryCall(),
+        trySignal(),
+        tryHerb(),
+        tryRecipe(),
+        tryMaterial(),
+        tryCraftingRecipe(),
+      ]);
   }
-  if (entityType === 'game_signal') {
-    const signalRow = catalog.rawSignals.find((s) => s.id === id);
-    return signalRow
-      ? { entityType, id, item, versionId: signalRow.versionId, signalRow }
-      : null;
+
+  if (callRow) {
+    const meta = await loadSingleEntityMeta(db, 'combat_call', callRow.id, callRow.versionId);
+    return {
+      entityType: 'combat_call',
+      id: callRow.id,
+      versionId: callRow.versionId,
+      callRow,
+      item: {
+        id: callRow.id,
+        code: callRow.code,
+        titleNl: callRow.name,
+        titleEn: callRow.name,
+        category: callRow.categorySlug as RuleCategory,
+        itemKind: 'combat_call',
+        sourceBook: callRow.sectionRef || 'Calls & Signals Reference V06',
+        importBatchId: callRow.importBatchId ?? undefined,
+        version: meta.versionLabel,
+        status: callRow.status,
+        contentNl: callRow.descriptionNl,
+        contentEn: callRow.descriptionEn,
+        tags: meta.tags,
+        updatedAt: formatDateOnly(callRow.updatedAt),
+        updatedBy: callRow.updatedByName,
+        createdById: callRow.createdById ?? undefined,
+        votesFor: meta.votesFor,
+        votesAgainst: meta.votesAgainst,
+        votesAbstain: meta.votesAbstain,
+        votedBy: meta.votedBy,
+      },
+    };
   }
-  if (entityType === 'herb') {
-    const herbRow = catalog.rawHerbs.find((h) => h.id === id);
-    return herbRow
-      ? { entityType, id, item, versionId: herbRow.versionId, herbRow }
-      : null;
+
+  if (signalRow) {
+    const meta = await loadSingleEntityMeta(db, 'game_signal', signalRow.id, signalRow.versionId);
+    return {
+      entityType: 'game_signal',
+      id: signalRow.id,
+      versionId: signalRow.versionId,
+      signalRow,
+      item: {
+        id: signalRow.id,
+        code: signalRow.code,
+        titleNl: signalRow.name,
+        titleEn: signalRow.name,
+        category: signalRow.categorySlug as RuleCategory,
+        itemKind: 'game_signal',
+        sourceBook: signalRow.sectionRef || 'Calls & Signals Reference V06',
+        importBatchId: signalRow.importBatchId ?? undefined,
+        version: meta.versionLabel,
+        status: signalRow.status,
+        contentNl: signalRow.descriptionNl,
+        contentEn: signalRow.descriptionEn,
+        tags: meta.tags,
+        updatedAt: formatDateOnly(signalRow.updatedAt),
+        updatedBy: signalRow.updatedByName,
+        createdById: signalRow.createdById ?? undefined,
+        votesFor: meta.votesFor,
+        votesAgainst: meta.votesAgainst,
+        votesAbstain: meta.votesAbstain,
+        votedBy: meta.votedBy,
+      },
+    };
   }
-  if (entityType === 'alchemy_recipe') {
-    const recipeRow = catalog.rawRecipes.find((r) => r.id === id);
-    return recipeRow
-      ? {
-          entityType,
-          id,
-          item,
-          versionId: recipeRow.versionId,
-          recipeRow,
-          recipeIngredients: catalog.recipeHerbsById.get(id) ?? [],
-        }
-      : null;
+
+  if (herbRow) {
+    const meta = await loadSingleEntityMeta(db, 'herb', herbRow.id, herbRow.versionId);
+    return {
+      entityType: 'herb',
+      id: herbRow.id,
+      versionId: herbRow.versionId,
+      herbRow,
+      item: {
+        id: herbRow.id,
+        code: herbRow.code,
+        titleNl: herbRow.name,
+        titleEn: herbRow.name,
+        category: herbRow.categorySlug as RuleCategory,
+        itemKind: 'herb',
+        sourceBook: herbRow.sectionRef || 'Alchemy Herbs Reference V06',
+        importBatchId: herbRow.importBatchId ?? undefined,
+        version: meta.versionLabel,
+        status: herbRow.status,
+        contentNl: herbRow.loreNl,
+        contentEn: herbRow.loreEn,
+        tags: meta.tags,
+        updatedAt: formatDateOnly(herbRow.updatedAt),
+        updatedBy: herbRow.updatedByName,
+        createdById: herbRow.createdById ?? undefined,
+        votesFor: meta.votesFor,
+        votesAgainst: meta.votesAgainst,
+        votesAbstain: meta.votesAbstain,
+        votedBy: meta.votedBy,
+      },
+    };
   }
-  if (entityType === 'crafting_material') {
-    const materialRow = catalog.rawMaterials.find((m) => m.id === id);
-    return materialRow
-      ? { entityType, id, item, versionId: materialRow.versionId, materialRow }
-      : null;
+
+  if (recipeRow) {
+    const [meta, herbRows] = await Promise.all([
+      loadSingleEntityMeta(db, 'alchemy_recipe', recipeRow.id, recipeRow.versionId),
+      db
+        .select()
+        .from(alchemyRecipeHerbsTable)
+        .where(eq(alchemyRecipeHerbsTable.recipeId, recipeRow.id)),
+    ]);
+    const recipeIngredients: RecipeHerbIngredient[] = herbRows
+      .map((rh) => ({
+        herbName: rh.herbName,
+        quantity: rh.quantity,
+        herbId: rh.herbId ?? null,
+      }))
+      .sort((a, b) => a.herbName.localeCompare(b.herbName));
+    return {
+      entityType: 'alchemy_recipe',
+      id: recipeRow.id,
+      versionId: recipeRow.versionId,
+      recipeRow,
+      recipeIngredients,
+      item: {
+        id: recipeRow.id,
+        code: recipeRow.code,
+        titleNl: recipeRow.name,
+        titleEn: recipeRow.name,
+        category: recipeRow.categorySlug as RuleCategory,
+        itemKind: 'alchemy_recipe',
+        sourceBook: recipeRow.sectionRef || 'Alchemy Recipes Reference V06',
+        importBatchId: recipeRow.importBatchId ?? undefined,
+        version: meta.versionLabel,
+        status: recipeRow.status,
+        contentNl: recipeRow.effectNl,
+        contentEn: recipeRow.effectEn,
+        tags: meta.tags,
+        updatedAt: formatDateOnly(recipeRow.updatedAt),
+        updatedBy: recipeRow.updatedByName,
+        createdById: recipeRow.createdById ?? undefined,
+        votesFor: meta.votesFor,
+        votesAgainst: meta.votesAgainst,
+        votesAbstain: meta.votesAbstain,
+        votedBy: meta.votedBy,
+      },
+    };
   }
-  const ruleRow = catalog.rawRules.find((r) => r.id === id);
-  return ruleRow ? { entityType: 'rule', id, item, versionId: ruleRow.versionId } : null;
+
+  if (materialRow) {
+    const meta = await loadSingleEntityMeta(
+      db,
+      'crafting_material',
+      materialRow.id,
+      materialRow.versionId
+    );
+    return {
+      entityType: 'crafting_material',
+      id: materialRow.id,
+      versionId: materialRow.versionId,
+      materialRow,
+      item: {
+        id: materialRow.id,
+        code: materialRow.code,
+        titleNl: materialRow.name,
+        titleEn: materialRow.name,
+        category: materialRow.categorySlug as RuleCategory,
+        itemKind: 'crafting_material',
+        sourceBook: materialRow.sectionRef || 'Crafting Materials Reference V06',
+        importBatchId: materialRow.importBatchId ?? undefined,
+        version: meta.versionLabel,
+        status: materialRow.status,
+        contentNl: materialRow.notesNl,
+        contentEn: materialRow.notesEn,
+        tags: meta.tags,
+        updatedAt: formatDateOnly(materialRow.updatedAt),
+        updatedBy: materialRow.updatedByName,
+        createdById: materialRow.createdById ?? undefined,
+        votesFor: meta.votesFor,
+        votesAgainst: meta.votesAgainst,
+        votesAbstain: meta.votesAbstain,
+        votedBy: meta.votedBy,
+      },
+    };
+  }
+
+  if (craftingRecipeRow) {
+    const [meta, matRows] = await Promise.all([
+      loadSingleEntityMeta(
+        db,
+        'crafting_recipe',
+        craftingRecipeRow.id,
+        craftingRecipeRow.versionId
+      ),
+      db
+        .select()
+        .from(craftingRecipeMaterialsTable)
+        .where(eq(craftingRecipeMaterialsTable.recipeId, craftingRecipeRow.id)),
+    ]);
+    const craftingRecipeMaterials: RecipeMaterialRequirement[] = matRows
+      .map((rm) => ({
+        materialName: rm.materialName,
+        quantity: rm.quantity,
+        quantityExpr: rm.quantityExpr ?? null,
+        materialId: rm.materialId ?? null,
+      }))
+      .sort((a, b) => a.materialName.localeCompare(b.materialName));
+    return {
+      entityType: 'crafting_recipe',
+      id: craftingRecipeRow.id,
+      versionId: craftingRecipeRow.versionId,
+      craftingRecipeRow,
+      craftingRecipeMaterials,
+      item: {
+        id: craftingRecipeRow.id,
+        code: craftingRecipeRow.code,
+        titleNl: craftingRecipeRow.name,
+        titleEn: craftingRecipeRow.name,
+        category: craftingRecipeRow.categorySlug as RuleCategory,
+        itemKind: 'crafting_recipe',
+        sourceBook: craftingRecipeRow.sectionRef || 'Crafting Recipes Reference V06',
+        importBatchId: craftingRecipeRow.importBatchId ?? undefined,
+        version: meta.versionLabel,
+        status: craftingRecipeRow.status,
+        contentNl: craftingRecipeRow.effectNl,
+        contentEn: craftingRecipeRow.effectEn,
+        tags: meta.tags,
+        updatedAt: formatDateOnly(craftingRecipeRow.updatedAt),
+        updatedBy: craftingRecipeRow.updatedByName,
+        createdById: craftingRecipeRow.createdById ?? undefined,
+        votesFor: meta.votesFor,
+        votesAgainst: meta.votesAgainst,
+        votesAbstain: meta.votesAbstain,
+        votedBy: meta.votedBy,
+      },
+    };
+  }
+
+  if (ruleRow) {
+    const meta = await loadSingleEntityMeta(db, 'rule', ruleRow.id, ruleRow.versionId);
+    return {
+      entityType: 'rule',
+      id: ruleRow.id,
+      versionId: ruleRow.versionId,
+      item: {
+        id: ruleRow.id,
+        code: ruleRow.code,
+        titleNl: ruleRow.titleNl,
+        titleEn: ruleRow.titleEn,
+        category: ruleRow.categorySlug as RuleCategory,
+        itemKind: 'rule',
+        sourceBook: ruleRow.sectionRef || 'Core Rulebook',
+        importBatchId: ruleRow.importBatchId ?? undefined,
+        version: meta.versionLabel,
+        status: ruleRow.status,
+        contentNl: ruleRow.bodyNl,
+        contentEn: ruleRow.bodyEn,
+        tags: meta.tags,
+        updatedAt: formatDateOnly(ruleRow.updatedAt),
+        updatedBy: ruleRow.updatedByName,
+        createdById: ruleRow.createdById ?? undefined,
+        votesFor: meta.votesFor,
+        votesAgainst: meta.votesAgainst,
+        votesAbstain: meta.votesAbstain,
+        votedBy: meta.votedBy,
+      },
+    };
+  }
+
+  return null;
 }
 
 export async function updateDomainStatus(
@@ -1004,6 +1514,11 @@ export async function updateDomainStatus(
       .update(craftingMaterialsTable)
       .set({ status, updatedByName, updatedAt: now })
       .where(eq(craftingMaterialsTable.id, id));
+  } else if (entityType === 'crafting_recipe') {
+    await db
+      .update(craftingRecipesTable)
+      .set({ status, updatedByName, updatedAt: now })
+      .where(eq(craftingRecipesTable.id, id));
   } else {
     await db
       .update(rulesTable)
@@ -1027,6 +1542,8 @@ export async function deleteDomainEntity(
     await db.delete(alchemyRecipesTable).where(eq(alchemyRecipesTable.id, id));
   } else if (entityType === 'crafting_material') {
     await db.delete(craftingMaterialsTable).where(eq(craftingMaterialsTable.id, id));
+  } else if (entityType === 'crafting_recipe') {
+    await db.delete(craftingRecipesTable).where(eq(craftingRecipesTable.id, id));
   } else {
     await db.delete(rulesTable).where(eq(rulesTable.id, id));
   }

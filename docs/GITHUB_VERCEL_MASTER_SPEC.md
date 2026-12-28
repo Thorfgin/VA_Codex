@@ -15,10 +15,11 @@
   * Type-check command: `npm run lint` (`tsc --noEmit`)
   * Build command: `npm run build` (`vite build` → outputs static bundle to `dist/`)
   * Asset handling: All live images (including `src/assets/images/va-crest-logo.png`) reside under `src/assets/images/`. `vite.config.ts` includes a `copy-unbundled-src-assets` plugin that copies `src/assets` into `dist/src/assets` on build.
-* **Persistence & Auth Implementation (Phase 3):**
-  * **Database:** Neon PostgreSQL via Drizzle ORM (`src/db/schema.ts`), with idempotent schema creation & initial canon seeding (`server/db/init.ts`).
+* **Persistence, Auth & Table Query Architecture (Phases 3–4):**
+  * **Database:** Neon PostgreSQL via Drizzle ORM (`src/db/schema.ts`), with idempotent schema creation, legacy migration cleanup, and additive initial canon seeding (`server/db/init.ts`).
   * **Authentication:** Pluggable server-side OAuth/OIDC registry (`server/auth/registry.ts`) with **Google Sign-In** active today and a clean adapter interface (`AuthProviderAdapter`) ready for **Eru UMS** later.
   * **Public Visitor vs. Authenticated Boundary:** Logged-out visitors receive read-only `Player` visibility (Published canon rules & calculators) with zero draft or user-email exposure; signed-in `Pending` accounts wait for Admin/Moderator approval; `j.vanrest@gmail.com` is bootstrapped as initial `Admin`.
+  * **Server-Paginated Views & UI Preferences:** Committee Workbench, History & Audit, and Admin User Management fetch server-filtered, server-sorted, and server-paginated slices (`server/db/workbench.ts`, `server/db/history.ts`, `server/db/adminUsers.ts`), while client `localStorage` is used strictly for theme (`codex_theme`) and per-table UI view preferences (`codex_table_view_*`).
 
 ---
 
@@ -106,6 +107,7 @@ Configure per environment (**Production** vs. **Preview**)—never commit `.env`
 * `GOOGLE_CLIENT_SECRET` — Google OAuth 2.0 Web Client Secret (server-side only).
 * `ADMIN_BOOTSTRAP_EMAIL` — `j.vanrest@gmail.com` (initial Admin auto-activated on Google sign-in).
 * `AUTH_SESSION_SECRET` — Random 32+ char secret for signing OAuth state & session cookies across serverless invocations.
+* `SCHEMA_INSPECTOR_TOKEN` *(optional)* — Read-only bearer token (`>= 24` chars) scoped solely to `GET /api/admin/db/schema`; leave empty to require Admin Google session auth only.
 
 ---
 
@@ -124,10 +126,16 @@ Configure per environment (**Production** vs. **Preview**)—never commit `.env`
    * New Google sign-ins default to `status = 'Pending'` and `roles = ['Player']`. `ADMIN_BOOTSTRAP_EMAIL` (`j.vanrest@gmail.com`) is auto-activated as `Admin`.
    * Signed `HttpOnly; Secure; SameSite=None` session cookies backed by `user_sessions` in PostgreSQL, with `Origin` validation on all mutations.
 2. **PostgreSQL + Drizzle Schema (`src/db/schema.ts`):**
-   * Tables: `role_definitions`, `users`, `user_sessions`, `ruleset_versions`, `ruleset_items`, `item_revisions`, `committee_comments`, `ruleset_changelogs`.
-   * Zero-CLI auto-bootstrap (`server/db/init.ts`) creates missing tables and seeds initial canon rules & roles on first request to an empty database.
-3. **Server-Enforced RBAC (`server/app.ts`):**
+   * **Reference & Editions:** `rule_categories`, `ruleset_versions`, `ruleset_changelogs`.
+   * **Auth & RBAC:** `role_definitions`, `users`, `user_roles`, `user_sessions`.
+   * **Import Audit:** `import_batches`.
+   * **Normalized Domain Tables:** `rules`, `combat_calls`, `game_signals`, `herbs`, `alchemy_recipes`, `alchemy_recipe_herbs`, `crafting_materials`, `crafting_recipes`, `crafting_recipe_materials`.
+   * **Tagging & Governance:** `tags`, `entity_tags`, `review_votes`, `committee_comments`, `item_revisions`.
+   * Zero-CLI auto-bootstrap (`server/db/init.ts`) creates missing tables, adds lookup indexes, and seeds missing base canon & Admin defaults non-destructively.
+3. **Server-Enforced RBAC, Pagination & Canon Sync (`server/app.ts`):**
    * `GET /api/bootstrap` filters out `Draft`, `Under Review`, custom Committee imbues, internal revisions/comments, and user emails unless the signed-in caller's live roles authorize them.
+   * Dedicated RBAC-scoped, server-paginated endpoints power high-volume views: `GET /api/items`, `GET /api/items/:id` (Committee Workbench), `GET /api/revisions`, `GET /api/revisions/:id`, `GET /api/changelogs` (History & Audit), and `GET /api/admin/users` (Admin User Management, requires `manage_users`).
+   * Admin Canon Sync (`server/canon/`) and read-only schema inspection (`GET /api/admin/db/schema`) enforce Admin session / scoped bearer authorization.
    * Every `POST` / `PATCH` / `DELETE` endpoint verifies session, `Origin`, and live `role_definitions` permissions in PostgreSQL.
 
 ---
@@ -159,8 +167,10 @@ Configure per environment (**Production** vs. **Preview**)—never commit `.env`
 
 ### Phase 4 — Normalized Domain Database & Category-by-Category Migration (Preview-First)
 - [x] **Additive Canon Sync & Snapshot Export/Import:** Add non-destructive additive seeding (`ON CONFLICT DO NOTHING`) plus an **Admin Canon Snapshot Export / Import (JSON)** flow so the verified Preview dataset can be promoted cleanly into Production without overwriting live users or deleting existing records. All snapshot imports land as **`Draft`**.
-- [x] **Best-Practice Normalized Relational Schema (No God-Table):** Replaced `ruleset_items` / partial `*_details` / `source_documents` with standalone, self-contained domain tables (`rules`, `combat_calls`, `game_signals`, `herbs`, `alchemy_recipes` + normalized `alchemy_recipe_herbs` join table, `crafting_materials`) featuring real foreign keys (`category_slug`, `version_id`, `import_batch_id`, `created_by_id`, `recipe_id`, `herb_id`), `CHECK` constraints, `TIMESTAMPTZ`/`DATE` columns, normalized `user_roles`, `tags` + `entity_tags`, and a decoupled polymorphic governance layer (`review_votes`, `committee_comments`, `item_revisions`). Added herb-style Rarity mapping (`Common`/`Scarce`/`Rare` based on skill level A/B/C) and streamlined proposal/edit modal layouts for Crafting Materials.
-- [ ] **Remaining Standalone Domain Tables (One Category at a Time):** `skills`, `spell_definitions`, `crafting_recipes`, `imbues`, `lands`, `peoples` — each as its own complete table wired to the same Workbench governance layer.
+- [x] **Best-Practice Normalized Relational Schema (No God-Table):** Replaced `ruleset_items` / partial `*_details` / `source_documents` with standalone, self-contained domain tables (`rules`, `combat_calls`, `game_signals`, `herbs`, `alchemy_recipes` + normalized `alchemy_recipe_herbs` join table, `crafting_materials`, `crafting_recipes` + normalized `crafting_recipe_materials` join table) featuring real foreign keys (`category_slug`, `version_id`, `import_batch_id`, `created_by_id`, `recipe_id`, `herb_id`, `material_id`), `CHECK` constraints, `TIMESTAMPTZ`/`DATE` columns, normalized `user_roles`, `tags` + `entity_tags`, and a decoupled polymorphic governance layer (`review_votes`, `committee_comments`, `item_revisions`). Added herb-style Rarity mapping (`Common`/`Scarce`/`Rare` based on skill level A/B/C) and streamlined proposal/edit modal layouts for Crafting Materials.
+- [x] **Server-Paginated Admin, Workbench & History Tables + Persistent View Preferences:** Added header sorting, right-click column context menus, collapsible grouping, `Max rows` page-size controls, bottom pagination bars, and `localStorage` view persistence across Knowledge Base, Committee Workbench (`/api/items`, `/api/items/:id`), History & Audit (`/api/revisions`, `/api/revisions/:id`, `/api/changelogs`), and Admin User Management (`/api/admin/users`).
+- [ ] **Remaining Standalone Domain Tables (One Category at a Time):** `skills`, `spell_definitions`, `imbues`, `lands`, `peoples` — each as its own complete table wired to the same Workbench governance layer.
+- [ ] **Slim Down Initial `/api/bootstrap` Payload & Revision Index:** Replace the uncapped initial load of all `items`, `item_revisions`, `committee_comments`, and `users` in `GET /api/bootstrap` with lightweight scoped startup data + on-demand category/dashboard/export queries so 10k+ rule proposals and 500+ users stay fast on initial page load; also add a secondary index on `item_revisions (entity_id, change_type)` for large audit histories.
 - [ ] **Multi-Select Status Mover & Production Promotion:** Add bulk `Draft` → `Under Review` / `Published` transitions in the Workbench, verify the full Preview dataset, merge `development` → `main` on GitHub, and promote via Canon Snapshot import.
 - [ ] *(Later)* Stepwise PDF ingestion into the finalized tables.
 

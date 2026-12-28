@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Search,
   RotateCcw,
@@ -6,13 +6,22 @@ import {
   Check,
   X,
   ArrowRight,
+  ChevronDown,
+  ChevronLeft,
   ChevronRight,
+  ChevronsLeft,
+  ChevronsRight,
   Columns2,
   AlignLeft,
 } from 'lucide-react';
 import {
+  ChangelogSortKey,
   ItemRevision,
+  PaginatedChangelogsResponse,
+  PaginatedRevisionsResponse,
   RevisionChangeType,
+  RevisionDetailResponse,
+  RevisionSortKey,
   RoleDefinition,
   RulesetChangelog,
   RulesetItem,
@@ -29,17 +38,69 @@ import {
   isDeletionRevision,
   resolveProposalBaseline,
 } from '../utils/wordDiff';
+import {
+  ActiveTableViewBar,
+  GroupOption,
+  HeaderContextMenuState,
+  SortColumnOption,
+  SortState,
+  SortableHeaderCell,
+  TableHeaderContextMenu,
+  cycleSortState,
+  usePersistedTableView,
+} from './TableHeaderControls';
 
-interface HistoryAuditViewProps {
-  revisions: ItemRevision[];
-  items?: RulesetItem[];
-  rulesetVersions?: RulesetVersion[];
-  changelogs: RulesetChangelog[];
-  currentUser: User;
-  roleDefinitions?: RoleDefinition[];
-  onRevertRevision: (revisionId: string, reason: string) => void;
-  onDeleteRevision: (revisionId: string) => void;
-}
+type PageSizeOption = 10 | 25 | 50 | 100 | 250;
+type RevisionGroupBy = 'none' | 'changeType' | 'edition' | 'author';
+type ChangelogGroupBy = 'none' | 'edition' | 'author';
+
+const PAGE_SIZE_OPTIONS: Array<{ value: PageSizeOption; label: string }> = [
+  { value: 10, label: '10' },
+  { value: 25, label: '25' },
+  { value: 50, label: '50' },
+  { value: 100, label: '100' },
+  { value: 250, label: '250' },
+];
+
+const REVISION_SORT_COLUMNS: SortColumnOption<RevisionSortKey>[] = [
+  { key: 'itemCode', label: 'Rule' },
+  { key: 'itemTitle', label: 'Change' },
+  { key: 'changeType', label: 'Type' },
+  { key: 'rulesetVersion', label: 'Edition' },
+  { key: 'authorName', label: 'Author' },
+  { key: 'createdAt', label: 'Date' },
+];
+
+const REVISION_GROUP_OPTIONS: GroupOption<RevisionGroupBy>[] = [
+  { value: 'none', label: 'None (default)' },
+  { value: 'changeType', label: 'Change Type' },
+  { value: 'edition', label: 'Edition' },
+  { value: 'author', label: 'Author' },
+];
+
+const CHANGELOG_SORT_COLUMNS: SortColumnOption<ChangelogSortKey>[] = [
+  { key: 'rulesetVersion', label: 'Edition' },
+  { key: 'title', label: 'Title & Summary' },
+  { key: 'highlights', label: 'Highlights' },
+  { key: 'authorName', label: 'Author' },
+  { key: 'releaseDate', label: 'Released' },
+];
+
+const CHANGELOG_GROUP_OPTIONS: GroupOption<ChangelogGroupBy>[] = [
+  { value: 'none', label: 'None (default)' },
+  { value: 'edition', label: 'Edition' },
+  { value: 'author', label: 'Author' },
+];
+
+const CHANGE_TYPE_ORDER: Record<RevisionChangeType, number> = {
+  Created: 1,
+  'Content Edit': 2,
+  'Status Change': 3,
+  Approved: 4,
+  Published: 5,
+  Reverted: 6,
+  Deleted: 7,
+};
 
 const CHANGE_BADGE: Record<RevisionChangeType, string> = {
   Created: 'border-[#16A34A]/30 bg-[#16A34A]/5 text-[#15803D]',
@@ -51,6 +112,38 @@ const CHANGE_BADGE: Record<RevisionChangeType, string> = {
   Deleted: 'border-[#DC2626]/30 bg-[#DC2626]/5 text-[#B91C1C]',
 };
 
+function buildPageNumbers(current: number, total: number): Array<number | 'ellipsis'> {
+  if (total <= 7) {
+    return Array.from({ length: total }, (_, i) => i + 1);
+  }
+  const pages: Array<number | 'ellipsis'> = [1];
+  const start = Math.max(2, current - 1);
+  const end = Math.min(total - 1, current + 1);
+  if (start > 2) pages.push('ellipsis');
+  for (let p = start; p <= end; p++) pages.push(p);
+  if (end < total - 1) pages.push('ellipsis');
+  pages.push(total);
+  return pages;
+}
+
+interface HistoryAuditViewProps {
+  revisions: ItemRevision[];
+  items?: RulesetItem[];
+  rulesetVersions?: RulesetVersion[];
+  changelogs: RulesetChangelog[];
+  currentUser: User;
+  roleDefinitions?: RoleDefinition[];
+  dbConfigured?: boolean;
+  refreshSignal?: number;
+  onRevertRevision: (
+    revisionId: string,
+    reason: string,
+    targetRevision?: ItemRevision,
+    revertibleHint?: boolean
+  ) => void;
+  onDeleteRevision: (revisionId: string) => void;
+}
+
 export const HistoryAuditView: React.FC<HistoryAuditViewProps> = ({
   revisions,
   items = [],
@@ -58,16 +151,78 @@ export const HistoryAuditView: React.FC<HistoryAuditViewProps> = ({
   changelogs,
   currentUser,
   roleDefinitions,
+  dbConfigured = false,
+  refreshSignal = 0,
   onRevertRevision,
   onDeleteRevision,
 }) => {
+  const useServerMode = Boolean(dbConfigured);
+
   const [viewMode, setViewMode] = useState<'ruleset' | 'items'>('items');
   const [search, setSearch] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
   const [versionFilter, setVersionFilter] = useState('All');
   const [changeFilter, setChangeFilter] = useState<'All' | RevisionChangeType>('All');
   const [authorFilter, setAuthorFilter] = useState('All');
 
+  // Item Revisions table state (sort, group, context menu, pagination - persisted in localStorage)
+  const {
+    sortState: revSortState,
+    setSortState: setRevSortState,
+    groupBy: revGroupBy,
+    setGroupBy: setRevGroupBy,
+    collapsedGroups: revCollapsedGroups,
+    setCollapsedGroups: setRevCollapsedGroups,
+    pageSize: revPageSize,
+    setPageSize: setRevPageSize,
+  } = usePersistedTableView<RevisionSortKey, RevisionGroupBy>({
+    storageKey: 'codex_table_view_history_revisions',
+    sortColumns: REVISION_SORT_COLUMNS,
+    groupOptions: REVISION_GROUP_OPTIONS,
+    defaultGroupBy: 'none',
+    defaultPageSize: 25,
+  });
+  const [revHeaderMenu, setRevHeaderMenu] =
+    useState<HeaderContextMenuState<RevisionSortKey> | null>(null);
+  const [revPage, setRevPage] = useState<number>(1);
+  const [revServerResponse, setRevServerResponse] =
+    useState<PaginatedRevisionsResponse | null>(null);
+  const [revLoading, setRevLoading] = useState(false);
+  const [revError, setRevError] = useState<string | null>(null);
+
+  // Ruleset Changelogs table state (sort, group, context menu, pagination - persisted in localStorage)
+  const {
+    sortState: chgSortState,
+    setSortState: setChgSortState,
+    groupBy: chgGroupBy,
+    setGroupBy: setChgGroupBy,
+    collapsedGroups: chgCollapsedGroups,
+    setCollapsedGroups: setChgCollapsedGroups,
+    pageSize: chgPageSize,
+    setPageSize: setChgPageSize,
+  } = usePersistedTableView<ChangelogSortKey, ChangelogGroupBy>({
+    storageKey: 'codex_table_view_history_changelogs',
+    sortColumns: CHANGELOG_SORT_COLUMNS,
+    groupOptions: CHANGELOG_GROUP_OPTIONS,
+    defaultGroupBy: 'none',
+    defaultPageSize: 25,
+  });
+  const [chgHeaderMenu, setChgHeaderMenu] =
+    useState<HeaderContextMenuState<ChangelogSortKey> | null>(null);
+  const [chgPage, setChgPage] = useState<number>(1);
+  const [chgServerResponse, setChgServerResponse] =
+    useState<PaginatedChangelogsResponse | null>(null);
+  const [chgLoading, setChgLoading] = useState(false);
+  const [chgError, setChgError] = useState<string | null>(null);
+
+  const hasLoadedRevInitial = useRef(false);
+  const hasLoadedChgInitial = useRef(false);
+
+  // Modals
   const [selectedRevisionId, setSelectedRevisionId] = useState<string | null>(null);
+  const [revDetailData, setRevDetailData] = useState<RevisionDetailResponse | null>(null);
+  const [revDetailLoading, setRevDetailLoading] = useState(false);
+  const [revDetailError, setRevDetailError] = useState<string | null>(null);
   const [selectedChangelogId, setSelectedChangelogId] = useState<string | null>(null);
   const [diffMode, setDiffMode] = useState<'split' | 'unified'>('split');
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
@@ -78,6 +233,202 @@ export const HistoryAuditView: React.FC<HistoryAuditViewProps> = ({
   const canDelete = hasPermission(currentUser, 'delete_items', roleDefinitions);
   const isRefereeOnly = isRefereeOnlyDraftViewer(currentUser, roleDefinitions);
 
+  // Debounce search text
+  useEffect(() => {
+    if (!search.trim()) {
+      setDebouncedSearch('');
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setDebouncedSearch(search);
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [search]);
+
+  // Reset pagination on filter/sort/pageSize changes
+  useEffect(() => {
+    setRevPage(1);
+  }, [debouncedSearch, versionFilter, changeFilter, authorFilter, revSortState, revPageSize]);
+
+  useEffect(() => {
+    setChgPage(1);
+  }, [debouncedSearch, versionFilter, chgSortState, chgPageSize]);
+
+  // Fetch paginated revisions from /api/revisions when backed by PostgreSQL
+  useEffect(() => {
+    if (!useServerMode) return;
+    if (viewMode !== 'items' && hasLoadedRevInitial.current) return;
+
+    const controller = new AbortController();
+    setRevLoading(true);
+    setRevError(null);
+
+    const params = new URLSearchParams();
+    params.set('page', String(revPage));
+    params.set('limit', String(revPageSize));
+    if (debouncedSearch.trim()) params.set('q', debouncedSearch.trim());
+    if (versionFilter !== 'All') params.set('version', versionFilter);
+    if (changeFilter !== 'All') params.set('changeType', changeFilter);
+    if (authorFilter !== 'All') params.set('author', authorFilter);
+    if (revSortState) {
+      params.set('sortKey', revSortState.key);
+      params.set('sortDir', revSortState.direction);
+    }
+
+    fetch(`/api/revisions?${params.toString()}`, {
+      cache: 'no-store',
+      credentials: 'include',
+      signal: controller.signal,
+    })
+      .then(async (res) => {
+        const body = (await res.json().catch(() => ({}))) as Partial<PaginatedRevisionsResponse> & {
+          error?: string;
+        };
+        if (!res.ok) {
+          throw new Error(body.error || 'Failed to load revision history.');
+        }
+        return body as PaginatedRevisionsResponse;
+      })
+      .then((data) => {
+        hasLoadedRevInitial.current = true;
+        setRevServerResponse(data);
+        setRevError(null);
+        if (data.page !== revPage) {
+          setRevPage(data.page);
+        }
+      })
+      .catch((err: unknown) => {
+        if ((err as { name?: string })?.name === 'AbortError') return;
+        setRevError(err instanceof Error ? err.message : 'Failed to load revision history.');
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) {
+          setRevLoading(false);
+        }
+      });
+
+    return () => controller.abort();
+  }, [
+    useServerMode,
+    viewMode,
+    revPage,
+    revPageSize,
+    debouncedSearch,
+    versionFilter,
+    changeFilter,
+    authorFilter,
+    revSortState,
+    refreshSignal,
+  ]);
+
+  // Fetch paginated changelogs from /api/changelogs when backed by PostgreSQL
+  useEffect(() => {
+    if (!useServerMode) return;
+    if (viewMode !== 'ruleset' && hasLoadedChgInitial.current) return;
+
+    const controller = new AbortController();
+    setChgLoading(true);
+    setChgError(null);
+
+    const params = new URLSearchParams();
+    params.set('page', String(chgPage));
+    params.set('limit', String(chgPageSize));
+    if (debouncedSearch.trim()) params.set('q', debouncedSearch.trim());
+    if (versionFilter !== 'All') params.set('version', versionFilter);
+    if (chgSortState) {
+      params.set('sortKey', chgSortState.key);
+      params.set('sortDir', chgSortState.direction);
+    }
+
+    fetch(`/api/changelogs?${params.toString()}`, {
+      cache: 'no-store',
+      credentials: 'include',
+      signal: controller.signal,
+    })
+      .then(async (res) => {
+        const body = (await res.json().catch(() => ({}))) as Partial<PaginatedChangelogsResponse> & {
+          error?: string;
+        };
+        if (!res.ok) {
+          throw new Error(body.error || 'Failed to load ruleset changelogs.');
+        }
+        return body as PaginatedChangelogsResponse;
+      })
+      .then((data) => {
+        hasLoadedChgInitial.current = true;
+        setChgServerResponse(data);
+        setChgError(null);
+        if (data.page !== chgPage) {
+          setChgPage(data.page);
+        }
+      })
+      .catch((err: unknown) => {
+        if ((err as { name?: string })?.name === 'AbortError') return;
+        setChgError(err instanceof Error ? err.message : 'Failed to load ruleset changelogs.');
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) {
+          setChgLoading(false);
+        }
+      });
+
+    return () => controller.abort();
+  }, [
+    useServerMode,
+    viewMode,
+    chgPage,
+    chgPageSize,
+    debouncedSearch,
+    versionFilter,
+    chgSortState,
+    refreshSignal,
+  ]);
+
+  // Fetch per-revision detail + revert eligibility when modal opens in server mode
+  useEffect(() => {
+    if (!useServerMode || !selectedRevisionId) {
+      setRevDetailData(null);
+      setRevDetailError(null);
+      setRevDetailLoading(false);
+      return;
+    }
+
+    const controller = new AbortController();
+    setRevDetailLoading(true);
+    setRevDetailError(null);
+
+    fetch(`/api/revisions/${encodeURIComponent(selectedRevisionId)}`, {
+      cache: 'no-store',
+      credentials: 'include',
+      signal: controller.signal,
+    })
+      .then(async (res) => {
+        const body = (await res.json().catch(() => ({}))) as Partial<RevisionDetailResponse> & {
+          error?: string;
+        };
+        if (!res.ok) {
+          throw new Error(body.error || 'Failed to load revision details.');
+        }
+        return body as RevisionDetailResponse;
+      })
+      .then((data) => {
+        setRevDetailData(data);
+        setRevDetailError(null);
+      })
+      .catch((err: unknown) => {
+        if ((err as { name?: string })?.name === 'AbortError') return;
+        setRevDetailError(err instanceof Error ? err.message : 'Failed to load revision details.');
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) {
+          setRevDetailLoading(false);
+        }
+      });
+
+    return () => controller.abort();
+  }, [useServerMode, selectedRevisionId, refreshSignal]);
+
+  // Client-side visibility (used when !dbConfigured and as initial fallback)
   const visibleRevisions = useMemo(() => {
     const isCommitteeUser = currentUser.roles.includes('Committee');
     return revisions.filter((rev) => {
@@ -121,24 +472,300 @@ export const HistoryAuditView: React.FC<HistoryAuditViewProps> = ({
       .filter((chg): chg is RulesetChangelog => chg !== null);
   }, [changelogs, isRefereeOnly, items, currentUser, revisions]);
 
-  const selectedRevision = useMemo(
-    () => visibleRevisions.find((r) => r.id === selectedRevisionId) ?? null,
-    [visibleRevisions, selectedRevisionId]
+  const localVersions = useMemo(
+    () => [
+      'All',
+      ...Array.from(
+        new Set([
+          ...visibleRevisions.map((r) => r.rulesetVersion),
+          ...visibleChangelogs.map((c) => c.rulesetVersion),
+        ])
+      ),
+    ],
+    [visibleRevisions, visibleChangelogs]
   );
+
+  const versions = useMemo(() => {
+    if (!useServerMode) return localVersions;
+    const merged = Array.from(
+      new Set([
+        ...(revServerResponse?.versions ?? []).filter((v) => v !== 'All'),
+        ...(chgServerResponse?.versions ?? []).filter((v) => v !== 'All'),
+      ])
+    ).sort((a, b) => a.localeCompare(b, 'nl', { numeric: true, sensitivity: 'base' }));
+    return merged.length > 0 ? ['All', ...merged] : localVersions;
+  }, [useServerMode, revServerResponse, chgServerResponse, localVersions]);
+
+  const localAuthors = useMemo(
+    () => ['All', ...Array.from(new Set(visibleRevisions.map((r) => r.authorName)))],
+    [visibleRevisions]
+  );
+
+  const authors = useServerMode
+    ? revServerResponse?.authors ?? localAuthors
+    : localAuthors;
+
+  // Client filtering + sorting + pagination for Item Revisions
+  const filteredRevisionsLocal = useMemo(() => {
+    if (useServerMode) return revServerResponse?.revisions ?? [];
+    const q = search.trim().toLowerCase();
+    return visibleRevisions.filter((rev) => {
+      if (versionFilter !== 'All' && rev.rulesetVersion !== versionFilter) return false;
+      if (changeFilter !== 'All' && rev.changeType !== changeFilter) return false;
+      if (authorFilter !== 'All' && rev.authorName !== authorFilter) return false;
+      if (!q) return true;
+      return (
+        rev.itemCode.toLowerCase().includes(q) ||
+        rev.itemTitle.toLowerCase().includes(q) ||
+        rev.summary.toLowerCase().includes(q) ||
+        rev.authorName.toLowerCase().includes(q)
+      );
+    });
+  }, [
+    useServerMode,
+    revServerResponse,
+    visibleRevisions,
+    search,
+    versionFilter,
+    changeFilter,
+    authorFilter,
+  ]);
+
+  const sortedRevisions = useMemo(() => {
+    if (useServerMode) return filteredRevisionsLocal;
+    if (!revSortState) return filteredRevisionsLocal;
+    const { key, direction } = revSortState;
+    const dir = direction === 'asc' ? 1 : -1;
+    return [...filteredRevisionsLocal].sort((a, b) => {
+      let cmp = 0;
+      if (key === 'itemCode') {
+        cmp = a.itemCode.localeCompare(b.itemCode, 'nl', { numeric: true, sensitivity: 'base' });
+        if (cmp === 0) cmp = a.revisionNumber - b.revisionNumber;
+      } else if (key === 'itemTitle') {
+        cmp = a.itemTitle.localeCompare(b.itemTitle, 'nl', { sensitivity: 'base' });
+      } else if (key === 'changeType') {
+        cmp = (CHANGE_TYPE_ORDER[a.changeType] ?? 99) - (CHANGE_TYPE_ORDER[b.changeType] ?? 99);
+      } else if (key === 'rulesetVersion') {
+        cmp = a.rulesetVersion.localeCompare(b.rulesetVersion, 'nl', {
+          numeric: true,
+          sensitivity: 'base',
+        });
+      } else if (key === 'authorName') {
+        cmp = a.authorName.localeCompare(b.authorName, 'nl', { sensitivity: 'base' });
+      } else if (key === 'createdAt') {
+        const ta = Date.parse(a.createdAt.replace(' ', 'T'));
+        const tb = Date.parse(b.createdAt.replace(' ', 'T'));
+        if (!Number.isNaN(ta) && !Number.isNaN(tb)) {
+          cmp = ta - tb;
+        } else {
+          cmp = a.createdAt.localeCompare(b.createdAt, 'nl', { sensitivity: 'base' });
+        }
+        if (cmp === 0) cmp = a.revisionNumber - b.revisionNumber;
+      }
+      if (cmp === 0) {
+        cmp = a.itemCode.localeCompare(b.itemCode, 'nl', { numeric: true, sensitivity: 'base' });
+      }
+      return cmp * dir;
+    });
+  }, [useServerMode, filteredRevisionsLocal, revSortState]);
+
+  const revTotalCount = useServerMode
+    ? revServerResponse?.total ?? 0
+    : sortedRevisions.length;
+  const revTotalPages = useServerMode
+    ? revServerResponse?.totalPages ?? 1
+    : Math.max(1, Math.ceil(revTotalCount / revPageSize));
+  const safeRevPage = useServerMode
+    ? revServerResponse?.page ?? revPage
+    : Math.min(Math.max(1, revPage), revTotalPages);
+  const revPageStart = revTotalCount === 0 ? 0 : (safeRevPage - 1) * revPageSize;
+
+  const paginatedRevisions = useMemo(() => {
+    if (useServerMode) return sortedRevisions;
+    return sortedRevisions.slice(revPageStart, Math.min(revPageStart + revPageSize, revTotalCount));
+  }, [useServerMode, sortedRevisions, revPageStart, revPageSize, revTotalCount]);
+
+  const revPageEnd = useServerMode
+    ? Math.min(revPageStart + paginatedRevisions.length, revTotalCount)
+    : Math.min(revPageStart + revPageSize, revTotalCount);
+
+  const groupedRevisions = useMemo(() => {
+    if (revGroupBy === 'none') return null;
+    const buckets = new Map<
+      string,
+      { label: string; order: number; rows: ItemRevision[] }
+    >();
+    const pushRow = (key: string, label: string, order: number, row: ItemRevision) => {
+      const existing = buckets.get(key);
+      if (existing) existing.rows.push(row);
+      else buckets.set(key, { label, order, rows: [row] });
+    };
+    for (const rev of paginatedRevisions) {
+      if (revGroupBy === 'changeType') {
+        pushRow(
+          rev.changeType,
+          rev.changeType,
+          CHANGE_TYPE_ORDER[rev.changeType] ?? 99,
+          rev
+        );
+      } else if (revGroupBy === 'edition') {
+        pushRow(rev.rulesetVersion, rev.rulesetVersion, 1, rev);
+      } else if (revGroupBy === 'author') {
+        pushRow(rev.authorName, rev.authorName, 1, rev);
+      }
+    }
+    return Array.from(buckets.entries())
+      .sort(([, a], [, b]) => {
+        if (a.order !== b.order) return a.order - b.order;
+        return a.label.localeCompare(b.label, 'nl', { numeric: true, sensitivity: 'base' });
+      })
+      .map(([key, value]) => ({ key, label: value.label, rows: value.rows }));
+  }, [paginatedRevisions, revGroupBy]);
+
+  // Client filtering + sorting + pagination for Ruleset Changelogs
+  const filteredChangelogsLocal = useMemo(() => {
+    if (useServerMode) return chgServerResponse?.changelogs ?? [];
+    const q = search.trim().toLowerCase();
+    return visibleChangelogs.filter((chg) => {
+      if (versionFilter !== 'All' && chg.rulesetVersion !== versionFilter) return false;
+      if (!q) return true;
+      return (
+        chg.rulesetVersion.toLowerCase().includes(q) ||
+        chg.title.toLowerCase().includes(q) ||
+        chg.summary.toLowerCase().includes(q) ||
+        chg.authorName.toLowerCase().includes(q) ||
+        chg.changedItemCodes.some((c) => c.toLowerCase().includes(q))
+      );
+    });
+  }, [useServerMode, chgServerResponse, visibleChangelogs, search, versionFilter]);
+
+  const sortedChangelogs = useMemo(() => {
+    if (useServerMode) return filteredChangelogsLocal;
+    if (!chgSortState) return filteredChangelogsLocal;
+    const { key, direction } = chgSortState;
+    const dir = direction === 'asc' ? 1 : -1;
+    return [...filteredChangelogsLocal].sort((a, b) => {
+      let cmp = 0;
+      if (key === 'rulesetVersion') {
+        cmp = a.rulesetVersion.localeCompare(b.rulesetVersion, 'nl', {
+          numeric: true,
+          sensitivity: 'base',
+        });
+      } else if (key === 'title') {
+        cmp = a.title.localeCompare(b.title, 'nl', { sensitivity: 'base' });
+      } else if (key === 'highlights') {
+        cmp = a.highlights.length - b.highlights.length;
+      } else if (key === 'authorName') {
+        cmp = a.authorName.localeCompare(b.authorName, 'nl', { sensitivity: 'base' });
+      } else if (key === 'releaseDate') {
+        const ta = Date.parse(a.releaseDate);
+        const tb = Date.parse(b.releaseDate);
+        if (!Number.isNaN(ta) && !Number.isNaN(tb)) {
+          cmp = ta - tb;
+        } else {
+          cmp = a.releaseDate.localeCompare(b.releaseDate, 'nl', { sensitivity: 'base' });
+        }
+      }
+      if (cmp === 0) {
+        cmp = a.rulesetVersion.localeCompare(b.rulesetVersion, 'nl', {
+          numeric: true,
+          sensitivity: 'base',
+        });
+      }
+      return cmp * dir;
+    });
+  }, [useServerMode, filteredChangelogsLocal, chgSortState]);
+
+  const chgTotalCount = useServerMode
+    ? chgServerResponse?.total ?? 0
+    : sortedChangelogs.length;
+  const chgTotalPages = useServerMode
+    ? chgServerResponse?.totalPages ?? 1
+    : Math.max(1, Math.ceil(chgTotalCount / chgPageSize));
+  const safeChgPage = useServerMode
+    ? chgServerResponse?.page ?? chgPage
+    : Math.min(Math.max(1, chgPage), chgTotalPages);
+  const chgPageStart = chgTotalCount === 0 ? 0 : (safeChgPage - 1) * chgPageSize;
+
+  const paginatedChangelogs = useMemo(() => {
+    if (useServerMode) return sortedChangelogs;
+    return sortedChangelogs.slice(chgPageStart, Math.min(chgPageStart + chgPageSize, chgTotalCount));
+  }, [useServerMode, sortedChangelogs, chgPageStart, chgPageSize, chgTotalCount]);
+
+  const chgPageEnd = useServerMode
+    ? Math.min(chgPageStart + paginatedChangelogs.length, chgTotalCount)
+    : Math.min(chgPageStart + chgPageSize, chgTotalCount);
+
+  const groupedChangelogs = useMemo(() => {
+    if (chgGroupBy === 'none') return null;
+    const buckets = new Map<
+      string,
+      { label: string; order: number; rows: RulesetChangelog[] }
+    >();
+    const pushRow = (key: string, label: string, order: number, row: RulesetChangelog) => {
+      const existing = buckets.get(key);
+      if (existing) existing.rows.push(row);
+      else buckets.set(key, { label, order, rows: [row] });
+    };
+    for (const chg of paginatedChangelogs) {
+      if (chgGroupBy === 'edition') {
+        pushRow(chg.rulesetVersion, chg.rulesetVersion, 1, chg);
+      } else if (chgGroupBy === 'author') {
+        pushRow(chg.authorName, chg.authorName, 1, chg);
+      }
+    }
+    return Array.from(buckets.entries())
+      .sort(([, a], [, b]) => {
+        if (a.order !== b.order) return a.order - b.order;
+        return a.label.localeCompare(b.label, 'nl', { numeric: true, sensitivity: 'base' });
+      })
+      .map(([key, value]) => ({ key, label: value.label, rows: value.rows }));
+  }, [paginatedChangelogs, chgGroupBy]);
+
+  // Active detail resolution
+  const activeRevDetail =
+    selectedRevisionId && revDetailData?.revision.id === selectedRevisionId
+      ? revDetailData
+      : null;
+
+  const selectedRevision = useMemo(() => {
+    if (!selectedRevisionId) return null;
+    if (activeRevDetail) return activeRevDetail.revision;
+    return (
+      paginatedRevisions.find((r) => r.id === selectedRevisionId) ??
+      visibleRevisions.find((r) => r.id === selectedRevisionId) ??
+      null
+    );
+  }, [selectedRevisionId, activeRevDetail, paginatedRevisions, visibleRevisions]);
 
   const isSelectedRevisionRevertible = useMemo(() => {
     if (!selectedRevision) return false;
+    if (activeRevDetail) return activeRevDetail.isRevertible;
     return canRevertRevision(selectedRevision, revisions, items, rulesetVersions);
-  }, [selectedRevision, revisions, items, rulesetVersions]);
+  }, [selectedRevision, activeRevDetail, revisions, items, rulesetVersions]);
 
-  const selectedChangelog = useMemo(
-    () => visibleChangelogs.find((c) => c.id === selectedChangelogId) ?? null,
-    [visibleChangelogs, selectedChangelogId]
-  );
+  const selectedChangelog = useMemo(() => {
+    if (!selectedChangelogId) return null;
+    return (
+      paginatedChangelogs.find((c) => c.id === selectedChangelogId) ??
+      visibleChangelogs.find((c) => c.id === selectedChangelogId) ??
+      null
+    );
+  }, [selectedChangelogId, paginatedChangelogs, visibleChangelogs]);
 
   const revisionComparison = useMemo(() => {
     if (!selectedRevision) return null;
-    const linkedItem = items.find((i) => i.id === selectedRevision.itemId) ?? null;
+    const linkedItem =
+      activeRevDetail?.linkedItem ??
+      items.find((i) => i.id === selectedRevision.itemId) ??
+      null;
+    const relatedPool = activeRevDetail
+      ? [
+          ...(activeRevDetail.linkedItem ? [activeRevDetail.linkedItem] : []),
+          ...activeRevDetail.relatedItems,
+          ...items,
+        ]
+      : items;
     const isDel = isDeletionRevision(selectedRevision, linkedItem);
 
     let before = selectedRevision.beforeValue ?? '';
@@ -165,7 +792,7 @@ export const HistoryAuditView: React.FC<HistoryAuditViewProps> = ({
           votesAgainst: 0,
           votesAbstain: 0,
         };
-        const baseline = resolveProposalBaseline(lookupItem, items, revisions);
+        const baseline = resolveProposalBaseline(lookupItem, relatedPool, revisions);
         before = baseline.beforeNl || selectedRevision.afterValue || '';
       }
       if (selectedRevision.afterValue && selectedRevision.afterValue !== before) {
@@ -189,7 +816,7 @@ export const HistoryAuditView: React.FC<HistoryAuditViewProps> = ({
       displaySummary,
       diff: before || after ? computeWordDiff(before, after) : null,
     };
-  }, [selectedRevision, items, revisions]);
+  }, [selectedRevision, activeRevDetail, items, revisions]);
 
   const activeDiff = revisionComparison?.diff ?? null;
 
@@ -211,53 +838,95 @@ export const HistoryAuditView: React.FC<HistoryAuditViewProps> = ({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [selectedRevisionId, selectedChangelogId]);
 
-  const versions = useMemo(
-    () => [
-      'All',
-      ...Array.from(
-        new Set([
-          ...visibleRevisions.map((r) => r.rulesetVersion),
-          ...visibleChangelogs.map((c) => c.rulesetVersion),
-        ])
-      ),
-    ],
-    [visibleRevisions, visibleChangelogs]
+  const activeRevSortLabel = revSortState
+    ? REVISION_SORT_COLUMNS.find((c) => c.key === revSortState.key)?.label ?? null
+    : null;
+  const activeRevGroupLabel =
+    revGroupBy !== 'none'
+      ? REVISION_GROUP_OPTIONS.find((g) => g.value === revGroupBy)?.label ?? null
+      : null;
+  const allRevGroupsCollapsed =
+    Boolean(groupedRevisions?.length) &&
+    groupedRevisions!.every((g) => revCollapsedGroups.has(g.key));
+
+  const activeChgSortLabel = chgSortState
+    ? CHANGELOG_SORT_COLUMNS.find((c) => c.key === chgSortState.key)?.label ?? null
+    : null;
+  const activeChgGroupLabel =
+    chgGroupBy !== 'none'
+      ? CHANGELOG_GROUP_OPTIONS.find((g) => g.value === chgGroupBy)?.label ?? null
+      : null;
+  const allChgGroupsCollapsed =
+    Boolean(groupedChangelogs?.length) &&
+    groupedChangelogs!.every((g) => chgCollapsedGroups.has(g.key));
+
+  const revPageNumbers = useMemo(
+    () => buildPageNumbers(safeRevPage, revTotalPages),
+    [safeRevPage, revTotalPages]
+  );
+  const chgPageNumbers = useMemo(
+    () => buildPageNumbers(safeChgPage, chgTotalPages),
+    [safeChgPage, chgTotalPages]
   );
 
-  const authors = useMemo(
-    () => ['All', ...Array.from(new Set(visibleRevisions.map((r) => r.authorName)))],
-    [visibleRevisions]
-  );
+  const openRevHeaderMenu = (
+    e: React.MouseEvent,
+    columnKey: RevisionSortKey,
+    columnLabel: string
+  ) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setChgHeaderMenu(null);
+    setRevHeaderMenu({ x: e.clientX, y: e.clientY, columnKey, columnLabel });
+  };
 
-  const filteredRevisions = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    return visibleRevisions.filter((rev) => {
-      if (versionFilter !== 'All' && rev.rulesetVersion !== versionFilter) return false;
-      if (changeFilter !== 'All' && rev.changeType !== changeFilter) return false;
-      if (authorFilter !== 'All' && rev.authorName !== authorFilter) return false;
-      if (!q) return true;
-      return (
-        rev.itemCode.toLowerCase().includes(q) ||
-        rev.itemTitle.toLowerCase().includes(q) ||
-        rev.summary.toLowerCase().includes(q) ||
-        rev.authorName.toLowerCase().includes(q)
-      );
-    });
-  }, [visibleRevisions, search, versionFilter, changeFilter, authorFilter]);
+  const openChgHeaderMenu = (
+    e: React.MouseEvent,
+    columnKey: ChangelogSortKey,
+    columnLabel: string
+  ) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setRevHeaderMenu(null);
+    setChgHeaderMenu({ x: e.clientX, y: e.clientY, columnKey, columnLabel });
+  };
 
-  const filteredChangelogs = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    return visibleChangelogs.filter((chg) => {
-      if (versionFilter !== 'All' && chg.rulesetVersion !== versionFilter) return false;
-      if (!q) return true;
-      return (
-        chg.rulesetVersion.toLowerCase().includes(q) ||
-        chg.title.toLowerCase().includes(q) ||
-        chg.summary.toLowerCase().includes(q) ||
-        chg.changedItemCodes.some((c) => c.toLowerCase().includes(q))
-      );
+  const handleSetRevGroupBy = (next: RevisionGroupBy) => {
+    setRevGroupBy(next);
+    setRevCollapsedGroups(new Set());
+  };
+
+  const handleSetChgGroupBy = (next: ChangelogGroupBy) => {
+    setChgGroupBy(next);
+    setChgCollapsedGroups(new Set());
+  };
+
+  const toggleRevGroupCollapse = (key: string) => {
+    setRevCollapsedGroups((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
     });
-  }, [visibleChangelogs, search, versionFilter]);
+  };
+
+  const toggleChgGroupCollapse = (key: string) => {
+    setChgCollapsedGroups((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  };
+
+  const activePageSize = viewMode === 'items' ? revPageSize : chgPageSize;
+  const activeLoading = viewMode === 'items' ? revLoading : chgLoading;
+  const activeTotalCount = viewMode === 'items' ? revTotalCount : chgTotalCount;
+
+  const setActivePageSize = (nextSize: PageSizeOption) => {
+    if (viewMode === 'items') setRevPageSize(nextSize);
+    else setChgPageSize(nextSize);
+  };
 
   return (
     <div className="mx-auto max-w-7xl space-y-5 px-4 py-8 sm:px-6 lg:px-8">
@@ -275,35 +944,69 @@ export const HistoryAuditView: React.FC<HistoryAuditViewProps> = ({
           </p>
         </div>
 
-        <div className="inline-flex rounded-sm border border-[#EBE6DF] bg-[#FAF9F7] p-0.5">
-          <button
-            type="button"
-            onClick={() => setViewMode('items')}
-            className={`rounded-sm px-3 py-1.5 text-xs font-medium transition-colors ${
-              viewMode === 'items'
-                ? 'bg-white text-[#800020] shadow-sm'
-                : 'text-[#6B6560] hover:text-[#1C1917]'
-            }`}
-          >
-            Item Revisions
-            <span className="ml-1.5 font-mono text-[10px] text-[#6B6560] tabular-nums">
-              {filteredRevisions.length}
-            </span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setViewMode('ruleset')}
-            className={`rounded-sm px-3 py-1.5 text-xs font-medium transition-colors ${
-              viewMode === 'ruleset'
-                ? 'bg-white text-[#800020] shadow-sm'
-                : 'text-[#6B6560] hover:text-[#1C1917]'
-            }`}
-          >
-            Ruleset Changelogs
-            <span className="ml-1.5 font-mono text-[10px] text-[#6B6560] tabular-nums">
-              {filteredChangelogs.length}
-            </span>
-          </button>
+        <div className="flex flex-wrap items-center gap-3 self-start sm:self-auto">
+          <span className="font-mono text-xs text-[#6B6560] tabular-nums">
+            {activeTotalCount}{' '}
+            {viewMode === 'items'
+              ? activeTotalCount === 1
+                ? 'revision'
+                : 'revisions'
+              : activeTotalCount === 1
+              ? 'changelog'
+              : 'changelogs'}
+            {activeLoading ? ' · Loading…' : ''}
+          </span>
+
+          <label className="inline-flex items-center gap-1.5 text-xs text-[#6B6560]">
+            <span>Max rows:</span>
+            <select
+              value={String(activePageSize)}
+              onChange={(e) => setActivePageSize(Number(e.target.value) as PageSizeOption)}
+              aria-label="Maximum number of history records shown per page"
+              className="rounded-sm border border-[#EBE6DF] bg-white px-2 py-1 font-mono text-xs text-[#1C1917] focus:border-[#800020] focus:outline-none"
+            >
+              {PAGE_SIZE_OPTIONS.map((opt) => (
+                <option key={String(opt.value)} value={String(opt.value)}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+          </label>
+
+          <div className="inline-flex rounded-sm border border-[#EBE6DF] bg-[#FAF9F7] p-0.5">
+            <button
+              type="button"
+              onClick={() => setViewMode('items')}
+              className={`rounded-sm px-3 py-1.5 text-xs font-medium transition-colors ${
+                viewMode === 'items'
+                  ? 'bg-white text-[#800020] shadow-sm'
+                  : 'text-[#6B6560] hover:text-[#1C1917]'
+              }`}
+            >
+              Item Revisions
+              <span className="ml-1.5 font-mono text-[10px] text-[#6B6560] tabular-nums">
+                {useServerMode
+                  ? revServerResponse?.total ?? visibleRevisions.length
+                  : revTotalCount}
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode('ruleset')}
+              className={`rounded-sm px-3 py-1.5 text-xs font-medium transition-colors ${
+                viewMode === 'ruleset'
+                  ? 'bg-white text-[#800020] shadow-sm'
+                  : 'text-[#6B6560] hover:text-[#1C1917]'
+              }`}
+            >
+              Ruleset Changelogs
+              <span className="ml-1.5 font-mono text-[10px] text-[#6B6560] tabular-nums">
+                {useServerMode
+                  ? chgServerResponse?.total ?? visibleChangelogs.length
+                  : chgTotalCount}
+              </span>
+            </button>
+          </div>
         </div>
       </div>
 
@@ -372,157 +1075,650 @@ export const HistoryAuditView: React.FC<HistoryAuditViewProps> = ({
         )}
       </div>
 
-      {/* Compact Item Revisions Table */}
       {viewMode === 'items' ? (
-        filteredRevisions.length === 0 ? (
-          <div className="rounded-sm border border-[#EBE6DF] bg-[#FAF9F7] px-6 py-10 text-center">
-            <p className="font-serif text-lg text-[#1C1917]">No revisions match your filters</p>
-          </div>
-        ) : (
-          <div className="overflow-x-auto rounded-sm border border-[#EBE6DF] bg-white">
-            <table className="w-full min-w-[720px] border-collapse text-left text-sm">
-              <thead>
-                <tr className="border-b border-[#EBE6DF] bg-[#FAF9F7] font-mono text-[10px] uppercase tracking-wider text-[#6B6560]">
-                  <th className="py-2.5 pl-4 pr-3 font-semibold">Rule</th>
-                  <th className="px-3 py-2.5 font-semibold">Change</th>
-                  <th className="px-3 py-2.5 font-semibold">Type</th>
-                  <th className="px-3 py-2.5 font-semibold">Edition</th>
-                  <th className="px-3 py-2.5 font-semibold">Author</th>
-                  <th className="px-3 py-2.5 font-semibold">Date</th>
-                  <th className="w-8 py-2.5 pr-3" aria-label="Open details" />
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[#EBE6DF]">
-                {filteredRevisions.map((rev) => (
-                  <tr
-                    key={rev.id}
-                    onClick={() => setSelectedRevisionId(rev.id)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' || e.key === ' ') {
-                        e.preventDefault();
-                        setSelectedRevisionId(rev.id);
-                      }
-                    }}
-                    tabIndex={0}
-                    role="button"
-                    aria-label={`View details for ${rev.itemCode} revision ${rev.revisionNumber}`}
-                    className="group cursor-pointer transition-colors hover:bg-[#FAF9F7] focus:bg-[#FAF9F7] focus:outline-none"
-                  >
-                    <td className="whitespace-nowrap py-2.5 pl-4 pr-3">
-                      <span className="font-mono text-xs font-semibold text-[#800020]">
-                        {rev.itemCode}
-                      </span>
-                      <span className="ml-1.5 font-mono text-[11px] text-[#6B6560] tabular-nums">
-                        v{rev.revisionNumber}
-                      </span>
-                    </td>
-                    <td className="max-w-xs px-3 py-2.5">
-                      <p className="truncate font-medium text-[#1C1917] group-hover:text-[#800020]">
-                        {rev.itemTitle}
-                      </p>
-                      <p className="truncate text-xs text-[#6B6560]">
-                        {isDeletionRevision(
-                          rev,
-                          items.find((i) => i.id === rev.itemId) ?? null
-                        ) && /^Proposed new draft ruling/i.test(rev.summary)
-                          ? `Proposed deletion of existing item (${rev.itemCode}).`
-                          : rev.summary}
-                      </p>
-                    </td>
-                    <td className="whitespace-nowrap px-3 py-2.5">
-                      <div className="flex items-center gap-1.5">
-                        <span
-                          className={`rounded-sm border px-2 py-0.5 text-[10px] font-medium ${CHANGE_BADGE[rev.changeType]}`}
+        <>
+          <ActiveTableViewBar
+            sortLabel={activeRevSortLabel}
+            sortDirection={revSortState?.direction ?? null}
+            groupLabel={activeRevGroupLabel}
+            groupCount={groupedRevisions?.length ?? 0}
+            allCollapsed={allRevGroupsCollapsed}
+            onClearSort={() => setRevSortState(null)}
+            onClearGroup={() => handleSetRevGroupBy('none')}
+            onToggleCollapseAll={() => {
+              if (!groupedRevisions) return;
+              setRevCollapsedGroups(
+                allRevGroupsCollapsed
+                  ? new Set()
+                  : new Set(groupedRevisions.map((g) => g.key))
+              );
+            }}
+            onResetAll={() => {
+              setRevSortState(null);
+              handleSetRevGroupBy('none');
+            }}
+          />
+
+          {revError && (
+            <div className="rounded-sm border border-[#DC2626]/30 bg-[#DC2626]/5 px-4 py-2.5 text-xs text-[#991B1B]">
+              {revError}
+            </div>
+          )}
+
+          {revTotalCount === 0 ? (
+            <div className="rounded-sm border border-[#EBE6DF] bg-[#FAF9F7] px-6 py-10 text-center">
+              <p className="font-serif text-lg text-[#1C1917]">
+                {revLoading ? 'Loading revisions…' : 'No revisions match your filters'}
+              </p>
+            </div>
+          ) : (
+            <div className="space-y-3">
+              <div className="overflow-x-auto rounded-sm border border-[#EBE6DF] bg-white">
+                <table className="w-full min-w-[720px] border-collapse text-left text-sm">
+                  <thead>
+                    <tr className="border-b border-[#EBE6DF] bg-[#FAF9F7] font-mono text-[10px] uppercase tracking-wider text-[#6B6560]">
+                      <SortableHeaderCell
+                        columnKey="itemCode"
+                        label="Rule"
+                        sortState={revSortState}
+                        onToggleSort={(k) =>
+                          setRevSortState((prev) => cycleSortState(prev, k))
+                        }
+                        onOpenContextMenu={openRevHeaderMenu}
+                        className="py-2.5 pl-4 pr-3 font-semibold"
+                      />
+                      <SortableHeaderCell
+                        columnKey="itemTitle"
+                        label="Change"
+                        sortState={revSortState}
+                        onToggleSort={(k) =>
+                          setRevSortState((prev) => cycleSortState(prev, k))
+                        }
+                        onOpenContextMenu={openRevHeaderMenu}
+                        className="px-3 py-2.5 font-semibold"
+                      />
+                      <SortableHeaderCell
+                        columnKey="changeType"
+                        label="Type"
+                        sortState={revSortState}
+                        onToggleSort={(k) =>
+                          setRevSortState((prev) => cycleSortState(prev, k))
+                        }
+                        onOpenContextMenu={openRevHeaderMenu}
+                        className="px-3 py-2.5 font-semibold"
+                      />
+                      <SortableHeaderCell
+                        columnKey="rulesetVersion"
+                        label="Edition"
+                        sortState={revSortState}
+                        onToggleSort={(k) =>
+                          setRevSortState((prev) => cycleSortState(prev, k))
+                        }
+                        onOpenContextMenu={openRevHeaderMenu}
+                        className="px-3 py-2.5 font-semibold"
+                      />
+                      <SortableHeaderCell
+                        columnKey="authorName"
+                        label="Author"
+                        sortState={revSortState}
+                        onToggleSort={(k) =>
+                          setRevSortState((prev) => cycleSortState(prev, k))
+                        }
+                        onOpenContextMenu={openRevHeaderMenu}
+                        className="px-3 py-2.5 font-semibold"
+                      />
+                      <SortableHeaderCell
+                        columnKey="createdAt"
+                        label="Date"
+                        sortState={revSortState}
+                        onToggleSort={(k) =>
+                          setRevSortState((prev) => cycleSortState(prev, k))
+                        }
+                        onOpenContextMenu={openRevHeaderMenu}
+                        className="px-3 py-2.5 font-semibold"
+                      />
+                      <th className="w-8 py-2.5 pr-3" aria-label="Open details" />
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#EBE6DF]">
+                    {(() => {
+                      const renderRevisionRow = (rev: ItemRevision) => (
+                        <tr
+                          key={rev.id}
+                          onClick={() => setSelectedRevisionId(rev.id)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault();
+                              setSelectedRevisionId(rev.id);
+                            }
+                          }}
+                          tabIndex={0}
+                          role="button"
+                          aria-label={`View details for ${rev.itemCode} revision ${rev.revisionNumber}`}
+                          className="group cursor-pointer transition-colors hover:bg-[#FAF9F7] focus:bg-[#FAF9F7] focus:outline-none"
                         >
-                          {rev.changeType}
+                          <td className="whitespace-nowrap py-2.5 pl-4 pr-3">
+                            <span className="font-mono text-xs font-semibold text-[#800020]">
+                              {rev.itemCode}
+                            </span>
+                            <span className="ml-1.5 font-mono text-[11px] text-[#6B6560] tabular-nums">
+                              v{rev.revisionNumber}
+                            </span>
+                          </td>
+                          <td className="max-w-xs px-3 py-2.5">
+                            <p className="truncate font-medium text-[#1C1917] group-hover:text-[#800020]">
+                              {rev.itemTitle}
+                            </p>
+                            <p className="truncate text-xs text-[#6B6560]">
+                              {isDeletionRevision(
+                                rev,
+                                items.find((i) => i.id === rev.itemId) ?? null
+                              ) && /^Proposed new draft ruling/i.test(rev.summary)
+                                ? `Proposed deletion of existing item (${rev.itemCode}).`
+                                : rev.summary}
+                            </p>
+                          </td>
+                          <td className="whitespace-nowrap px-3 py-2.5">
+                            <div className="flex items-center gap-1.5">
+                              <span
+                                className={`rounded-sm border px-2 py-0.5 text-[10px] font-medium ${CHANGE_BADGE[rev.changeType]}`}
+                              >
+                                {rev.changeType}
+                              </span>
+                              {rev.reverted && (
+                                <span className="rounded-sm border border-[#6B6560]/30 bg-[#FAF9F7] px-1.5 py-0.5 font-mono text-[10px] text-[#6B6560]">
+                                  Reverted
+                                </span>
+                              )}
+                            </div>
+                          </td>
+                          <td className="whitespace-nowrap px-3 py-2.5 font-mono text-xs text-[#6B6560]">
+                            {rev.rulesetVersion}
+                          </td>
+                          <td className="whitespace-nowrap px-3 py-2.5 text-xs text-[#444444]">
+                            {rev.authorName}
+                          </td>
+                          <td className="whitespace-nowrap px-3 py-2.5 font-mono text-[11px] text-[#6B6560] tabular-nums">
+                            {rev.createdAt.split(' ')[0]}
+                          </td>
+                          <td className="py-2.5 pr-3 text-right text-[#A8A29E] group-hover:text-[#800020]">
+                            <ChevronRight className="ml-auto h-4 w-4" />
+                          </td>
+                        </tr>
+                      );
+
+                      return groupedRevisions
+                        ? groupedRevisions.map((group) => {
+                            const isCollapsed = revCollapsedGroups.has(group.key);
+                            return (
+                              <React.Fragment key={group.key}>
+                                <tr className="bg-[#FAF9F7]">
+                                  <td colSpan={7} className="p-0">
+                                    <button
+                                      type="button"
+                                      onClick={() => toggleRevGroupCollapse(group.key)}
+                                      aria-expanded={!isCollapsed}
+                                      className="flex w-full items-center justify-between px-4 py-1.5 text-left transition-colors hover:bg-[#FAF9F7]/60"
+                                    >
+                                      <span className="inline-flex items-center gap-1.5 font-mono text-[10px] font-semibold uppercase tracking-wider text-[#1C1917]">
+                                        {isCollapsed ? (
+                                          <ChevronRight className="h-3.5 w-3.5 text-[#6B6560]" />
+                                        ) : (
+                                          <ChevronDown className="h-3.5 w-3.5 text-[#6B6560]" />
+                                        )}
+                                        <span>{group.label}</span>
+                                      </span>
+                                      <span className="font-mono text-[10px] tabular-nums text-[#6B6560]">
+                                        {group.rows.length}{' '}
+                                        {group.rows.length === 1 ? 'revision' : 'revisions'}
+                                      </span>
+                                    </button>
+                                  </td>
+                                </tr>
+                                {!isCollapsed && group.rows.map(renderRevisionRow)}
+                              </React.Fragment>
+                            );
+                          })
+                        : paginatedRevisions.map(renderRevisionRow);
+                    })()}
+                  </tbody>
+                </table>
+              </div>
+
+              {/* Revisions Pagination Footer */}
+              <div className="flex flex-col items-center justify-between gap-3 rounded-sm border border-[#EBE6DF] bg-[#FAF9F7] px-4 py-2.5 text-xs text-[#6B6560] sm:flex-row">
+                <span className="font-mono tabular-nums">
+                  Showing{' '}
+                  <strong className="font-semibold text-[#1C1917]">
+                    {revPageStart + 1}–{revPageEnd}
+                  </strong>{' '}
+                  of{' '}
+                  <strong className="font-semibold text-[#1C1917]">
+                    {revTotalCount}
+                  </strong>{' '}
+                  {revTotalCount === 1 ? 'revision' : 'revisions'}
+                </span>
+
+                {revTotalPages > 1 && (
+                  <nav
+                    aria-label="Item revisions pagination"
+                    className="flex flex-wrap items-center gap-1 font-mono"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => setRevPage(1)}
+                      disabled={safeRevPage <= 1}
+                      aria-label="First page"
+                      title="First page"
+                      className="inline-flex h-7 w-7 items-center justify-center rounded-sm border border-[#EBE6DF] bg-white text-[#444444] transition-colors hover:border-[#800020]/50 hover:text-[#800020] disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:border-[#EBE6DF] disabled:hover:text-[#444444]"
+                    >
+                      <ChevronsLeft className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setRevPage((p) => Math.max(1, p - 1))}
+                      disabled={safeRevPage <= 1}
+                      aria-label="Previous page"
+                      title="Previous page"
+                      className="inline-flex h-7 w-7 items-center justify-center rounded-sm border border-[#EBE6DF] bg-white text-[#444444] transition-colors hover:border-[#800020]/50 hover:text-[#800020] disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:border-[#EBE6DF] disabled:hover:text-[#444444]"
+                    >
+                      <ChevronLeft className="h-3.5 w-3.5" />
+                    </button>
+
+                    {revPageNumbers.map((token, idx) =>
+                      token === 'ellipsis' ? (
+                        <span
+                          key={`rev-ellipsis-${idx}`}
+                          className="px-1.5 text-[#A8A29E]"
+                          aria-hidden="true"
+                        >
+                          …
                         </span>
-                        {rev.reverted && (
-                          <span className="rounded-sm border border-[#6B6560]/30 bg-[#FAF9F7] px-1.5 py-0.5 font-mono text-[10px] text-[#6B6560]">
-                            Reverted
-                          </span>
-                        )}
-                      </div>
-                    </td>
-                    <td className="whitespace-nowrap px-3 py-2.5 font-mono text-xs text-[#6B6560]">
-                      {rev.rulesetVersion}
-                    </td>
-                    <td className="whitespace-nowrap px-3 py-2.5 text-xs text-[#444444]">
-                      {rev.authorName}
-                    </td>
-                    <td className="whitespace-nowrap px-3 py-2.5 font-mono text-[11px] text-[#6B6560] tabular-nums">
-                      {rev.createdAt.split(' ')[0]}
-                    </td>
-                    <td className="py-2.5 pr-3 text-right text-[#A8A29E] group-hover:text-[#800020]">
-                      <ChevronRight className="ml-auto h-4 w-4" />
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )
-      ) : /* Compact Ruleset Changelogs Table */
-      filteredChangelogs.length === 0 ? (
-        <div className="rounded-sm border border-[#EBE6DF] bg-[#FAF9F7] px-6 py-10 text-center">
-          <p className="font-serif text-lg text-[#1C1917]">No changelogs match your filters</p>
-        </div>
+                      ) : (
+                        <button
+                          key={token}
+                          type="button"
+                          onClick={() => setRevPage(token)}
+                          aria-current={token === safeRevPage ? 'page' : undefined}
+                          className={`inline-flex h-7 min-w-[28px] items-center justify-center rounded-sm border px-2 text-xs tabular-nums transition-colors ${
+                            token === safeRevPage
+                              ? 'border-[#800020] bg-[#800020] font-semibold text-white'
+                              : 'border-[#EBE6DF] bg-white text-[#444444] hover:border-[#800020]/50 hover:text-[#800020]'
+                          }`}
+                        >
+                          {token}
+                        </button>
+                      )
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={() => setRevPage((p) => Math.min(revTotalPages, p + 1))}
+                      disabled={safeRevPage >= revTotalPages}
+                      aria-label="Next page"
+                      title="Next page"
+                      className="inline-flex h-7 w-7 items-center justify-center rounded-sm border border-[#EBE6DF] bg-white text-[#444444] transition-colors hover:border-[#800020]/50 hover:text-[#800020] disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:border-[#EBE6DF] disabled:hover:text-[#444444]"
+                    >
+                      <ChevronRight className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setRevPage(revTotalPages)}
+                      disabled={safeRevPage >= revTotalPages}
+                      aria-label="Last page"
+                      title="Last page"
+                      className="inline-flex h-7 w-7 items-center justify-center rounded-sm border border-[#EBE6DF] bg-white text-[#444444] transition-colors hover:border-[#800020]/50 hover:text-[#800020] disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:border-[#EBE6DF] disabled:hover:text-[#444444]"
+                    >
+                      <ChevronsRight className="h-3.5 w-3.5" />
+                    </button>
+                  </nav>
+                )}
+
+                <label className="inline-flex items-center gap-1.5">
+                  <span>Per page:</span>
+                  <select
+                    value={String(revPageSize)}
+                    onChange={(e) => setRevPageSize(Number(e.target.value) as PageSizeOption)}
+                    aria-label="Revisions per page"
+                    className="rounded-sm border border-[#EBE6DF] bg-white px-2 py-1 font-mono text-xs text-[#1C1917] focus:border-[#800020] focus:outline-none"
+                  >
+                    {PAGE_SIZE_OPTIONS.map((opt) => (
+                      <option key={String(opt.value)} value={String(opt.value)}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+            </div>
+          )}
+        </>
       ) : (
-        <div className="overflow-x-auto rounded-sm border border-[#EBE6DF] bg-white">
-          <table className="w-full min-w-[640px] border-collapse text-left text-sm">
-            <thead>
-              <tr className="border-b border-[#EBE6DF] bg-[#FAF9F7] font-mono text-[10px] uppercase tracking-wider text-[#6B6560]">
-                <th className="py-2.5 pl-4 pr-3 font-semibold">Edition</th>
-                <th className="px-3 py-2.5 font-semibold">Title &amp; Summary</th>
-                <th className="px-3 py-2.5 font-semibold">Highlights</th>
-                <th className="px-3 py-2.5 font-semibold">Author</th>
-                <th className="px-3 py-2.5 font-semibold">Released</th>
-                <th className="w-8 py-2.5 pr-3" aria-label="Open details" />
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-[#EBE6DF]">
-              {filteredChangelogs.map((chg) => (
-                <tr
-                  key={chg.id}
-                  onClick={() => setSelectedChangelogId(chg.id)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' || e.key === ' ') {
-                      e.preventDefault();
-                      setSelectedChangelogId(chg.id);
-                    }
-                  }}
-                  tabIndex={0}
-                  role="button"
-                  aria-label={`View changelog details for ${chg.rulesetVersion}`}
-                  className="group cursor-pointer transition-colors hover:bg-[#FAF9F7] focus:bg-[#FAF9F7] focus:outline-none"
-                >
-                  <td className="whitespace-nowrap py-3 pl-4 pr-3 font-mono text-xs font-semibold text-[#800020]">
-                    {chg.rulesetVersion}
-                  </td>
-                  <td className="max-w-md px-3 py-3">
-                    <p className="truncate font-serif text-base font-semibold text-[#1C1917] group-hover:text-[#800020]">
-                      {chg.title}
-                    </p>
-                    <p className="truncate text-xs text-[#6B6560]">{chg.summary}</p>
-                  </td>
-                  <td className="whitespace-nowrap px-3 py-3 font-mono text-xs text-[#444444] tabular-nums">
-                    {chg.highlights.length}{' '}
-                    {chg.highlights.length === 1 ? 'change' : 'changes'}
-                  </td>
-                  <td className="whitespace-nowrap px-3 py-3 text-xs text-[#444444]">
-                    {chg.authorName}
-                  </td>
-                  <td className="whitespace-nowrap px-3 py-3 font-mono text-[11px] text-[#6B6560] tabular-nums">
-                    {chg.releaseDate}
-                  </td>
-                  <td className="py-3 pr-3 text-right text-[#A8A29E] group-hover:text-[#800020]">
-                    <ChevronRight className="ml-auto h-4 w-4" />
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+        <>
+          <ActiveTableViewBar
+            sortLabel={activeChgSortLabel}
+            sortDirection={chgSortState?.direction ?? null}
+            groupLabel={activeChgGroupLabel}
+            groupCount={groupedChangelogs?.length ?? 0}
+            allCollapsed={allChgGroupsCollapsed}
+            onClearSort={() => setChgSortState(null)}
+            onClearGroup={() => handleSetChgGroupBy('none')}
+            onToggleCollapseAll={() => {
+              if (!groupedChangelogs) return;
+              setChgCollapsedGroups(
+                allChgGroupsCollapsed
+                  ? new Set()
+                  : new Set(groupedChangelogs.map((g) => g.key))
+              );
+            }}
+            onResetAll={() => {
+              setChgSortState(null);
+              handleSetChgGroupBy('none');
+            }}
+          />
+
+          {chgError && (
+            <div className="rounded-sm border border-[#DC2626]/30 bg-[#DC2626]/5 px-4 py-2.5 text-xs text-[#991B1B]">
+              {chgError}
+            </div>
+          )}
+
+          {chgTotalCount === 0 ? (
+            <div className="rounded-sm border border-[#EBE6DF] bg-[#FAF9F7] px-6 py-10 text-center">
+              <p className="font-serif text-lg text-[#1C1917]">
+                {chgLoading ? 'Loading changelogs…' : 'No changelogs match your filters'}
+              </p>
+            </div>
+          ) : (
+            <div className="space-y-3">
+              <div className="overflow-x-auto rounded-sm border border-[#EBE6DF] bg-white">
+                <table className="w-full min-w-[640px] border-collapse text-left text-sm">
+                  <thead>
+                    <tr className="border-b border-[#EBE6DF] bg-[#FAF9F7] font-mono text-[10px] uppercase tracking-wider text-[#6B6560]">
+                      <SortableHeaderCell
+                        columnKey="rulesetVersion"
+                        label="Edition"
+                        sortState={chgSortState}
+                        onToggleSort={(k) =>
+                          setChgSortState((prev) => cycleSortState(prev, k))
+                        }
+                        onOpenContextMenu={openChgHeaderMenu}
+                        className="py-2.5 pl-4 pr-3 font-semibold"
+                      />
+                      <SortableHeaderCell
+                        columnKey="title"
+                        label="Title & Summary"
+                        sortState={chgSortState}
+                        onToggleSort={(k) =>
+                          setChgSortState((prev) => cycleSortState(prev, k))
+                        }
+                        onOpenContextMenu={openChgHeaderMenu}
+                        className="px-3 py-2.5 font-semibold"
+                      />
+                      <SortableHeaderCell
+                        columnKey="highlights"
+                        label="Highlights"
+                        sortState={chgSortState}
+                        onToggleSort={(k) =>
+                          setChgSortState((prev) => cycleSortState(prev, k))
+                        }
+                        onOpenContextMenu={openChgHeaderMenu}
+                        className="px-3 py-2.5 font-semibold"
+                      />
+                      <SortableHeaderCell
+                        columnKey="authorName"
+                        label="Author"
+                        sortState={chgSortState}
+                        onToggleSort={(k) =>
+                          setChgSortState((prev) => cycleSortState(prev, k))
+                        }
+                        onOpenContextMenu={openChgHeaderMenu}
+                        className="px-3 py-2.5 font-semibold"
+                      />
+                      <SortableHeaderCell
+                        columnKey="releaseDate"
+                        label="Released"
+                        sortState={chgSortState}
+                        onToggleSort={(k) =>
+                          setChgSortState((prev) => cycleSortState(prev, k))
+                        }
+                        onOpenContextMenu={openChgHeaderMenu}
+                        className="px-3 py-2.5 font-semibold"
+                      />
+                      <th className="w-8 py-2.5 pr-3" aria-label="Open details" />
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#EBE6DF]">
+                    {(() => {
+                      const renderChangelogRow = (chg: RulesetChangelog) => (
+                        <tr
+                          key={chg.id}
+                          onClick={() => setSelectedChangelogId(chg.id)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault();
+                              setSelectedChangelogId(chg.id);
+                            }
+                          }}
+                          tabIndex={0}
+                          role="button"
+                          aria-label={`View changelog details for ${chg.rulesetVersion}`}
+                          className="group cursor-pointer transition-colors hover:bg-[#FAF9F7] focus:bg-[#FAF9F7] focus:outline-none"
+                        >
+                          <td className="whitespace-nowrap py-3 pl-4 pr-3 font-mono text-xs font-semibold text-[#800020]">
+                            {chg.rulesetVersion}
+                          </td>
+                          <td className="max-w-md px-3 py-3">
+                            <p className="truncate font-serif text-base font-semibold text-[#1C1917] group-hover:text-[#800020]">
+                              {chg.title}
+                            </p>
+                            <p className="truncate text-xs text-[#6B6560]">{chg.summary}</p>
+                          </td>
+                          <td className="whitespace-nowrap px-3 py-3 font-mono text-xs text-[#444444] tabular-nums">
+                            {chg.highlights.length}{' '}
+                            {chg.highlights.length === 1 ? 'change' : 'changes'}
+                          </td>
+                          <td className="whitespace-nowrap px-3 py-3 text-xs text-[#444444]">
+                            {chg.authorName}
+                          </td>
+                          <td className="whitespace-nowrap px-3 py-3 font-mono text-[11px] text-[#6B6560] tabular-nums">
+                            {chg.releaseDate}
+                          </td>
+                          <td className="py-3 pr-3 text-right text-[#A8A29E] group-hover:text-[#800020]">
+                            <ChevronRight className="ml-auto h-4 w-4" />
+                          </td>
+                        </tr>
+                      );
+
+                      return groupedChangelogs
+                        ? groupedChangelogs.map((group) => {
+                            const isCollapsed = chgCollapsedGroups.has(group.key);
+                            return (
+                              <React.Fragment key={group.key}>
+                                <tr className="bg-[#FAF9F7]">
+                                  <td colSpan={6} className="p-0">
+                                    <button
+                                      type="button"
+                                      onClick={() => toggleChgGroupCollapse(group.key)}
+                                      aria-expanded={!isCollapsed}
+                                      className="flex w-full items-center justify-between px-4 py-1.5 text-left transition-colors hover:bg-[#FAF9F7]/60"
+                                    >
+                                      <span className="inline-flex items-center gap-1.5 font-mono text-[10px] font-semibold uppercase tracking-wider text-[#1C1917]">
+                                        {isCollapsed ? (
+                                          <ChevronRight className="h-3.5 w-3.5 text-[#6B6560]" />
+                                        ) : (
+                                          <ChevronDown className="h-3.5 w-3.5 text-[#6B6560]" />
+                                        )}
+                                        <span>{group.label}</span>
+                                      </span>
+                                      <span className="font-mono text-[10px] tabular-nums text-[#6B6560]">
+                                        {group.rows.length}{' '}
+                                        {group.rows.length === 1 ? 'changelog' : 'changelogs'}
+                                      </span>
+                                    </button>
+                                  </td>
+                                </tr>
+                                {!isCollapsed && group.rows.map(renderChangelogRow)}
+                              </React.Fragment>
+                            );
+                          })
+                        : paginatedChangelogs.map(renderChangelogRow);
+                    })()}
+                  </tbody>
+                </table>
+              </div>
+
+              {/* Changelogs Pagination Footer */}
+              <div className="flex flex-col items-center justify-between gap-3 rounded-sm border border-[#EBE6DF] bg-[#FAF9F7] px-4 py-2.5 text-xs text-[#6B6560] sm:flex-row">
+                <span className="font-mono tabular-nums">
+                  Showing{' '}
+                  <strong className="font-semibold text-[#1C1917]">
+                    {chgPageStart + 1}–{chgPageEnd}
+                  </strong>{' '}
+                  of{' '}
+                  <strong className="font-semibold text-[#1C1917]">
+                    {chgTotalCount}
+                  </strong>{' '}
+                  {chgTotalCount === 1 ? 'changelog' : 'changelogs'}
+                </span>
+
+                {chgTotalPages > 1 && (
+                  <nav
+                    aria-label="Ruleset changelogs pagination"
+                    className="flex flex-wrap items-center gap-1 font-mono"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => setChgPage(1)}
+                      disabled={safeChgPage <= 1}
+                      aria-label="First page"
+                      title="First page"
+                      className="inline-flex h-7 w-7 items-center justify-center rounded-sm border border-[#EBE6DF] bg-white text-[#444444] transition-colors hover:border-[#800020]/50 hover:text-[#800020] disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:border-[#EBE6DF] disabled:hover:text-[#444444]"
+                    >
+                      <ChevronsLeft className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setChgPage((p) => Math.max(1, p - 1))}
+                      disabled={safeChgPage <= 1}
+                      aria-label="Previous page"
+                      title="Previous page"
+                      className="inline-flex h-7 w-7 items-center justify-center rounded-sm border border-[#EBE6DF] bg-white text-[#444444] transition-colors hover:border-[#800020]/50 hover:text-[#800020] disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:border-[#EBE6DF] disabled:hover:text-[#444444]"
+                    >
+                      <ChevronLeft className="h-3.5 w-3.5" />
+                    </button>
+
+                    {chgPageNumbers.map((token, idx) =>
+                      token === 'ellipsis' ? (
+                        <span
+                          key={`chg-ellipsis-${idx}`}
+                          className="px-1.5 text-[#A8A29E]"
+                          aria-hidden="true"
+                        >
+                          …
+                        </span>
+                      ) : (
+                        <button
+                          key={token}
+                          type="button"
+                          onClick={() => setChgPage(token)}
+                          aria-current={token === safeChgPage ? 'page' : undefined}
+                          className={`inline-flex h-7 min-w-[28px] items-center justify-center rounded-sm border px-2 text-xs tabular-nums transition-colors ${
+                            token === safeChgPage
+                              ? 'border-[#800020] bg-[#800020] font-semibold text-white'
+                              : 'border-[#EBE6DF] bg-white text-[#444444] hover:border-[#800020]/50 hover:text-[#800020]'
+                          }`}
+                        >
+                          {token}
+                        </button>
+                      )
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={() => setChgPage((p) => Math.min(chgTotalPages, p + 1))}
+                      disabled={safeChgPage >= chgTotalPages}
+                      aria-label="Next page"
+                      title="Next page"
+                      className="inline-flex h-7 w-7 items-center justify-center rounded-sm border border-[#EBE6DF] bg-white text-[#444444] transition-colors hover:border-[#800020]/50 hover:text-[#800020] disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:border-[#EBE6DF] disabled:hover:text-[#444444]"
+                    >
+                      <ChevronRight className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setChgPage(chgTotalPages)}
+                      disabled={safeChgPage >= chgTotalPages}
+                      aria-label="Last page"
+                      title="Last page"
+                      className="inline-flex h-7 w-7 items-center justify-center rounded-sm border border-[#EBE6DF] bg-white text-[#444444] transition-colors hover:border-[#800020]/50 hover:text-[#800020] disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:border-[#EBE6DF] disabled:hover:text-[#444444]"
+                    >
+                      <ChevronsRight className="h-3.5 w-3.5" />
+                    </button>
+                  </nav>
+                )}
+
+                <label className="inline-flex items-center gap-1.5">
+                  <span>Per page:</span>
+                  <select
+                    value={String(chgPageSize)}
+                    onChange={(e) => setChgPageSize(Number(e.target.value) as PageSizeOption)}
+                    aria-label="Changelogs per page"
+                    className="rounded-sm border border-[#EBE6DF] bg-white px-2 py-1 font-mono text-xs text-[#1C1917] focus:border-[#800020] focus:outline-none"
+                  >
+                    {PAGE_SIZE_OPTIONS.map((opt) => (
+                      <option key={String(opt.value)} value={String(opt.value)}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+            </div>
+          )}
+        </>
       )}
+
+      <TableHeaderContextMenu
+        menu={revHeaderMenu}
+        sortState={revSortState}
+        sortColumns={REVISION_SORT_COLUMNS}
+        groupBy={revGroupBy}
+        groupOptions={REVISION_GROUP_OPTIONS}
+        noneGroupValue="none"
+        onSetSort={setRevSortState}
+        onSetGroupBy={handleSetRevGroupBy}
+        onExpandAllGroups={() => setRevCollapsedGroups(new Set())}
+        onCollapseAllGroups={() => {
+          if (!groupedRevisions) return;
+          setRevCollapsedGroups(new Set(groupedRevisions.map((g) => g.key)));
+        }}
+        onResetAll={() => {
+          setRevSortState(null);
+          handleSetRevGroupBy('none');
+        }}
+        onClose={() => setRevHeaderMenu(null)}
+      />
+
+      <TableHeaderContextMenu
+        menu={chgHeaderMenu}
+        sortState={chgSortState}
+        sortColumns={CHANGELOG_SORT_COLUMNS}
+        groupBy={chgGroupBy}
+        groupOptions={CHANGELOG_GROUP_OPTIONS}
+        noneGroupValue="none"
+        onSetSort={setChgSortState}
+        onSetGroupBy={handleSetChgGroupBy}
+        onExpandAllGroups={() => setChgCollapsedGroups(new Set())}
+        onCollapseAllGroups={() => {
+          if (!groupedChangelogs) return;
+          setChgCollapsedGroups(new Set(groupedChangelogs.map((g) => g.key)));
+        }}
+        onResetAll={() => {
+          setChgSortState(null);
+          handleSetChgGroupBy('none');
+        }}
+        onClose={() => setChgHeaderMenu(null)}
+      />
 
       {/* Item Revision Detail & Diff Modal */}
       {selectedRevision && (
@@ -581,6 +1777,12 @@ export const HistoryAuditView: React.FC<HistoryAuditViewProps> = ({
 
             {/* Modal Body */}
             <div className="flex-1 space-y-5 overflow-y-auto px-6 py-5">
+              {revDetailError && (
+                <div className="rounded-sm border border-[#DC2626]/30 bg-[#DC2626]/5 px-3 py-2 text-xs text-[#991B1B]">
+                  {revDetailError}
+                </div>
+              )}
+
               {/* Summary */}
               <div className="space-y-1">
                 <div className="flex flex-wrap items-center gap-2">
@@ -590,6 +1792,11 @@ export const HistoryAuditView: React.FC<HistoryAuditViewProps> = ({
                   {revisionComparison?.isDel && (
                     <span className="rounded-sm border border-[#DC2626]/30 bg-[#DC2626]/5 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#B91C1C]">
                       Deletion Proposal
+                    </span>
+                  )}
+                  {revDetailLoading && (
+                    <span className="font-mono text-[10px] text-[#6B6560]">
+                      Loading full context…
                     </span>
                   )}
                 </div>
@@ -710,14 +1917,18 @@ export const HistoryAuditView: React.FC<HistoryAuditViewProps> = ({
                         )}
                       </div>
 
-                      <div className={`rounded-sm border p-3.5 ${
-                        revisionComparison?.isDel
-                          ? 'border-[#DC2626]/25 bg-[#FAF9F7]'
-                          : 'border-[#16A34A]/25 bg-[#16A34A]/[0.03]'
-                      }`}>
-                        <p className={`mb-2 font-mono text-[10px] font-semibold uppercase tracking-wider ${
-                          revisionComparison?.isDel ? 'text-[#B91C1C]' : 'text-[#15803D]'
-                        }`}>
+                      <div
+                        className={`rounded-sm border p-3.5 ${
+                          revisionComparison?.isDel
+                            ? 'border-[#DC2626]/25 bg-[#FAF9F7]'
+                            : 'border-[#16A34A]/25 bg-[#16A34A]/[0.03]'
+                        }`}
+                      >
+                        <p
+                          className={`mb-2 font-mono text-[10px] font-semibold uppercase tracking-wider ${
+                            revisionComparison?.isDel ? 'text-[#B91C1C]' : 'text-[#15803D]'
+                          }`}
+                        >
                           {revisionComparison?.isDel ? 'After (Proposed Deletion)' : 'After'}
                         </p>
                         {revisionComparison?.after ? (
@@ -738,9 +1949,11 @@ export const HistoryAuditView: React.FC<HistoryAuditViewProps> = ({
                               )}
                           </p>
                         ) : (
-                          <p className={`italic ${
-                            revisionComparison?.isDel ? 'text-[#991B1B]' : 'text-[#A8A29E]'
-                          }`}>
+                          <p
+                            className={`italic ${
+                              revisionComparison?.isDel ? 'text-[#991B1B]' : 'text-[#A8A29E]'
+                            }`}
+                          >
                             {revisionComparison?.isDel
                               ? 'Proposed for deletion — existing item will be removed.'
                               : 'Removed content'}
@@ -825,7 +2038,12 @@ export const HistoryAuditView: React.FC<HistoryAuditViewProps> = ({
                     onSubmit={(e) => {
                       e.preventDefault();
                       if (!revertReason.trim()) return;
-                      onRevertRevision(selectedRevision.id, revertReason.trim());
+                      onRevertRevision(
+                        selectedRevision.id,
+                        revertReason.trim(),
+                        selectedRevision,
+                        isSelectedRevisionRevertible
+                      );
                       setRevertingId(null);
                       setRevertReason('');
                       setSelectedRevisionId(null);
@@ -895,40 +2113,40 @@ export const HistoryAuditView: React.FC<HistoryAuditViewProps> = ({
                       </button>
                     )}
 
-                {canDelete &&
-                  (confirmDeleteId === selectedRevision.id ? (
-                    <div className="flex items-center gap-1.5">
+                  {canDelete &&
+                    (confirmDeleteId === selectedRevision.id ? (
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onDeleteRevision(selectedRevision.id);
+                            setConfirmDeleteId(null);
+                            setSelectedRevisionId(null);
+                          }}
+                          className="inline-flex items-center gap-1 rounded-sm bg-[#DC2626] px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-[#B91C1C]"
+                        >
+                          <Check className="h-3.5 w-3.5" />
+                          <span>Confirm delete</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteId(null)}
+                          className="rounded-sm border border-[#EBE6DF] bg-white px-2.5 py-1.5 text-xs text-[#444444] hover:text-[#1C1917]"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    ) : (
                       <button
                         type="button"
-                        onClick={() => {
-                          onDeleteRevision(selectedRevision.id);
-                          setConfirmDeleteId(null);
-                          setSelectedRevisionId(null);
-                        }}
-                        className="inline-flex items-center gap-1 rounded-sm bg-[#DC2626] px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-[#B91C1C]"
+                        onClick={() => setConfirmDeleteId(selectedRevision.id)}
+                        className="inline-flex items-center gap-1.5 rounded-sm border border-[#EBE6DF] bg-white px-3 py-1.5 text-xs font-medium text-[#6B6560] transition-colors hover:border-[#DC2626]/40 hover:text-[#DC2626]"
                       >
-                        <Check className="h-3.5 w-3.5" />
-                        <span>Confirm delete</span>
+                        <Trash2 className="h-3.5 w-3.5" />
+                        <span>Delete Log</span>
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => setConfirmDeleteId(null)}
-                        className="rounded-sm border border-[#EBE6DF] bg-white px-2.5 py-1.5 text-xs text-[#444444] hover:text-[#1C1917]"
-                      >
-                        Cancel
-                      </button>
-                    </div>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => setConfirmDeleteId(selectedRevision.id)}
-                      className="inline-flex items-center gap-1.5 rounded-sm border border-[#EBE6DF] bg-white px-3 py-1.5 text-xs font-medium text-[#6B6560] transition-colors hover:border-[#DC2626]/40 hover:text-[#DC2626]"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                      <span>Delete Log</span>
-                    </button>
-                  ))}
-              </div>
+                    ))}
+                </div>
 
                 <button
                   type="button"

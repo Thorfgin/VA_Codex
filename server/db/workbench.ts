@@ -1,0 +1,880 @@
+import { asc, desc, eq, inArray } from 'drizzle-orm';
+import type pg from 'pg';
+import {
+  ALL_RULE_CATEGORIES,
+  ALL_RULE_STATUSES,
+  CommitteeComment,
+  ItemProposerInfo,
+  ItemRevision,
+  PaginatedItemsResponse,
+  RoleDefinition,
+  RuleCategory,
+  RuleStatus,
+  RulesetItem,
+  User,
+  WorkbenchSortKey,
+  canInspectItem,
+  hasPermission,
+  hasRole,
+  isRefereeOnlyDraftViewer,
+} from '../../src/types.js';
+import {
+  DomainEntityType,
+  committeeCommentsTable,
+  itemRevisionsTable,
+  userRolesTable,
+  usersTable,
+} from '../../src/db/schema.js';
+import type { CodexDatabase } from './client.js';
+import {
+  findDomainEntityById,
+  formatDateOnly,
+  formatDateTimeStamp,
+} from './entities.js';
+
+const VALID_ENTITY_TYPES: readonly DomainEntityType[] = [
+  'rule',
+  'combat_call',
+  'game_signal',
+  'herb',
+  'alchemy_recipe',
+  'crafting_material',
+  'crafting_recipe',
+];
+
+const VALID_SORT_KEYS: readonly WorkbenchSortKey[] = [
+  'code',
+  'title',
+  'status',
+  'category',
+  'votes',
+  'version',
+  'updatedAt',
+];
+
+export const UNIFIED_ITEMS_CTE = `
+  WITH unified AS (
+    SELECT
+      id,
+      code,
+      title_nl,
+      title_en,
+      body_nl AS content_nl,
+      body_en AS content_en,
+      category_slug,
+      'rule'::text AS entity_type,
+      1 AS kind_rank,
+      COALESCE(NULLIF(section_ref, ''), 'Core Rulebook') AS source_book,
+      import_batch_id,
+      version_id,
+      status,
+      sort_order,
+      created_by_id,
+      updated_by_name,
+      updated_at,
+      code AS default_tie
+    FROM rules
+    UNION ALL
+    SELECT
+      id,
+      code,
+      name AS title_nl,
+      name AS title_en,
+      description_nl AS content_nl,
+      description_en AS content_en,
+      category_slug,
+      'combat_call'::text AS entity_type,
+      2 AS kind_rank,
+      COALESCE(NULLIF(section_ref, ''), 'Calls & Signals Reference V06') AS source_book,
+      import_batch_id,
+      version_id,
+      status,
+      sort_order,
+      created_by_id,
+      updated_by_name,
+      updated_at,
+      name AS default_tie
+    FROM combat_calls
+    UNION ALL
+    SELECT
+      id,
+      code,
+      name AS title_nl,
+      name AS title_en,
+      description_nl AS content_nl,
+      description_en AS content_en,
+      category_slug,
+      'game_signal'::text AS entity_type,
+      3 AS kind_rank,
+      COALESCE(NULLIF(section_ref, ''), 'Calls & Signals Reference V06') AS source_book,
+      import_batch_id,
+      version_id,
+      status,
+      sort_order,
+      created_by_id,
+      updated_by_name,
+      updated_at,
+      name AS default_tie
+    FROM game_signals
+    UNION ALL
+    SELECT
+      id,
+      code,
+      name AS title_nl,
+      name AS title_en,
+      lore_nl AS content_nl,
+      lore_en AS content_en,
+      category_slug,
+      'herb'::text AS entity_type,
+      4 AS kind_rank,
+      COALESCE(NULLIF(section_ref, ''), 'Alchemy Herbs Reference V06') AS source_book,
+      import_batch_id,
+      version_id,
+      status,
+      sort_order,
+      created_by_id,
+      updated_by_name,
+      updated_at,
+      name AS default_tie
+    FROM herbs
+    UNION ALL
+    SELECT
+      id,
+      code,
+      name AS title_nl,
+      name AS title_en,
+      effect_nl AS content_nl,
+      effect_en AS content_en,
+      category_slug,
+      'alchemy_recipe'::text AS entity_type,
+      5 AS kind_rank,
+      COALESCE(NULLIF(section_ref, ''), 'Alchemy Recipes Reference V06') AS source_book,
+      import_batch_id,
+      version_id,
+      status,
+      sort_order,
+      created_by_id,
+      updated_by_name,
+      updated_at,
+      name AS default_tie
+    FROM alchemy_recipes
+    UNION ALL
+    SELECT
+      id,
+      code,
+      name AS title_nl,
+      name AS title_en,
+      notes_nl AS content_nl,
+      notes_en AS content_en,
+      category_slug,
+      'crafting_material'::text AS entity_type,
+      6 AS kind_rank,
+      COALESCE(NULLIF(section_ref, ''), 'Crafting Materials Reference V06') AS source_book,
+      import_batch_id,
+      version_id,
+      status,
+      sort_order,
+      created_by_id,
+      updated_by_name,
+      updated_at,
+      name AS default_tie
+    FROM crafting_materials
+    UNION ALL
+    SELECT
+      id,
+      code,
+      name AS title_nl,
+      name AS title_en,
+      effect_nl AS content_nl,
+      effect_en AS content_en,
+      category_slug,
+      'crafting_recipe'::text AS entity_type,
+      7 AS kind_rank,
+      COALESCE(NULLIF(section_ref, ''), 'Crafting Recipes Reference V06') AS source_book,
+      import_batch_id,
+      version_id,
+      status,
+      sort_order,
+      created_by_id,
+      updated_by_name,
+      updated_at,
+      name AS default_tie
+    FROM crafting_recipes
+  )
+`;
+
+export interface WorkbenchQueryOptions {
+  currentUser: User;
+  roleDefinitions: RoleDefinition[];
+  page?: number;
+  limit?: number;
+  q?: string;
+  category?: string;
+  kind?: string;
+  status?: string;
+  edition?: string;
+  sortKey?: string;
+  sortDir?: string;
+}
+
+interface SqlPageRow {
+  id: string;
+  code: string;
+  title_nl: string;
+  title_en: string;
+  content_nl: string;
+  content_en: string;
+  category_slug: string;
+  entity_type: DomainEntityType;
+  source_book: string;
+  import_batch_id: string | null;
+  version_label: string;
+  status: RuleStatus;
+  created_by_id: string | null;
+  updated_by_name: string;
+  updated_at: Date | string;
+  tags: string[] | null;
+  votes_for: number;
+  votes_against: number;
+  votes_abstain: number;
+  voted_by: Record<string, 'for' | 'against' | 'abstain'> | null;
+  comment_count: number;
+}
+
+function mapSqlRowToRulesetItem(row: SqlPageRow): RulesetItem {
+  return {
+    id: row.id,
+    code: row.code,
+    titleNl: row.title_nl,
+    titleEn: row.title_en,
+    category: row.category_slug as RuleCategory,
+    itemKind: row.entity_type,
+    sourceBook: row.source_book,
+    importBatchId: row.import_batch_id ?? undefined,
+    version: row.version_label,
+    status: row.status,
+    contentNl: row.content_nl,
+    contentEn: row.content_en,
+    tags: Array.isArray(row.tags) ? row.tags : [],
+    updatedAt: formatDateOnly(row.updated_at),
+    updatedBy: row.updated_by_name,
+    createdById: row.created_by_id ?? undefined,
+    votesFor: Number(row.votes_for ?? 0),
+    votesAgainst: Number(row.votes_against ?? 0),
+    votesAbstain: Number(row.votes_abstain ?? 0),
+    votedBy: row.voted_by ?? {},
+    commentCount: Number(row.comment_count ?? 0),
+  };
+}
+
+function resolveOrderBySql(sortKey: WorkbenchSortKey | null, sortDir: 'asc' | 'desc'): string {
+  const dirSql = sortDir === 'desc' ? 'DESC' : 'ASC';
+  if (!sortKey) {
+    return 'f.kind_rank ASC, f.sort_order ASC, LOWER(f.default_tie) ASC, f.id ASC';
+  }
+  switch (sortKey) {
+    case 'code':
+      return `LOWER(f.code) ${dirSql}, f.id ASC`;
+    case 'title':
+      return `LOWER(f.title_nl) ${dirSql}, LOWER(f.code) ASC`;
+    case 'status':
+      return `CASE f.status WHEN 'Draft' THEN 1 WHEN 'Under Review' THEN 2 WHEN 'Approved' THEN 3 WHEN 'Published' THEN 4 WHEN 'Archived' THEN 5 ELSE 99 END ${dirSql}, LOWER(f.code) ASC`;
+    case 'category':
+      return `LOWER(f.category_slug) ${dirSql}, LOWER(f.code) ASC`;
+    case 'votes':
+      return `(COALESCE(va.votes_for, 0) - COALESCE(va.votes_against, 0)) ${dirSql}, (COALESCE(va.votes_for, 0) + COALESCE(va.votes_against, 0) + COALESCE(ca.comment_count, 0)) ${dirSql}, LOWER(f.code) ASC`;
+    case 'version':
+      return `LOWER(f.version_label) ${dirSql}, LOWER(f.code) ASC`;
+    case 'updatedAt':
+      return `f.updated_at ${dirSql}, LOWER(f.code) ASC`;
+  }
+}
+
+export async function queryPaginatedWorkbenchItems(
+  pool: pg.Pool,
+  opts: WorkbenchQueryOptions
+): Promise<PaginatedItemsResponse> {
+  const { currentUser, roleDefinitions } = opts;
+
+  const requestedLimit = Number.isFinite(opts.limit) ? Math.trunc(opts.limit!) : 25;
+  const limit = Math.min(Math.max(1, requestedLimit), 250);
+  const requestedPage = Number.isFinite(opts.page) ? Math.trunc(opts.page!) : 1;
+
+  const isCommittee = hasRole(currentUser, 'Committee');
+  const canViewDrafts = hasPermission(currentUser, 'view_drafts', roleDefinitions);
+  const isRefereeOnly = isRefereeOnlyDraftViewer(currentUser, roleDefinitions);
+
+  const params: unknown[] = [];
+  const addParam = (val: unknown): string => {
+    params.push(val);
+    return `$${params.length}`;
+  };
+
+  const visibilityClauses: string[] = [];
+
+  if (!isCommittee) {
+    visibilityClauses.push(`
+      NOT (
+        UPPER(u.code) LIKE 'VA-IMB-CUST-%'
+        OR EXISTS (
+          SELECT 1
+          FROM entity_tags et
+          JOIN tags t ON t.id = et.tag_id
+          WHERE et.entity_type = u.entity_type
+            AND et.entity_id = u.id
+            AND LOWER(t.name) IN ('custom imbue', 'custom imbue inscriptions')
+        )
+      )
+    `);
+  }
+
+  if (!canViewDrafts) {
+    visibilityClauses.push(`u.status NOT IN ('Draft', 'Under Review')`);
+  }
+
+  if (isRefereeOnly) {
+    const pUid = addParam(currentUser.id);
+    const pUname = addParam(currentUser.name);
+    visibilityClauses.push(`
+      (
+        u.created_by_id = ${pUid}
+        OR EXISTS (
+          SELECT 1
+          FROM item_revisions ir
+          WHERE ir.entity_id = u.id
+            AND ir.change_type = 'Created'
+            AND ir.author_id = ${pUid}
+        )
+        OR (
+          u.created_by_id IS NULL
+          AND NOT EXISTS (
+            SELECT 1
+            FROM item_revisions ir
+            WHERE ir.entity_id = u.id
+              AND ir.change_type = 'Created'
+          )
+          AND u.updated_by_name = ${pUname}
+        )
+      )
+    `);
+  }
+
+  const visibilityWhere =
+    visibilityClauses.length > 0 ? `WHERE ${visibilityClauses.join(' AND ')}` : '';
+
+  // Capture base visibility params count so editions query reuses only visibility filters
+  const baseVisibilityParams = [...params];
+
+  const filterClauses: string[] = [];
+
+  const category =
+    opts.category && (ALL_RULE_CATEGORIES as readonly string[]).includes(opts.category)
+      ? opts.category
+      : null;
+  if (category) {
+    filterClauses.push(`v.category_slug = ${addParam(category)}`);
+  }
+
+  const kind =
+    opts.kind && (VALID_ENTITY_TYPES as readonly string[]).includes(opts.kind)
+      ? (opts.kind as DomainEntityType)
+      : null;
+  if (kind) {
+    filterClauses.push(`v.entity_type = ${addParam(kind)}`);
+  }
+
+  const status =
+    opts.status && (ALL_RULE_STATUSES as readonly string[]).includes(opts.status)
+      ? (opts.status as RuleStatus)
+      : null;
+  if (status) {
+    filterClauses.push(`v.status = ${addParam(status)}`);
+  }
+
+  const edition =
+    typeof opts.edition === 'string' && opts.edition.trim() && opts.edition.trim() !== 'All'
+      ? opts.edition.trim().slice(0, 64)
+      : null;
+  if (edition) {
+    filterClauses.push(`v.version_label = ${addParam(edition)}`);
+  }
+
+  const qRaw = typeof opts.q === 'string' ? opts.q.trim().slice(0, 120) : '';
+  if (qRaw) {
+    const escaped = qRaw.replace(/[\\%_]/g, '\\$&');
+    const pLike = addParam(`%${escaped}%`);
+    filterClauses.push(`(
+      v.code ILIKE ${pLike} ESCAPE '\\'
+      OR v.title_nl ILIKE ${pLike} ESCAPE '\\'
+      OR v.title_en ILIKE ${pLike} ESCAPE '\\'
+      OR v.category_slug ILIKE ${pLike} ESCAPE '\\'
+      OR v.updated_by_name ILIKE ${pLike} ESCAPE '\\'
+      OR EXISTS (
+        SELECT 1 FROM users usr
+        WHERE usr.id = v.created_by_id AND usr.name ILIKE ${pLike} ESCAPE '\\'
+      )
+      OR EXISTS (
+        SELECT 1 FROM item_revisions ir
+        WHERE ir.entity_id = v.id
+          AND ir.change_type = 'Created'
+          AND (
+            ir.author_name ILIKE ${pLike} ESCAPE '\\'
+            OR EXISTS (
+              SELECT 1 FROM users usr
+              WHERE usr.id = ir.author_id AND usr.name ILIKE ${pLike} ESCAPE '\\'
+            )
+          )
+      )
+      OR EXISTS (
+        SELECT 1
+        FROM entity_tags et
+        JOIN tags t ON t.id = et.tag_id
+        WHERE et.entity_type = v.entity_type
+          AND et.entity_id = v.id
+          AND t.name ILIKE ${pLike} ESCAPE '\\'
+      )
+    )`);
+  }
+
+  const filterWhere =
+    filterClauses.length > 0 ? `WHERE ${filterClauses.join(' AND ')}` : '';
+
+  const sortKey =
+    opts.sortKey && (VALID_SORT_KEYS as readonly string[]).includes(opts.sortKey)
+      ? (opts.sortKey as WorkbenchSortKey)
+      : null;
+  const sortDir: 'asc' | 'desc' = opts.sortDir === 'desc' ? 'desc' : 'asc';
+  const orderBySql = resolveOrderBySql(sortKey, sortDir);
+
+  const visibleAndFilteredCtes = `
+    ${UNIFIED_ITEMS_CTE},
+    visible AS (
+      SELECT
+        u.*,
+        COALESCE(rv.version, u.version_id) AS version_label
+      FROM unified u
+      LEFT JOIN ruleset_versions rv ON rv.id = u.version_id
+      ${visibilityWhere}
+    ),
+    filtered AS (
+      SELECT v.*
+      FROM visible v
+      ${filterWhere}
+    )
+  `;
+
+  const countSql = `
+    ${visibleAndFilteredCtes}
+    SELECT COUNT(*)::int AS total FROM filtered
+  `;
+
+  const editionsSql = `
+    ${UNIFIED_ITEMS_CTE},
+    visible AS (
+      SELECT
+        u.*,
+        COALESCE(rv.version, u.version_id) AS version_label
+      FROM unified u
+      LEFT JOIN ruleset_versions rv ON rv.id = u.version_id
+      ${visibilityWhere}
+    )
+    SELECT DISTINCT version_label
+    FROM visible
+    ORDER BY version_label ASC
+  `;
+
+  const [countRes, editionsRes] = await Promise.all([
+    pool.query<{ total: number }>(countSql, params),
+    pool.query<{ version_label: string }>(editionsSql, baseVisibilityParams),
+  ]);
+
+  const total = Number(countRes.rows[0]?.total ?? 0);
+  const totalPages = Math.max(1, Math.ceil(total / limit));
+  const safePage = Math.min(Math.max(1, requestedPage), totalPages);
+  const offset = (safePage - 1) * limit;
+
+  const pageParams = [...params, limit, offset];
+  const pLimit = `$${pageParams.length - 1}`;
+  const pOffset = `$${pageParams.length}`;
+
+  const needsVoteAggForSort = sortKey === 'votes';
+
+  const pageSql = needsVoteAggForSort
+    ? `
+      ${visibleAndFilteredCtes},
+      vote_agg AS (
+        SELECT
+          entity_type,
+          entity_id,
+          COUNT(*) FILTER (WHERE vote = 'for')::int AS votes_for,
+          COUNT(*) FILTER (WHERE vote = 'against')::int AS votes_against,
+          COUNT(*) FILTER (WHERE vote = 'abstain')::int AS votes_abstain,
+          jsonb_object_agg(user_id, vote) AS voted_by
+        FROM review_votes
+        GROUP BY entity_type, entity_id
+      ),
+      cmt_agg AS (
+        SELECT
+          entity_type,
+          entity_id,
+          COUNT(*)::int AS comment_count
+        FROM committee_comments
+        GROUP BY entity_type, entity_id
+      ),
+      paged AS (
+        SELECT
+          f.*,
+          COALESCE(va.votes_for, 0) AS votes_for,
+          COALESCE(va.votes_against, 0) AS votes_against,
+          COALESCE(va.votes_abstain, 0) AS votes_abstain,
+          COALESCE(va.voted_by, '{}'::jsonb) AS voted_by,
+          COALESCE(ca.comment_count, 0) AS comment_count
+        FROM filtered f
+        LEFT JOIN vote_agg va ON va.entity_type = f.entity_type AND va.entity_id = f.id
+        LEFT JOIN cmt_agg ca ON ca.entity_type = f.entity_type AND ca.entity_id = f.id
+        ORDER BY ${orderBySql}
+        LIMIT ${pLimit} OFFSET ${pOffset}
+      )
+      SELECT
+        p.id,
+        p.code,
+        p.title_nl,
+        p.title_en,
+        p.content_nl,
+        p.content_en,
+        p.category_slug,
+        p.entity_type,
+        p.source_book,
+        p.import_batch_id,
+        p.version_label,
+        p.status,
+        p.created_by_id,
+        p.updated_by_name,
+        p.updated_at,
+        p.votes_for,
+        p.votes_against,
+        p.votes_abstain,
+        p.voted_by,
+        p.comment_count,
+        COALESCE(
+          (
+            SELECT array_agg(t.name ORDER BY t.name)
+            FROM entity_tags et
+            JOIN tags t ON t.id = et.tag_id
+            WHERE et.entity_type = p.entity_type AND et.entity_id = p.id
+          ),
+          ARRAY[]::text[]
+        ) AS tags
+      FROM paged p
+    `
+    : `
+      ${visibleAndFilteredCtes},
+      paged AS (
+        SELECT f.*
+        FROM filtered f
+        ORDER BY ${orderBySql}
+        LIMIT ${pLimit} OFFSET ${pOffset}
+      )
+      SELECT
+        p.id,
+        p.code,
+        p.title_nl,
+        p.title_en,
+        p.content_nl,
+        p.content_en,
+        p.category_slug,
+        p.entity_type,
+        p.source_book,
+        p.import_batch_id,
+        p.version_label,
+        p.status,
+        p.created_by_id,
+        p.updated_by_name,
+        p.updated_at,
+        COALESCE(va.votes_for, 0) AS votes_for,
+        COALESCE(va.votes_against, 0) AS votes_against,
+        COALESCE(va.votes_abstain, 0) AS votes_abstain,
+        COALESCE(va.voted_by, '{}'::jsonb) AS voted_by,
+        COALESCE(ca.comment_count, 0) AS comment_count,
+        COALESCE(
+          (
+            SELECT array_agg(t.name ORDER BY t.name)
+            FROM entity_tags et
+            JOIN tags t ON t.id = et.tag_id
+            WHERE et.entity_type = p.entity_type AND et.entity_id = p.id
+          ),
+          ARRAY[]::text[]
+        ) AS tags
+      FROM paged p
+      LEFT JOIN LATERAL (
+        SELECT
+          COUNT(*) FILTER (WHERE vote = 'for')::int AS votes_for,
+          COUNT(*) FILTER (WHERE vote = 'against')::int AS votes_against,
+          COUNT(*) FILTER (WHERE vote = 'abstain')::int AS votes_abstain,
+          jsonb_object_agg(user_id, vote) AS voted_by
+        FROM review_votes rv
+        WHERE rv.entity_type = p.entity_type AND rv.entity_id = p.id
+      ) va ON TRUE
+      LEFT JOIN LATERAL (
+        SELECT COUNT(*)::int AS comment_count
+        FROM committee_comments cc
+        WHERE cc.entity_type = p.entity_type AND cc.entity_id = p.id
+      ) ca ON TRUE
+    `;
+
+  const rowsRes = await pool.query<SqlPageRow>(pageSql, pageParams);
+
+  return {
+    items: rowsRes.rows.map(mapSqlRowToRulesetItem),
+    total,
+    page: safePage,
+    limit,
+    totalPages,
+    editions: ['All', ...editionsRes.rows.map((r) => r.version_label).filter(Boolean)],
+  };
+}
+
+export function mapRevisionRow(row: typeof itemRevisionsTable.$inferSelect): ItemRevision {
+  return {
+    id: row.id,
+    itemId: row.entityId,
+    itemCode: row.itemCode,
+    itemTitle: row.itemTitle,
+    rulesetVersion: row.rulesetVersion,
+    revisionNumber: row.revisionNumber,
+    changeType: row.changeType,
+    summary: row.summary,
+    beforeValue: row.beforeValue ?? undefined,
+    afterValue: row.afterValue ?? undefined,
+    previousSnapshot: row.previousSnapshot ?? undefined,
+    authorId: row.authorId ?? 'system',
+    authorName: row.authorName,
+    authorRoles: row.authorRoles,
+    createdAt: formatDateTimeStamp(row.createdAt),
+    reverted: row.reverted || undefined,
+    revertedBy: row.revertedBy ?? undefined,
+    revertReason: row.revertReason ?? undefined,
+  };
+}
+
+function mapCommentRow(row: typeof committeeCommentsTable.$inferSelect): CommitteeComment {
+  return {
+    id: row.id,
+    itemId: row.entityId,
+    authorId: row.authorId ?? 'system',
+    authorName: row.authorName,
+    authorRoles: row.authorRoles,
+    content: row.content,
+    originalContent: row.originalContent ?? undefined,
+    createdAt: formatDateTimeStamp(row.createdAt),
+    moderated: row.moderated || undefined,
+    moderatedBy: row.moderatedBy ?? undefined,
+    moderatedReason: row.moderatedReason ?? undefined,
+    moderatedAt: row.moderatedAt ? formatDateTimeStamp(row.moderatedAt) : undefined,
+  };
+}
+
+export type LoadedWorkbenchItemDetailResult =
+  | { status: 'not_found' }
+  | { status: 'forbidden' }
+  | {
+      status: 'ok';
+      item: RulesetItem;
+      comments: CommitteeComment[];
+      revisions: ItemRevision[];
+      proposer: ItemProposerInfo;
+      relatedItems: RulesetItem[];
+    };
+
+export async function loadWorkbenchItemDetail(
+  db: CodexDatabase,
+  pool: pg.Pool,
+  itemId: string,
+  currentUser: User,
+  roleDefinitions: RoleDefinition[]
+): Promise<LoadedWorkbenchItemDetailResult> {
+  const located = await findDomainEntityById(db, itemId);
+  if (!located) {
+    return { status: 'not_found' };
+  }
+
+  const [revRows, commentRows] = await Promise.all([
+    db
+      .select()
+      .from(itemRevisionsTable)
+      .where(eq(itemRevisionsTable.entityId, located.id))
+      .orderBy(desc(itemRevisionsTable.revisionNumber), desc(itemRevisionsTable.createdAt)),
+    db
+      .select()
+      .from(committeeCommentsTable)
+      .where(eq(committeeCommentsTable.entityId, located.id))
+      .orderBy(asc(committeeCommentsTable.createdAt)),
+  ]);
+
+  const itemRevisions = revRows.map(mapRevisionRow);
+  const itemComments = commentRows.map(mapCommentRow);
+
+  if (!canInspectItem(located.item, currentUser, roleDefinitions, itemRevisions)) {
+    return { status: 'forbidden' };
+  }
+
+  const item: RulesetItem = {
+    ...located.item,
+    commentCount: itemComments.length,
+  };
+
+  // Resolve proposer using targeted user lookup (never loads all users)
+  const createdRev = itemRevisions.find((r) => r.changeType === 'Created');
+  const candidateUserIds = Array.from(
+    new Set(
+      [item.createdById, createdRev?.authorId].filter(
+        (id): id is string => Boolean(id && id !== 'system')
+      )
+    )
+  );
+
+  let proposerUser: { name: string; roles: string[] } | null = null;
+  if (candidateUserIds.length > 0) {
+    const [matchedUsers, matchedRoles] = await Promise.all([
+      db
+        .select({ id: usersTable.id, name: usersTable.name })
+        .from(usersTable)
+        .where(inArray(usersTable.id, candidateUserIds)),
+      db
+        .select({ userId: userRolesTable.userId, roleName: userRolesTable.roleName })
+        .from(userRolesTable)
+        .where(inArray(userRolesTable.userId, candidateUserIds)),
+    ]);
+    const preferredUser =
+      (item.createdById && matchedUsers.find((u) => u.id === item.createdById)) ||
+      (createdRev?.authorId && matchedUsers.find((u) => u.id === createdRev.authorId)) ||
+      matchedUsers[0];
+    if (preferredUser) {
+      proposerUser = {
+        name: preferredUser.name,
+        roles: matchedRoles
+          .filter((r) => r.userId === preferredUser.id)
+          .map((r) => r.roleName),
+      };
+    }
+  } else {
+    const [byName] = await db
+      .select({ id: usersTable.id, name: usersTable.name })
+      .from(usersTable)
+      .where(eq(usersTable.name, item.updatedBy));
+    if (byName) {
+      const roles = await db
+        .select({ roleName: userRolesTable.roleName })
+        .from(userRolesTable)
+        .where(eq(userRolesTable.userId, byName.id));
+      proposerUser = {
+        name: byName.name,
+        roles: roles.map((r) => r.roleName),
+      };
+    }
+  }
+
+  const proposer: ItemProposerInfo = {
+    name: createdRev?.authorName ?? proposerUser?.name ?? item.updatedBy,
+    roles:
+      createdRev?.authorRoles && createdRev.authorRoles.length > 0
+        ? createdRev.authorRoles
+        : proposerUser?.roles ?? [],
+    timestamp: createdRev?.createdAt ?? item.updatedAt,
+  };
+
+  // Load targeted related items needed by client diff/linked-recipe modals without loading full catalog
+  const codeUpper = item.code.toUpperCase();
+  const targetUpperCodes = new Set<string>();
+  if (codeUpper.startsWith('VA-SKPT-EDIT-')) {
+    const targetTag = item.tags.find((t) => t.startsWith('sp-target:'));
+    if (targetTag) {
+      const code = targetTag.slice('sp-target:'.length).trim().toUpperCase();
+      if (code) targetUpperCodes.add(code);
+    }
+  } else if (codeUpper.startsWith('VA-SKPT-REORDER-')) {
+    const beforeTag = item.tags.find((t) => t.startsWith('sp-before-order:'));
+    if (beforeTag) {
+      for (const c of beforeTag.slice('sp-before-order:'.length).split('|')) {
+        const trimmed = c.trim().toUpperCase();
+        if (trimmed) targetUpperCodes.add(trimmed);
+      }
+    }
+  }
+  if (codeUpper.endsWith('-DEL')) {
+    const baseCode = codeUpper.slice(0, -4);
+    if (baseCode) targetUpperCodes.add(baseCode);
+  }
+
+  const isMaterial =
+    located.entityType === 'crafting_material' || codeUpper.startsWith('VA-MAT-');
+
+  let relatedItems: RulesetItem[] = [];
+  if (targetUpperCodes.size > 0 || isMaterial) {
+    const relParams: unknown[] = [item.id];
+    const conditions: string[] = [];
+
+    if (targetUpperCodes.size > 0) {
+      relParams.push(Array.from(targetUpperCodes));
+      conditions.push(`UPPER(u.code) = ANY($${relParams.length}::text[])`);
+    }
+    if (isMaterial) {
+      conditions.push(`u.entity_type = 'crafting_recipe'`);
+      conditions.push(`UPPER(u.code) LIKE 'VA-MCR-%'`);
+    }
+
+    const relSql = `
+      ${UNIFIED_ITEMS_CTE}
+      SELECT
+        u.id,
+        u.code,
+        u.title_nl,
+        u.title_en,
+        u.content_nl,
+        u.content_en,
+        u.category_slug,
+        u.entity_type,
+        u.source_book,
+        u.import_batch_id,
+        COALESCE(rv.version, u.version_id) AS version_label,
+        u.status,
+        u.created_by_id,
+        u.updated_by_name,
+        u.updated_at,
+        0::int AS votes_for,
+        0::int AS votes_against,
+        0::int AS votes_abstain,
+        '{}'::jsonb AS voted_by,
+        0::int AS comment_count,
+        COALESCE(
+          (
+            SELECT array_agg(t.name ORDER BY t.name)
+            FROM entity_tags et
+            JOIN tags t ON t.id = et.tag_id
+            WHERE et.entity_type = u.entity_type AND et.entity_id = u.id
+          ),
+          ARRAY[]::text[]
+        ) AS tags
+      FROM unified u
+      LEFT JOIN ruleset_versions rv ON rv.id = u.version_id
+      WHERE u.id <> $1
+        AND (${conditions.join(' OR ')})
+    `;
+
+    const relRes = await pool.query<SqlPageRow>(relSql, relParams);
+    const candidates = relRes.rows.map(mapSqlRowToRulesetItem);
+    // Filter related items with access control (non-owner drafts are excluded for Referee-only / players)
+    relatedItems = candidates.filter((cand) =>
+      canInspectItem(cand, currentUser, roleDefinitions, [])
+    );
+  }
+
+  return {
+    status: 'ok',
+    item,
+    comments: itemComments,
+    revisions: itemRevisions,
+    proposer,
+    relatedItems,
+  };
+}

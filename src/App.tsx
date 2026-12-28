@@ -8,6 +8,7 @@ import {
   GameSignal,
   HerbInfo,
   ItemRevision,
+  MundaneCraftRecipe,
   Permission,
   Role,
   RoleDefinition,
@@ -35,6 +36,7 @@ import {
   INITIAL_RULESET_CHANGELOGS,
   INITIAL_RULES_ITEMS,
   INITIAL_VERSIONS,
+  MUNDANE_CRAFT_RECIPES,
 } from './data/larpData';
 import { NavTab, Navbar } from './components/Navbar';
 import { DashboardView } from './components/DashboardView';
@@ -74,6 +76,7 @@ interface AppState {
   herbs: HerbInfo[];
   alchemyRecipes: AlchemyRecipe[];
   craftingMaterials: CraftingMaterial[];
+  craftingRecipes: MundaneCraftRecipe[];
   comments: CommitteeComment[];
   revisions: ItemRevision[];
   roleDefinitions: RoleDefinition[];
@@ -102,6 +105,7 @@ function createInitialState(): AppState {
     herbs: HERBS_DATA,
     alchemyRecipes: ALCHEMY_RECIPES,
     craftingMaterials: CRAFTING_MATERIALS,
+    craftingRecipes: MUNDANE_CRAFT_RECIPES,
     comments: [],
     revisions: [],
     roleDefinitions: DEFAULT_ROLE_DEFINITIONS,
@@ -166,6 +170,10 @@ export default function App() {
     const timer = window.setTimeout(() => setToast(null), 3200);
     return () => window.clearTimeout(timer);
   }, [toast]);
+
+  const [workbenchRefreshSignal, setWorkbenchRefreshSignal] = useState(0);
+  const [historyRefreshSignal, setHistoryRefreshSignal] = useState(0);
+  const [adminRefreshSignal, setAdminRefreshSignal] = useState(0);
 
   const notify = useCallback((message: string) => setToast(message), []);
 
@@ -258,6 +266,9 @@ export default function App() {
         craftingMaterials: Array.isArray(data.craftingMaterials)
           ? data.craftingMaterials
           : CRAFTING_MATERIALS,
+        craftingRecipes: Array.isArray(data.craftingRecipes)
+          ? data.craftingRecipes
+          : MUNDANE_CRAFT_RECIPES,
         comments: Array.isArray(data.comments) ? data.comments : [],
         revisions: Array.isArray(data.revisions) ? data.revisions : [],
         roleDefinitions:
@@ -319,7 +330,8 @@ export default function App() {
       url: string,
       method: 'POST' | 'PATCH' | 'DELETE',
       body?: unknown,
-      successMessage?: string
+      successMessage?: string,
+      options?: { skipBootstrapRefresh?: boolean }
     ): Promise<Record<string, unknown> | null> => {
       try {
         const res = await fetch(url, {
@@ -331,10 +343,20 @@ export default function App() {
         const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
         if (!res.ok) {
           notify(typeof data.error === 'string' ? data.error : 'Request failed.');
-          await refreshBootstrap();
+          if (!options?.skipBootstrapRefresh) {
+            await refreshBootstrap();
+          }
+          setWorkbenchRefreshSignal((n) => n + 1);
+          setHistoryRefreshSignal((n) => n + 1);
+          setAdminRefreshSignal((n) => n + 1);
           return null;
         }
-        await refreshBootstrap();
+        if (!options?.skipBootstrapRefresh) {
+          await refreshBootstrap();
+        }
+        setWorkbenchRefreshSignal((n) => n + 1);
+        setHistoryRefreshSignal((n) => n + 1);
+        setAdminRefreshSignal((n) => n + 1);
         if (successMessage) notify(successMessage);
         return data;
       } catch {
@@ -387,7 +409,8 @@ export default function App() {
       `/api/admin/users/${encodeURIComponent(userId)}/status`,
       'PATCH',
       { status: 'Active' },
-      'Account approved and activated.'
+      'Account approved and activated.',
+      { skipBootstrapRefresh: state.dbConfigured }
     );
   };
 
@@ -401,7 +424,8 @@ export default function App() {
       `/api/admin/users/${encodeURIComponent(userId)}/status`,
       'PATCH',
       { status: 'Denied' },
-      'Account request denied.'
+      'Account request denied.',
+      { skipBootstrapRefresh: state.dbConfigured }
     );
   };
 
@@ -417,7 +441,8 @@ export default function App() {
       `/api/admin/users/${encodeURIComponent(userId)}/status`,
       'PATCH',
       { status: 'Inactive' },
-      target ? `${target.name} has been deactivated.` : 'User deactivated.'
+      target ? `${target.name} has been deactivated.` : 'User deactivated.',
+      { skipBootstrapRefresh: state.dbConfigured }
     );
   };
 
@@ -432,7 +457,8 @@ export default function App() {
       `/api/admin/users/${encodeURIComponent(userId)}/status`,
       'PATCH',
       { status: 'Active' },
-      target ? `${target.name} has been reactivated.` : 'User reactivated.'
+      target ? `${target.name} has been reactivated.` : 'User reactivated.',
+      { skipBootstrapRefresh: state.dbConfigured }
     );
   };
 
@@ -449,7 +475,13 @@ export default function App() {
         return { ...u, roles: nextRoles };
       }),
     }));
-    void runMutation(`/api/admin/users/${encodeURIComponent(userId)}/roles`, 'PATCH', { role });
+    void runMutation(
+      `/api/admin/users/${encodeURIComponent(userId)}/roles`,
+      'PATCH',
+      { role },
+      undefined,
+      { skipBootstrapRefresh: state.dbConfigured && userId !== currentUser.id }
+    );
   };
 
   const handleToggleRolePermission = (roleName: string, permission: Permission) => {
@@ -553,7 +585,7 @@ export default function App() {
     contentNl: string;
     contentEn: string;
     tags: string[];
-  }): string => {
+  }): string | Promise<string> => {
     const tempId = `rule-${Date.now()}`;
     if (!currentUser || !hasPermission(currentUser, 'propose_rules', state.roleDefinitions)) {
       setIsAuthOpen(true);
@@ -609,29 +641,43 @@ export default function App() {
       revisions: [rev, ...prev.revisions],
     }));
 
-    void runMutation(
+    return runMutation(
       '/api/items',
       'POST',
       draft,
       isDel
         ? `Deletion proposal ${newItem.code} submitted to the Committee Workbench.`
-        : `Draft ${newItem.code} submitted to the Committee Workbench.`
+        : `Draft ${newItem.code} submitted to the Committee Workbench.`,
+      { skipBootstrapRefresh: state.dbConfigured }
     ).then((created) => {
       if (created && typeof created.id === 'string') {
-        setFocusedItemId((prevFocused) => (prevFocused === tempId ? (created.id as string) : prevFocused));
+        const realId = created.id;
+        const createdItem = created.item as RulesetItem | undefined;
+        const createdRev = created.revision as ItemRevision | undefined;
+        setState((prev) => ({
+          ...prev,
+          items: prev.items.map((it) =>
+            it.id === tempId ? (createdItem ?? { ...it, id: realId }) : it
+          ),
+          revisions: prev.revisions.map((r) =>
+            r.itemId === tempId ? (createdRev ?? { ...r, itemId: realId }) : r
+          ),
+        }));
+        setFocusedItemId((prevFocused) => (prevFocused === tempId ? realId : prevFocused));
+        return realId;
       }
+      return tempId;
     });
-
-    return tempId;
   };
 
   const handleUpdateItem = (
     itemId: string,
     updates: Partial<RulesetItem>,
-    changeSummary: string
+    changeSummary: string,
+    targetItem?: RulesetItem
   ) => {
     if (!currentUser) return;
-    const target = state.items.find((i) => i.id === itemId);
+    const target = state.items.find((i) => i.id === itemId) ?? targetItem;
     if (!target || target.status !== 'Draft') return;
     const isOwner = isItemOwner(target, currentUser, state.revisions);
     if (!hasPermission(currentUser, 'edit_rules', state.roleDefinitions) && !isOwner) return;
@@ -675,24 +721,26 @@ export default function App() {
     };
 
     const stamp = new Date().toISOString().slice(0, 10);
-    setState((prev) => ({
-      ...prev,
-      items: prev.items.map((item) =>
-        item.id === itemId
-          ? {
-              ...item,
-              ...updates,
-              votesFor: 0,
-              votesAgainst: 0,
-              votesAbstain: 0,
-              votedBy: {},
-              updatedAt: stamp,
-              updatedBy: currentUser.name,
-            }
-          : item
-      ),
-      revisions: [rev, ...prev.revisions],
-    }));
+    setState((prev) => {
+      const existsInState = prev.items.some((i) => i.id === itemId);
+      const updatedTarget: RulesetItem = {
+        ...target,
+        ...updates,
+        votesFor: 0,
+        votesAgainst: 0,
+        votesAbstain: 0,
+        votedBy: {},
+        updatedAt: stamp,
+        updatedBy: currentUser.name,
+      };
+      return {
+        ...prev,
+        items: existsInState
+          ? prev.items.map((item) => (item.id === itemId ? updatedTarget : item))
+          : [updatedTarget, ...prev.items],
+        revisions: [rev, ...prev.revisions],
+      };
+    });
 
     void runMutation(
       `/api/items/${encodeURIComponent(itemId)}`,
@@ -700,11 +748,16 @@ export default function App() {
       { updates, changeSummary },
       hadVotes
         ? `Saved revision for ${target.code} and reset vote tally.`
-        : `Saved revision for ${target.code}.`
+        : `Saved revision for ${target.code}.`,
+      { skipBootstrapRefresh: state.dbConfigured }
     );
   };
 
-  const handleChangeStatus = (itemId: string, newStatus: RuleStatus) => {
+  const handleChangeStatus = (
+    itemId: string,
+    newStatus: RuleStatus,
+    targetItem?: RulesetItem
+  ) => {
     if (!currentUser) return;
     if (
       (newStatus === 'Published' || newStatus === 'Archived') &&
@@ -712,7 +765,7 @@ export default function App() {
     ) {
       return;
     }
-    const target = state.items.find((i) => i.id === itemId);
+    const target = state.items.find((i) => i.id === itemId) ?? targetItem;
     if (!target || target.status === newStatus) return;
 
     const canRefereeTransitionDraftReview =
@@ -755,21 +808,32 @@ export default function App() {
     };
 
     const stamp = new Date().toISOString().slice(0, 10);
-    setState((prev) => ({
-      ...prev,
-      items: prev.items.map((i) =>
-        i.id === itemId
-          ? { ...i, status: newStatus, updatedAt: stamp, updatedBy: currentUser.name }
-          : i
-      ),
-      revisions: [rev, ...prev.revisions],
-    }));
+    setState((prev) => {
+      const existsInState = prev.items.some((i) => i.id === itemId);
+      const updatedTarget: RulesetItem = {
+        ...target,
+        status: newStatus,
+        updatedAt: stamp,
+        updatedBy: currentUser.name,
+      };
+      return {
+        ...prev,
+        items: existsInState
+          ? prev.items.map((i) => (i.id === itemId ? updatedTarget : i))
+          : [updatedTarget, ...prev.items],
+        revisions: [rev, ...prev.revisions],
+      };
+    });
+
+    const affectsPublishedCatalog =
+      newStatus === 'Published' || target.status === 'Published';
 
     void runMutation(
       `/api/items/${encodeURIComponent(itemId)}/status`,
       'PATCH',
       { status: newStatus },
-      `${target.code} moved to ${newStatus}.`
+      `${target.code} moved to ${newStatus}.`,
+      { skipBootstrapRefresh: state.dbConfigured && !affectsPublishedCatalog }
     );
   };
 
@@ -800,12 +864,18 @@ export default function App() {
         return { ...item, votesFor, votesAgainst, votesAbstain, votedBy };
       }),
     }));
-    void runMutation(`/api/items/${encodeURIComponent(itemId)}/vote`, 'POST', { vote });
+    void runMutation(
+      `/api/items/${encodeURIComponent(itemId)}/vote`,
+      'POST',
+      { vote },
+      undefined,
+      { skipBootstrapRefresh: state.dbConfigured }
+    );
   };
 
-  const handleDeleteItem = (itemId: string) => {
+  const handleDeleteItem = (itemId: string, targetItem?: RulesetItem) => {
     if (!currentUser) return;
-    const target = state.items.find((i) => i.id === itemId);
+    const target = state.items.find((i) => i.id === itemId) ?? targetItem;
     if (!target) return;
 
     const isModOrAdmin =
@@ -855,14 +925,19 @@ export default function App() {
       `/api/items/${encodeURIComponent(itemId)}`,
       'DELETE',
       undefined,
-      `Deleted ${target.code}.`
+      `Deleted ${target.code}.`,
+      { skipBootstrapRefresh: state.dbConfigured }
     );
   };
 
   // Comments & Moderation
-  const handleAddComment = (itemId: string, content: string) => {
+  const handleAddComment = (
+    itemId: string,
+    content: string,
+    targetItem?: RulesetItem
+  ) => {
     if (!currentUser || !hasPermission(currentUser, 'comment_review', state.roleDefinitions)) return;
-    const target = state.items.find((i) => i.id === itemId);
+    const target = state.items.find((i) => i.id === itemId) ?? targetItem;
     if (
       !target ||
       target.status === 'Published' ||
@@ -881,7 +956,13 @@ export default function App() {
       createdAt: nowStamp(),
     };
     setState((prev) => ({ ...prev, comments: [...prev.comments, cmt] }));
-    void runMutation(`/api/items/${encodeURIComponent(itemId)}/comments`, 'POST', { content });
+    void runMutation(
+      `/api/items/${encodeURIComponent(itemId)}/comments`,
+      'POST',
+      { content },
+      undefined,
+      { skipBootstrapRefresh: state.dbConfigured }
+    );
   };
 
   const handleRedactComment = (
@@ -910,7 +991,8 @@ export default function App() {
       `/api/comments/${encodeURIComponent(commentId)}`,
       'PATCH',
       { content: updatedContent, reason },
-      'Comment moderated.'
+      'Comment moderated.',
+      { skipBootstrapRefresh: state.dbConfigured }
     );
   };
 
@@ -924,20 +1006,28 @@ export default function App() {
       `/api/comments/${encodeURIComponent(commentId)}`,
       'DELETE',
       undefined,
-      'Comment deleted.'
+      'Comment deleted.',
+      { skipBootstrapRefresh: state.dbConfigured }
     );
   };
 
   // History Revert & Delete
-  const handleRevertRevision = (revisionId: string, reason: string) => {
+  const handleRevertRevision = (
+    revisionId: string,
+    reason: string,
+    targetRevision?: ItemRevision,
+    revertibleHint?: boolean
+  ) => {
     if (!currentUser || !hasPermission(currentUser, 'undo_revisions', state.roleDefinitions)) return;
     const trimmedReason = reason.trim();
     if (!trimmedReason) return;
-    const targetRev = state.revisions.find((r) => r.id === revisionId);
-    if (
-      !targetRev ||
-      !canRevertRevision(targetRev, state.revisions, state.items, state.versions)
-    ) {
+    const targetRev = state.revisions.find((r) => r.id === revisionId) ?? targetRevision;
+    const isRevertible =
+      revertibleHint ??
+      (targetRev
+        ? canRevertRevision(targetRev, state.revisions, state.items, state.versions)
+        : false);
+    if (!targetRev || !isRevertible) {
       return;
     }
 
@@ -1005,7 +1095,8 @@ export default function App() {
       `/api/revisions/${encodeURIComponent(revisionId)}`,
       'DELETE',
       undefined,
-      'Revision entry deleted.'
+      'Revision entry deleted.',
+      { skipBootstrapRefresh: state.dbConfigured }
     );
   };
 
@@ -1129,6 +1220,7 @@ export default function App() {
                 herbs={state.herbs}
                 alchemyRecipes={state.alchemyRecipes}
                 craftingMaterials={state.craftingMaterials}
+                craftingRecipes={state.craftingRecipes}
                 revisions={state.revisions}
                 currentUser={currentUser}
                 roleDefinitions={state.roleDefinitions}
@@ -1150,6 +1242,8 @@ export default function App() {
                   users={state.users}
                   currentUser={currentUser}
                   roleDefinitions={state.roleDefinitions}
+                  dbConfigured={state.dbConfigured}
+                  refreshSignal={workbenchRefreshSignal}
                   focusedItemId={focusedItemId}
                   openCreateSignal={openCreateSignal}
                   onCreateItem={handleCreateItem}
@@ -1173,6 +1267,8 @@ export default function App() {
                   changelogs={state.changelogs}
                   currentUser={currentUser}
                   roleDefinitions={state.roleDefinitions}
+                  dbConfigured={state.dbConfigured}
+                  refreshSignal={historyRefreshSignal}
                   onRevertRevision={handleRevertRevision}
                   onDeleteRevision={handleDeleteRevision}
                 />
@@ -1187,6 +1283,8 @@ export default function App() {
                   items={state.items}
                   versions={state.versions}
                   currentUser={currentUser}
+                  dbConfigured={state.dbConfigured}
+                  refreshSignal={adminRefreshSignal}
                   onApproveUser={handleApproveUser}
                   onDenyUser={handleDenyUser}
                   onDeactivateUser={handleDeactivateUser}

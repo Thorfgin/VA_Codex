@@ -1,5 +1,16 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { ChevronRight, Pencil, Plus, RotateCcw, Search, Sparkles, Swords, Trash2, X } from 'lucide-react';
+import {
+  ChevronDown,
+  ChevronRight,
+  Pencil,
+  Plus,
+  RotateCcw,
+  Search,
+  Sparkles,
+  Swords,
+  Trash2,
+  X,
+} from 'lucide-react';
 import { SpellTypeEntry } from '../data/spellTypes';
 import { RuleCategory, RulesetItem, User } from '../types';
 import { MOCK_SKILLS, SkillEntry } from '../data/skills';
@@ -15,6 +26,46 @@ import {
   getSpellRangeOptions,
   getSpellTypeOptions,
 } from './RuleDetailModals';
+import {
+  ActiveTableViewBar,
+  GroupOption,
+  HeaderContextMenuState,
+  SortColumnOption,
+  SortState,
+  SortableHeaderCell,
+  TableHeaderContextMenu,
+  cycleSortState,
+  usePersistedTableView,
+} from './TableHeaderControls';
+
+type AbilitySortKey =
+  | 'name'
+  | 'level'
+  | 'mana'
+  | 'skill'
+  | 'type'
+  | 'range'
+  | 'duration';
+type AbilityGroupBy = 'none' | 'level' | 'skill' | 'type' | 'range' | 'duration';
+
+const ABILITY_SORT_COLUMNS: SortColumnOption<AbilitySortKey>[] = [
+  { key: 'name', label: 'Name (NL / EN)' },
+  { key: 'level', label: 'Lvl' },
+  { key: 'mana', label: 'Mana' },
+  { key: 'skill', label: 'Skill (NL / EN)' },
+  { key: 'type', label: 'Type' },
+  { key: 'range', label: 'Range' },
+  { key: 'duration', label: 'Duration' },
+];
+
+const ABILITY_GROUP_OPTIONS: GroupOption<AbilityGroupBy>[] = [
+  { value: 'none', label: 'None (default)' },
+  { value: 'level', label: 'Level' },
+  { value: 'skill', label: 'Skill' },
+  { value: 'type', label: 'Type' },
+  { value: 'range', label: 'Range' },
+  { value: 'duration', label: 'Duration' },
+];
 
 export type AbilityKind = 'spells' | 'techniques';
 export type AbilityTier = 'basic' | 'extra';
@@ -294,7 +345,7 @@ interface SpellsTechniquesSectionProps {
     contentNl: string;
     contentEn: string;
     tags: string[];
-  }) => string;
+  }) => string | Promise<string>;
   onOpenProposal: (ruleId: string) => void;
 }
 
@@ -321,6 +372,21 @@ export const SpellsTechniquesSection: React.FC<SpellsTechniquesSectionProps> = (
   const [typeFilter, setTypeFilter] = useState<'All' | string>('All');
   const [rangeFilter, setRangeFilter] = useState<'All' | string>('All');
   const [durationFilter, setDurationFilter] = useState<'All' | string>('All');
+  const {
+    sortState,
+    setSortState,
+    groupBy,
+    setGroupBy,
+    collapsedGroups,
+    setCollapsedGroups,
+  } = usePersistedTableView<AbilitySortKey, AbilityGroupBy>({
+    storageKey: `codex_table_view_${kind}_${tier}`,
+    sortColumns: ABILITY_SORT_COLUMNS,
+    groupOptions: ABILITY_GROUP_OPTIONS,
+    defaultGroupBy: 'none',
+  });
+  const [headerMenu, setHeaderMenu] =
+    useState<HeaderContextMenuState<AbilitySortKey> | null>(null);
 
   useEffect(() => {
     setSearchQuery('');
@@ -329,6 +395,7 @@ export const SpellsTechniquesSection: React.FC<SpellsTechniquesSectionProps> = (
     setTypeFilter('All');
     setRangeFilter('All');
     setDurationFilter('All');
+    setHeaderMenu(null);
     setLinkedSkillId(null);
   }, [kind, tier]);
 
@@ -791,6 +858,133 @@ export const SpellsTechniquesSection: React.FC<SpellsTechniquesSectionProps> = (
         );
         const showActionsCol =
           isCommittee || Array.from(proposalMap.values()).some(Boolean);
+        const colSpan = showActionsCol ? 9 : 8;
+
+        const sortedEntries = (() => {
+          if (!sortState) return filteredEntries;
+          const { key, direction } = sortState;
+          const dir = direction === 'asc' ? 1 : -1;
+          return [...filteredEntries].sort((a, b) => {
+            if (key === 'type' || key === 'range' || key === 'duration') {
+              const va =
+                key === 'type'
+                  ? a.spellTypes.join(', ')
+                  : key === 'range'
+                  ? a.rangeNl
+                  : a.durationNl;
+              const vb =
+                key === 'type'
+                  ? b.spellTypes.join(', ')
+                  : key === 'range'
+                  ? b.rangeNl
+                  : b.durationNl;
+              if (!va && !vb) {
+                return a.nameNl.localeCompare(b.nameNl, 'nl', { sensitivity: 'base' });
+              }
+              if (!va) return 1;
+              if (!vb) return -1;
+              const cmp = va.localeCompare(vb, 'nl', { sensitivity: 'base' });
+              return (
+                (cmp !== 0
+                  ? cmp
+                  : a.nameNl.localeCompare(b.nameNl, 'nl', { sensitivity: 'base' })) * dir
+              );
+            }
+            let cmp = 0;
+            if (key === 'name') {
+              cmp = a.nameNl.localeCompare(b.nameNl, 'nl', { sensitivity: 'base' });
+            } else if (key === 'level') {
+              cmp = a.level - b.level;
+            } else if (key === 'mana') {
+              cmp = a.manaCost - b.manaCost;
+            } else if (key === 'skill') {
+              const sa = findSkillById(a.skillId)?.nameNl ?? a.skillId;
+              const sb = findSkillById(b.skillId)?.nameNl ?? b.skillId;
+              cmp = sa.localeCompare(sb, 'nl', { sensitivity: 'base' });
+            }
+            if (cmp === 0) {
+              cmp = a.nameNl.localeCompare(b.nameNl, 'nl', { sensitivity: 'base' });
+            }
+            return cmp * dir;
+          });
+        })();
+
+        const groupedEntries = (() => {
+          if (groupBy === 'none') return null;
+          const buckets = new Map<
+            string,
+            { label: string; order: number; rows: SpellTechniqueEntry[] }
+          >();
+          const pushRow = (
+            key: string,
+            label: string,
+            order: number,
+            entry: SpellTechniqueEntry
+          ) => {
+            const existing = buckets.get(key);
+            if (existing) existing.rows.push(entry);
+            else buckets.set(key, { label, order, rows: [entry] });
+          };
+          for (const entry of sortedEntries) {
+            if (groupBy === 'level') {
+              pushRow(`lvl-${entry.level}`, `Level ${entry.level}`, entry.level, entry);
+            } else if (groupBy === 'skill') {
+              const skillLabel = findSkillById(entry.skillId)?.nameNl ?? entry.skillId;
+              pushRow(skillLabel, skillLabel, 1, entry);
+            } else if (groupBy === 'type') {
+              const primaryType = entry.spellTypes[0] || 'Unspecified';
+              pushRow(primaryType, primaryType, entry.spellTypes[0] ? 1 : 2, entry);
+            } else if (groupBy === 'range') {
+              const rangeLabel = entry.rangeNl || 'Unspecified';
+              pushRow(rangeLabel, rangeLabel, entry.rangeNl ? 1 : 2, entry);
+            } else if (groupBy === 'duration') {
+              const durationLabel = entry.durationNl || 'Unspecified';
+              pushRow(durationLabel, durationLabel, entry.durationNl ? 1 : 2, entry);
+            }
+          }
+          return Array.from(buckets.entries())
+            .sort(([, a], [, b]) => {
+              if (a.order !== b.order) return a.order - b.order;
+              return a.label.localeCompare(b.label, 'nl', { sensitivity: 'base' });
+            })
+            .map(([key, value]) => ({ key, label: value.label, rows: value.rows }));
+        })();
+
+        const activeSortLabel = sortState
+          ? ABILITY_SORT_COLUMNS.find((c) => c.key === sortState.key)?.label ?? null
+          : null;
+        const activeGroupLabel =
+          groupBy !== 'none'
+            ? ABILITY_GROUP_OPTIONS.find((g) => g.value === groupBy)?.label ?? null
+            : null;
+        const allGroupsCollapsed =
+          Boolean(groupedEntries?.length) &&
+          groupedEntries!.every((g) => collapsedGroups.has(g.key));
+
+        const openHeaderMenu = (
+          e: React.MouseEvent,
+          columnKey: AbilitySortKey,
+          columnLabel: string
+        ) => {
+          e.preventDefault();
+          e.stopPropagation();
+          setHeaderMenu({ x: e.clientX, y: e.clientY, columnKey, columnLabel });
+        };
+
+        const handleSetGroupBy = (next: AbilityGroupBy) => {
+          setGroupBy(next);
+          setCollapsedGroups(new Set());
+        };
+
+        const toggleGroupCollapse = (groupKey: string) => {
+          setCollapsedGroups((prev) => {
+            const next = new Set(prev);
+            if (next.has(groupKey)) next.delete(groupKey);
+            else next.add(groupKey);
+            return next;
+          });
+        };
+
         const selectedEntry = selectedEntryId
           ? entries.find((entry) => entry.id === selectedEntryId) ?? null
           : null;
@@ -924,6 +1118,28 @@ export const SpellsTechniquesSection: React.FC<SpellsTechniquesSectionProps> = (
               </div>
             )}
 
+            <ActiveTableViewBar
+              sortLabel={activeSortLabel}
+              sortDirection={sortState?.direction ?? null}
+              groupLabel={activeGroupLabel}
+              groupCount={groupedEntries?.length ?? 0}
+              allCollapsed={allGroupsCollapsed}
+              onClearSort={() => setSortState(null)}
+              onClearGroup={() => handleSetGroupBy('none')}
+              onToggleCollapseAll={() => {
+                if (!groupedEntries) return;
+                setCollapsedGroups(
+                  allGroupsCollapsed
+                    ? new Set()
+                    : new Set(groupedEntries.map((g) => g.key))
+                );
+              }}
+              onResetAll={() => {
+                setSortState(null);
+                handleSetGroupBy('none');
+              }}
+            />
+
             {entries.length === 0 ? (
               <div className="rounded-sm border border-[#EBE6DF] bg-[#FAF9F7] px-6 py-14 text-center">
                 <Icon className="mx-auto h-6 w-6 text-[#800020]/70" />
@@ -939,21 +1155,62 @@ export const SpellsTechniquesSection: React.FC<SpellsTechniquesSectionProps> = (
                 <table className="w-full min-w-[780px] border-collapse text-left text-sm">
                   <thead>
                     <tr className="border-b border-[#EBE6DF] bg-[#FAF9F7] font-mono text-[10px] uppercase tracking-wider text-[#6B6560]">
-                      <th className="py-2 pl-4 pr-3 font-semibold">
-                        Name (NL / EN)
-                      </th>
-                      <th className="px-3 py-2 text-center font-semibold">
-                        Lvl
-                      </th>
-                      <th className="px-3 py-2 text-center font-semibold">
-                        Mana
-                      </th>
-                      <th className="px-3 py-2 font-semibold">
-                        Skill (NL / EN)
-                      </th>
-                      <th className="px-3 py-2 font-semibold">Type</th>
-                      <th className="px-3 py-2 font-semibold">Range</th>
-                      <th className="px-3 py-2 font-semibold">Duration</th>
+                      <SortableHeaderCell
+                        columnKey="name"
+                        label="Name (NL / EN)"
+                        sortState={sortState}
+                        onToggleSort={(k) => setSortState((prev) => cycleSortState(prev, k))}
+                        onOpenContextMenu={openHeaderMenu}
+                        className="py-2 pl-4 pr-3 font-semibold"
+                      />
+                      <SortableHeaderCell
+                        columnKey="level"
+                        label="Lvl"
+                        sortState={sortState}
+                        onToggleSort={(k) => setSortState((prev) => cycleSortState(prev, k))}
+                        onOpenContextMenu={openHeaderMenu}
+                        className="px-3 py-2 text-center font-semibold"
+                      />
+                      <SortableHeaderCell
+                        columnKey="mana"
+                        label="Mana"
+                        sortState={sortState}
+                        onToggleSort={(k) => setSortState((prev) => cycleSortState(prev, k))}
+                        onOpenContextMenu={openHeaderMenu}
+                        className="px-3 py-2 text-center font-semibold"
+                      />
+                      <SortableHeaderCell
+                        columnKey="skill"
+                        label="Skill (NL / EN)"
+                        sortState={sortState}
+                        onToggleSort={(k) => setSortState((prev) => cycleSortState(prev, k))}
+                        onOpenContextMenu={openHeaderMenu}
+                        className="px-3 py-2 font-semibold"
+                      />
+                      <SortableHeaderCell
+                        columnKey="type"
+                        label="Type"
+                        sortState={sortState}
+                        onToggleSort={(k) => setSortState((prev) => cycleSortState(prev, k))}
+                        onOpenContextMenu={openHeaderMenu}
+                        className="px-3 py-2 font-semibold"
+                      />
+                      <SortableHeaderCell
+                        columnKey="range"
+                        label="Range"
+                        sortState={sortState}
+                        onToggleSort={(k) => setSortState((prev) => cycleSortState(prev, k))}
+                        onOpenContextMenu={openHeaderMenu}
+                        className="px-3 py-2 font-semibold"
+                      />
+                      <SortableHeaderCell
+                        columnKey="duration"
+                        label="Duration"
+                        sortState={sortState}
+                        onToggleSort={(k) => setSortState((prev) => cycleSortState(prev, k))}
+                        onOpenContextMenu={openHeaderMenu}
+                        className="px-3 py-2 font-semibold"
+                      />
                       {showActionsCol && (
                         <th className="px-3 py-2 font-semibold">Actions</th>
                       )}
@@ -964,230 +1221,292 @@ export const SpellsTechniquesSection: React.FC<SpellsTechniquesSectionProps> = (
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[#EBE6DF]">
-                    {filteredEntries.length === 0 ? (
+                    {sortedEntries.length === 0 ? (
                       <tr>
                         <td
-                          colSpan={showActionsCol ? 9 : 8}
+                          colSpan={colSpan}
                           className="px-6 py-10 text-center text-xs text-[#6B6560]"
                         >
                           No {isSpell ? 'spells' : 'techniques'} match the current filters.
                         </td>
                       </tr>
-                    ) : (
-                      filteredEntries.map((entry) => {
-                      const matchedSkill = findSkillById(entry.skillId);
-                      const matchedRange = findRangeDefinition(entry);
-                      const matchedDuration = findDurationDefinition(entry);
-                      const activeProposal = proposalMap.get(entry.id) ?? null;
+                    ) : (() => {
+                      const renderEntryRow = (entry: SpellTechniqueEntry) => {
+                        const matchedSkill = findSkillById(entry.skillId);
+                        const matchedRange = findRangeDefinition(entry);
+                        const matchedDuration = findDurationDefinition(entry);
+                        const activeProposal = proposalMap.get(entry.id) ?? null;
 
-                      return (
-                        <tr
-                          key={entry.id}
-                          onClick={() => setSelectedEntryId(entry.id)}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter' || e.key === ' ') {
-                              e.preventDefault();
-                              setSelectedEntryId(entry.id);
-                            }
-                          }}
-                          tabIndex={0}
-                          role="button"
-                          aria-label={`View details for ${entry.nameNl}`}
-                          className="group cursor-pointer transition-colors hover:bg-[#FAF9F7] focus:bg-[#FAF9F7] focus:outline-none"
-                        >
-                          <td className="max-w-[200px] py-2.5 pl-4 pr-3">
-                            <p className="font-medium text-[#1C1917] group-hover:text-[#800020]">
-                              {entry.nameNl}
-                            </p>
-                            {entry.nameEn && (
-                              <p className="font-mono text-[11px] italic text-[#6B6560]">
-                                {formatSkillEnLabel({ nameEn: entry.nameEn })}
+                        return (
+                          <tr
+                            key={entry.id}
+                            onClick={() => setSelectedEntryId(entry.id)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' || e.key === ' ') {
+                                e.preventDefault();
+                                setSelectedEntryId(entry.id);
+                              }
+                            }}
+                            tabIndex={0}
+                            role="button"
+                            aria-label={`View details for ${entry.nameNl}`}
+                            className="group cursor-pointer transition-colors hover:bg-[#FAF9F7] focus:bg-[#FAF9F7] focus:outline-none"
+                          >
+                            <td className="max-w-[200px] py-2.5 pl-4 pr-3">
+                              <p className="font-medium text-[#1C1917] group-hover:text-[#800020]">
+                                {entry.nameNl}
                               </p>
-                            )}
-                          </td>
-                          <td className="whitespace-nowrap px-3 py-2.5 text-center font-mono text-xs font-semibold text-[#800020] tabular-nums">
-                            {entry.level}
-                          </td>
-                          <td className="whitespace-nowrap px-3 py-2.5 text-center font-mono text-xs tabular-nums">
-                            <span className="font-semibold text-[#1C1917]">
-                              {entry.manaCost}
-                            </span>
-                            <span className="ml-1 text-[10px] text-[#8C847B]">
-                              mana
-                            </span>
-                          </td>
-                          <td className="px-3 py-2.5 text-xs leading-snug">
-                            <p className="font-medium text-[#1C1917]">
-                              {matchedSkill ? matchedSkill.nameNl : entry.skillId}
-                            </p>
-                            {matchedSkill?.nameEn && (
-                              <p className="italic text-[#6B6560]">
-                                {formatSkillEnLabel(matchedSkill)}
+                              {entry.nameEn && (
+                                <p className="font-mono text-[11px] italic text-[#6B6560]">
+                                  {formatSkillEnLabel({ nameEn: entry.nameEn })}
+                                </p>
+                              )}
+                            </td>
+                            <td className="whitespace-nowrap px-3 py-2.5 text-center font-mono text-xs font-semibold text-[#800020] tabular-nums">
+                              {entry.level}
+                            </td>
+                            <td className="whitespace-nowrap px-3 py-2.5 text-center font-mono text-xs tabular-nums">
+                              <span className="font-semibold text-[#1C1917]">
+                                {entry.manaCost}
+                              </span>
+                              <span className="ml-1 text-[10px] text-[#8C847B]">
+                                mana
+                              </span>
+                            </td>
+                            <td className="px-3 py-2.5 text-xs leading-snug">
+                              <p className="font-medium text-[#1C1917]">
+                                {matchedSkill ? matchedSkill.nameNl : entry.skillId}
                               </p>
-                            )}
-                          </td>
-                          <td
-                            className="px-3 py-2.5 text-xs leading-snug"
-                            onClick={(e) => e.stopPropagation()}
-                          >
-                            <div className="flex flex-col items-start gap-0.5">
-                              {entry.spellTypes.map((typeName) => {
-                                const matched = findSpellType(typeName);
-                                if (!matched) {
-                                  return (
-                                    <span
-                                      key={typeName}
-                                      className="text-[#1C1917]"
-                                    >
-                                      {typeName}
-                                    </span>
-                                  );
-                                }
-                                return (
-                                  <button
-                                    key={typeName}
-                                    type="button"
-                                    onClick={() =>
-                                      setSelectedDefinition({
-                                        entry: matched,
-                                        sourceLabel: `Definitions · ${matched.ruleCategory}`,
-                                      })
-                                    }
-                                    className="text-left font-medium text-[#800020] underline decoration-[#800020]/30 underline-offset-2 transition-colors hover:decoration-[#800020]"
-                                    title={`View definition for ${matched.name}`}
-                                  >
-                                    {matched.name}
-                                  </button>
-                                );
-                              })}
-                            </div>
-                          </td>
-                          <td
-                            className="whitespace-nowrap px-3 py-2.5 text-xs leading-snug"
-                            onClick={(e) => e.stopPropagation()}
-                          >
-                            {matchedRange ? (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setSelectedDefinition({
-                                    entry: matchedRange,
-                                    sourceLabel: `Definitions · ${matchedRange.ruleCategory}`,
-                                  })
-                                }
-                                className="text-left"
-                                title={`View definition for ${matchedRange.name}`}
-                              >
-                                <span className="block font-medium text-[#800020] underline decoration-[#800020]/30 underline-offset-2 transition-colors hover:decoration-[#800020]">
-                                  {entry.rangeNl}
-                                </span>
-                                <span className="block italic text-[#6B6560]">
-                                  {entry.rangeEn}
-                                </span>
-                              </button>
-                            ) : (
-                              <div>
-                                <span className="block text-[#1C1917]">
-                                  {entry.rangeNl}
-                                </span>
-                                <span className="block italic text-[#6B6560]">
-                                  {entry.rangeEn}
-                                </span>
-                              </div>
-                            )}
-                          </td>
-                          <td
-                            className="whitespace-nowrap px-3 py-2.5 text-xs leading-snug"
-                            onClick={(e) => e.stopPropagation()}
-                          >
-                            {matchedDuration ? (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setSelectedDefinition({
-                                    entry: matchedDuration,
-                                    sourceLabel: `Definitions · ${matchedDuration.ruleCategory}`,
-                                  })
-                                }
-                                className="text-left"
-                                title={`View definition for ${matchedDuration.name}`}
-                              >
-                                <span className="block font-medium text-[#800020] underline decoration-[#800020]/30 underline-offset-2 transition-colors hover:decoration-[#800020]">
-                                  {entry.durationNl}
-                                </span>
-                                <span className="block italic text-[#6B6560]">
-                                  {entry.durationEn}
-                                </span>
-                              </button>
-                            ) : (
-                              <div>
-                                <span className="block text-[#1C1917]">
-                                  {entry.durationNl}
-                                </span>
-                                <span className="block italic text-[#6B6560]">
-                                  {entry.durationEn}
-                                </span>
-                              </div>
-                            )}
-                          </td>
-                          {showActionsCol && (
+                              {matchedSkill?.nameEn && (
+                                <p className="italic text-[#6B6560]">
+                                  {formatSkillEnLabel(matchedSkill)}
+                                </p>
+                              )}
+                            </td>
                             <td
-                              className="whitespace-nowrap px-3 py-2.5 text-xs"
+                              className="px-3 py-2.5 text-xs leading-snug"
                               onClick={(e) => e.stopPropagation()}
                             >
-                              <div className="flex items-center gap-1.5">
-                                {isCommittee && (
-                                  <button
-                                    type="button"
-                                    onClick={() => openEditModal(entry)}
-                                    className="inline-flex items-center gap-1 rounded-sm border border-[#EBE6DF] bg-white px-2 py-1 text-[10px] font-medium text-[#6B6560] transition-colors hover:border-[#800020]/40 hover:text-[#800020]"
-                                    title={`Propose edit for ${entry.nameNl}`}
-                                  >
-                                    <Pencil className="h-3 w-3" />
-                                    <span>Edit</span>
-                                  </button>
-                                )}
-                                {isCommittee && (
-                                  <button
-                                    type="button"
-                                    onClick={() => openDeleteModal(entry)}
-                                    className="inline-flex items-center gap-1 rounded-sm border border-[#EBE6DF] bg-white px-2 py-1 text-[10px] font-medium text-[#6B6560] transition-colors hover:border-[#DC2626]/40 hover:text-[#DC2626]"
-                                    title={`Propose removal of ${entry.nameNl}`}
-                                  >
-                                    <Trash2 className="h-3 w-3" />
-                                    <span>Delete</span>
-                                  </button>
-                                )}
-                                {activeProposal && (
-                                  <button
-                                    type="button"
-                                    onClick={() => onOpenProposal(activeProposal.id)}
-                                    className="inline-flex items-center gap-1 rounded-sm border border-[#D97706]/40 bg-[#D97706]/10 px-2 py-1 text-[10px] font-semibold text-[#B45309] transition-colors hover:bg-[#D97706]/20"
-                                    title="Open active proposal"
-                                  >
-                                    <span>
-                                      Proposal (
-                                      {activeProposal.status === 'Draft'
-                                        ? 'Draft'
-                                        : 'In Review'}
-                                      )
-                                    </span>
-                                  </button>
-                                )}
+                              <div className="flex flex-col items-start gap-0.5">
+                                {entry.spellTypes.map((typeName) => {
+                                  const matched = findSpellType(typeName);
+                                  if (!matched) {
+                                    return (
+                                      <span
+                                        key={typeName}
+                                        className="text-[#1C1917]"
+                                      >
+                                        {typeName}
+                                      </span>
+                                    );
+                                  }
+                                  return (
+                                    <button
+                                      key={typeName}
+                                      type="button"
+                                      onClick={() =>
+                                        setSelectedDefinition({
+                                          entry: matched,
+                                          sourceLabel: `Definitions · ${matched.ruleCategory}`,
+                                        })
+                                      }
+                                      className="text-left font-medium text-[#800020] underline decoration-[#800020]/30 underline-offset-2 transition-colors hover:decoration-[#800020]"
+                                      title={`View definition for ${matched.name}`}
+                                    >
+                                      {matched.name}
+                                    </button>
+                                  );
+                                })}
                               </div>
                             </td>
-                          )}
-                          <td className="py-2.5 pr-3 text-right">
-                            <ChevronRight className="inline-block h-4 w-4 text-[#A8A29E] transition-colors group-hover:text-[#800020]" />
-                          </td>
-                        </tr>
-                      );
-                    })
-                    )}
+                            <td
+                              className="whitespace-nowrap px-3 py-2.5 text-xs leading-snug"
+                              onClick={(e) => e.stopPropagation()}
+                            >
+                              {matchedRange ? (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setSelectedDefinition({
+                                      entry: matchedRange,
+                                      sourceLabel: `Definitions · ${matchedRange.ruleCategory}`,
+                                    })
+                                  }
+                                  className="text-left"
+                                  title={`View definition for ${matchedRange.name}`}
+                                >
+                                  <span className="block font-medium text-[#800020] underline decoration-[#800020]/30 underline-offset-2 transition-colors hover:decoration-[#800020]">
+                                    {entry.rangeNl}
+                                  </span>
+                                  <span className="block italic text-[#6B6560]">
+                                    {entry.rangeEn}
+                                  </span>
+                                </button>
+                              ) : (
+                                <div>
+                                  <span className="block text-[#1C1917]">
+                                    {entry.rangeNl}
+                                  </span>
+                                  <span className="block italic text-[#6B6560]">
+                                    {entry.rangeEn}
+                                  </span>
+                                </div>
+                              )}
+                            </td>
+                            <td
+                              className="whitespace-nowrap px-3 py-2.5 text-xs leading-snug"
+                              onClick={(e) => e.stopPropagation()}
+                            >
+                              {matchedDuration ? (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setSelectedDefinition({
+                                      entry: matchedDuration,
+                                      sourceLabel: `Definitions · ${matchedDuration.ruleCategory}`,
+                                    })
+                                  }
+                                  className="text-left"
+                                  title={`View definition for ${matchedDuration.name}`}
+                                >
+                                  <span className="block font-medium text-[#800020] underline decoration-[#800020]/30 underline-offset-2 transition-colors hover:decoration-[#800020]">
+                                    {entry.durationNl}
+                                  </span>
+                                  <span className="block italic text-[#6B6560]">
+                                    {entry.durationEn}
+                                  </span>
+                                </button>
+                              ) : (
+                                <div>
+                                  <span className="block text-[#1C1917]">
+                                    {entry.durationNl}
+                                  </span>
+                                  <span className="block italic text-[#6B6560]">
+                                    {entry.durationEn}
+                                  </span>
+                                </div>
+                              )}
+                            </td>
+                            {showActionsCol && (
+                              <td
+                                className="whitespace-nowrap px-3 py-2.5 text-xs"
+                                onClick={(e) => e.stopPropagation()}
+                              >
+                                <div className="flex items-center gap-1.5">
+                                  {isCommittee && (
+                                    <button
+                                      type="button"
+                                      onClick={() => openEditModal(entry)}
+                                      className="inline-flex items-center gap-1 rounded-sm border border-[#EBE6DF] bg-white px-2 py-1 text-[10px] font-medium text-[#6B6560] transition-colors hover:border-[#800020]/40 hover:text-[#800020]"
+                                      title={`Propose edit for ${entry.nameNl}`}
+                                    >
+                                      <Pencil className="h-3 w-3" />
+                                      <span>Edit</span>
+                                    </button>
+                                  )}
+                                  {isCommittee && (
+                                    <button
+                                      type="button"
+                                      onClick={() => openDeleteModal(entry)}
+                                      className="inline-flex items-center gap-1 rounded-sm border border-[#EBE6DF] bg-white px-2 py-1 text-[10px] font-medium text-[#6B6560] transition-colors hover:border-[#DC2626]/40 hover:text-[#DC2626]"
+                                      title={`Propose removal of ${entry.nameNl}`}
+                                    >
+                                      <Trash2 className="h-3 w-3" />
+                                      <span>Delete</span>
+                                    </button>
+                                  )}
+                                  {activeProposal && (
+                                    <button
+                                      type="button"
+                                      onClick={() => onOpenProposal(activeProposal.id)}
+                                      className="inline-flex items-center gap-1 rounded-sm border border-[#D97706]/40 bg-[#D97706]/10 px-2 py-1 text-[10px] font-semibold text-[#B45309] transition-colors hover:bg-[#D97706]/20"
+                                      title="Open active proposal"
+                                    >
+                                      <span>
+                                        Proposal (
+                                        {activeProposal.status === 'Draft'
+                                          ? 'Draft'
+                                          : 'In Review'}
+                                        )
+                                      </span>
+                                    </button>
+                                  )}
+                                </div>
+                              </td>
+                            )}
+                            <td className="py-2.5 pr-3 text-right">
+                              <ChevronRight className="inline-block h-4 w-4 text-[#A8A29E] transition-colors group-hover:text-[#800020]" />
+                            </td>
+                          </tr>
+                        );
+                      };
+
+                      return groupedEntries
+                        ? groupedEntries.map((group) => {
+                            const isCollapsed = collapsedGroups.has(group.key);
+                            return (
+                              <React.Fragment key={group.key}>
+                                <tr className="bg-[#FAF9F7]">
+                                  <td colSpan={colSpan} className="p-0">
+                                    <button
+                                      type="button"
+                                      onClick={() => toggleGroupCollapse(group.key)}
+                                      aria-expanded={!isCollapsed}
+                                      className="flex w-full items-center justify-between px-4 py-1.5 text-left transition-colors hover:bg-[#FAF9F7]/60"
+                                    >
+                                      <span className="inline-flex items-center gap-1.5 font-mono text-[10px] font-semibold uppercase tracking-wider text-[#1C1917]">
+                                        {isCollapsed ? (
+                                          <ChevronRight className="h-3.5 w-3.5 text-[#6B6560]" />
+                                        ) : (
+                                          <ChevronDown className="h-3.5 w-3.5 text-[#6B6560]" />
+                                        )}
+                                        <span>{group.label}</span>
+                                      </span>
+                                      <span className="font-mono text-[10px] tabular-nums text-[#6B6560]">
+                                        {group.rows.length}{' '}
+                                        {group.rows.length === 1
+                                          ? isSpell
+                                            ? 'spell'
+                                            : 'technique'
+                                          : isSpell
+                                          ? 'spells'
+                                          : 'techniques'}
+                                      </span>
+                                    </button>
+                                  </td>
+                                </tr>
+                                {!isCollapsed && group.rows.map(renderEntryRow)}
+                              </React.Fragment>
+                            );
+                          })
+                        : sortedEntries.map(renderEntryRow);
+                    })()}
                   </tbody>
                 </table>
               </div>
             )}
+
+            <TableHeaderContextMenu
+              menu={headerMenu}
+              sortState={sortState}
+              sortColumns={ABILITY_SORT_COLUMNS}
+              groupBy={groupBy}
+              groupOptions={ABILITY_GROUP_OPTIONS}
+              noneGroupValue="none"
+              onSetSort={setSortState}
+              onSetGroupBy={handleSetGroupBy}
+              onExpandAllGroups={() => setCollapsedGroups(new Set())}
+              onCollapseAllGroups={() => {
+                if (groupedEntries) {
+                  setCollapsedGroups(new Set(groupedEntries.map((g) => g.key)));
+                }
+              }}
+              onResetAll={() => {
+                setSortState(null);
+                handleSetGroupBy('none');
+              }}
+              onClose={() => setHeaderMenu(null)}
+            />
 
             {/* Spell / Technique Detail Modal */}
             {selectedEntry && (
