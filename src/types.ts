@@ -504,12 +504,17 @@ export interface AlchemyRecipe {
 }
 
 export interface CraftingMaterial {
+  itemId?: string;
+  code?: string;
+  status?: RuleStatus;
   name: string;
   rarity?: 'Common' | 'Scarce' | 'Rare' | null;
   inspirationCost: number;
   imbueCap: number;
   requiredSkill: string;
   skillId?: string;
+  notesNl?: string;
+  notesEn?: string;
 }
 
 export interface MundaneCraftRecipe {
@@ -612,6 +617,25 @@ export interface AlchemyRecipeSnapshot {
   tags: string[];
 }
 
+export interface CraftingMaterialSnapshot {
+  id: string;
+  code: string;
+  name: string;
+  rarity: CraftingMaterial['rarity'];
+  inspirationCost: number;
+  imbueCap: number;
+  requiredSkill: string;
+  skillId?: string | null;
+  notesNl: string;
+  notesEn: string;
+  category: RuleCategory;
+  version: string;
+  sectionRef?: string;
+  status: RuleStatus;
+  sortOrder: number;
+  tags: string[];
+}
+
 export interface CodexCanonSnapshot {
   schemaVersion: 1;
   exportedAt: string;
@@ -626,6 +650,7 @@ export interface CodexCanonSnapshot {
     gameSignals?: GameSignalSnapshot[];
     herbs?: HerbSnapshot[];
     alchemyRecipes?: AlchemyRecipeSnapshot[];
+    craftingMaterials?: CraftingMaterialSnapshot[];
   };
 }
 

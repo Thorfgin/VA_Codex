@@ -2,6 +2,7 @@ import { and, eq } from 'drizzle-orm';
 import type {
   AlchemyRecipe,
   CombatCall,
+  CraftingMaterial,
   GameSignal,
   HerbInfo,
   RuleCategory,
@@ -14,6 +15,7 @@ import {
   alchemyRecipeHerbsTable,
   alchemyRecipesTable,
   combatCallsTable,
+  craftingMaterialsTable,
   entityTagsTable,
   gameSignalsTable,
   herbsTable,
@@ -32,7 +34,7 @@ import {
   formatHerbRequirementList,
   parseHerbRequirementList,
 } from '../../src/data/alchemyRecipesSeed.js';
-import { getAlchemySkillId } from '../../src/data/skills.js';
+import { getAlchemySkillId, getCraftingSkillId } from '../../src/data/skills.js';
 import type { CodexDatabase } from './client.js';
 
 type DbExecutor = Pick<
@@ -236,6 +238,105 @@ export function parseRecipeMetaFromText(
   };
 }
 
+export function parseMaterialMetaFromText(
+  contentNl: string,
+  contentEn: string,
+  fallback?: Partial<{
+    rarity: CraftingMaterial['rarity'];
+    inspirationCost: number;
+    imbueCap: number;
+    requiredSkill: string;
+    skillId: string | null;
+  }>
+): {
+  rarity: NonNullable<CraftingMaterial['rarity']> | null;
+  inspirationCost: number;
+  imbueCap: number;
+  requiredSkill: string;
+  skillId: string | null;
+  notesNl: string;
+  notesEn: string;
+} {
+  const matLineMatch = contentNl.match(/^(?:Materiaal|Material):\s*(.+)$/im);
+  const rarityMatch = contentNl.match(
+    /^(?:Zeldzaamheid\s*\/\s*Rarity|Zeldzaamheid|Rarity):\s*(Common|Scarce|Rare|None|N\/A|—|-)?\s*$/im
+  );
+  const skillMatch = contentNl.match(/^(?:Vaardigheid|Required skill):\s*(.+)$/im);
+  const inspMatch = contentNl.match(
+    /^(?:Inspiratie\s*\/\s*eenheid|Inspiration\s*\/\s*unit):\s*([\d.,]+)/im
+  );
+  const capMatch = contentNl.match(
+    /^(?:Imbue Cap\s*\/\s*eenheid|Imbue Cap\s*\/\s*unit):\s*\+?(\d+)/im
+  );
+
+  const requiredSkill =
+    skillMatch?.[1]?.trim() ?? fallback?.requiredSkill ?? 'Elke crafting vaardigheid';
+
+  let rarity: NonNullable<CraftingMaterial['rarity']> | null;
+  if (rarityMatch) {
+    const raw = rarityMatch[1]?.trim().toLowerCase();
+    if (raw === 'common') rarity = 'Common';
+    else if (raw === 'scarce') rarity = 'Scarce';
+    else if (raw === 'rare') rarity = 'Rare';
+    else rarity = null;
+  } else if (fallback && 'rarity' in fallback && fallback.rarity !== undefined) {
+    rarity = fallback.rarity ?? null;
+  } else {
+    const tierMatch = requiredSkill.trim().match(/\b([ABC])$/);
+    rarity =
+      tierMatch?.[1] === 'A'
+        ? 'Common'
+        : tierMatch?.[1] === 'B'
+        ? 'Scarce'
+        : tierMatch?.[1] === 'C'
+        ? 'Rare'
+        : null;
+  }
+
+  let inspirationCost = fallback?.inspirationCost ?? 1;
+  if (inspMatch?.[1]) {
+    const parsedNum = Number(inspMatch[1].replace(',', '.'));
+    if (Number.isFinite(parsedNum) && parsedNum >= 0) {
+      inspirationCost = parsedNum;
+    }
+  }
+
+  let imbueCap = fallback?.imbueCap ?? 0;
+  if (capMatch?.[1]) {
+    const parsedCap = Number(capMatch[1]);
+    if (Number.isFinite(parsedCap) && parsedCap >= 0) {
+      imbueCap = Math.floor(parsedCap);
+    }
+  }
+
+  const skillId = getCraftingSkillId(requiredSkill) ?? fallback?.skillId ?? null;
+
+  const stripMeta = (text: string) =>
+    text
+      .replace(/^(?:Materiaal|Material):\s*.*\n?/gim, '')
+      .replace(/^(?:Zeldzaamheid\s*\/\s*Rarity|Zeldzaamheid|Rarity):\s*.*\n?/gim, '')
+      .replace(/^(?:Vaardigheid|Required skill):\s*.*\n?/gim, '')
+      .replace(/^(?:Inspiratie\s*\/\s*eenheid|Inspiration\s*\/\s*unit):\s*.*\n?/gim, '')
+      .replace(/^(?:Imbue Cap\s*\/\s*eenheid|Imbue Cap\s*\/\s*unit):\s*.*\n?/gim, '')
+      .replace(/^\s+/, '');
+
+  const hasMetaNl = Boolean(matLineMatch || rarityMatch || skillMatch || inspMatch || capMatch);
+  const hasMetaEn =
+    /^(?:Material|Rarity|Required skill|Inspiration\s*\/\s*unit|Imbue Cap\s*\/\s*unit):/im.test(
+      contentEn
+    );
+
+  return {
+    rarity,
+    inspirationCost,
+    imbueCap,
+    requiredSkill,
+    skillId,
+    notesNl: hasMetaNl ? stripMeta(contentNl) : contentNl,
+    notesEn: hasMetaEn ? stripMeta(contentEn) : contentEn,
+  };
+}
+
 export async function syncRecipeHerbs(
   db: DbExecutor,
   recipeId: string,
@@ -424,6 +525,7 @@ export interface LoadedDomainCatalog {
   gameSignals: GameSignal[];
   herbs: HerbInfo[];
   alchemyRecipes: AlchemyRecipe[];
+  craftingMaterials: CraftingMaterial[];
   entityTypeById: Map<string, DomainEntityType>;
   versionLabelById: Map<string, string>;
   rawRules: (typeof rulesTable.$inferSelect)[];
@@ -431,6 +533,7 @@ export interface LoadedDomainCatalog {
   rawSignals: (typeof gameSignalsTable.$inferSelect)[];
   rawHerbs: (typeof herbsTable.$inferSelect)[];
   rawRecipes: (typeof alchemyRecipesTable.$inferSelect)[];
+  rawMaterials: (typeof craftingMaterialsTable.$inferSelect)[];
   recipeHerbsById: Map<string, RecipeHerbIngredient[]>;
   tagsByEntity: Map<string, string[]>;
 }
@@ -444,6 +547,7 @@ export async function loadDomainCatalog(db: CodexDatabase): Promise<LoadedDomain
     herbRows,
     recipeRows,
     recipeHerbRows,
+    materialRows,
     tagRows,
     entityTagRows,
     voteRows,
@@ -455,6 +559,7 @@ export async function loadDomainCatalog(db: CodexDatabase): Promise<LoadedDomain
     db.select().from(herbsTable),
     db.select().from(alchemyRecipesTable),
     db.select().from(alchemyRecipeHerbsTable),
+    db.select().from(craftingMaterialsTable),
     db.select().from(tagsTable),
     db.select().from(entityTagsTable),
     db.select().from(reviewVotesTable),
@@ -669,6 +774,38 @@ export async function loadDomainCatalog(db: CodexDatabase): Promise<LoadedDomain
     };
   });
 
+  const sortedMaterials = materialRows
+    .slice()
+    .sort((a, b) => a.sortOrder - b.sortOrder || a.name.localeCompare(b.name));
+
+  const materialItems: RulesetItem[] = sortedMaterials.map((row) => {
+    entityTypeById.set(row.id, 'crafting_material');
+    const k = entityKey('crafting_material', row.id);
+    const votes = votesByEntity.get(k);
+    return {
+      id: row.id,
+      code: row.code,
+      titleNl: row.name,
+      titleEn: row.name,
+      category: row.categorySlug as RuleCategory,
+      itemKind: 'crafting_material',
+      sourceBook: row.sectionRef || 'Crafting Materials Reference V06',
+      importBatchId: row.importBatchId ?? undefined,
+      version: versionLabelById.get(row.versionId) ?? row.versionId,
+      status: row.status,
+      contentNl: row.notesNl,
+      contentEn: row.notesEn,
+      tags: tagsByEntity.get(k) ?? [],
+      updatedAt: formatDateOnly(row.updatedAt),
+      updatedBy: row.updatedByName,
+      createdById: row.createdById ?? undefined,
+      votesFor: votes?.votesFor ?? 0,
+      votesAgainst: votes?.votesAgainst ?? 0,
+      votesAbstain: votes?.votesAbstain ?? 0,
+      votedBy: votes?.votedBy ?? {},
+    };
+  });
+
   // Only show the canonical published baseline (or latest non-draft) in the reference tables;
   // Draft / Under Review proposals are attached via inspectableItems in the UI.
   const combatCalls: CombatCall[] = sortedCalls
@@ -729,12 +866,36 @@ export async function loadDomainCatalog(db: CodexDatabase): Promise<LoadedDomain
       effectEn: row.effectEn,
     }));
 
+  const craftingMaterials: CraftingMaterial[] = sortedMaterials
+    .filter((row) => row.status === 'Published')
+    .map((row) => ({
+      itemId: row.id,
+      code: row.code,
+      status: row.status,
+      name: row.name,
+      rarity: row.rarity ?? null,
+      inspirationCost: Number(row.inspirationCost),
+      imbueCap: row.imbueCap,
+      requiredSkill: row.requiredSkill,
+      skillId: row.skillId ?? undefined,
+      notesNl: row.notesNl,
+      notesEn: row.notesEn,
+    }));
+
   return {
-    items: [...ruleItems, ...callItems, ...signalItems, ...herbItems, ...recipeItems],
+    items: [
+      ...ruleItems,
+      ...callItems,
+      ...signalItems,
+      ...herbItems,
+      ...recipeItems,
+      ...materialItems,
+    ],
     combatCalls,
     gameSignals,
     herbs,
     alchemyRecipes,
+    craftingMaterials,
     entityTypeById,
     versionLabelById,
     rawRules: ruleRows,
@@ -742,6 +903,7 @@ export async function loadDomainCatalog(db: CodexDatabase): Promise<LoadedDomain
     rawSignals: sortedSignals,
     rawHerbs: sortedHerbs,
     rawRecipes: sortedRecipes,
+    rawMaterials: sortedMaterials,
     recipeHerbsById,
     tagsByEntity,
   };
@@ -756,6 +918,7 @@ export interface LocatedDomainEntity {
   signalRow?: typeof gameSignalsTable.$inferSelect;
   herbRow?: typeof herbsTable.$inferSelect;
   recipeRow?: typeof alchemyRecipesTable.$inferSelect;
+  materialRow?: typeof craftingMaterialsTable.$inferSelect;
   recipeIngredients?: RecipeHerbIngredient[];
 }
 
@@ -798,6 +961,12 @@ export async function findDomainEntityById(
         }
       : null;
   }
+  if (entityType === 'crafting_material') {
+    const materialRow = catalog.rawMaterials.find((m) => m.id === id);
+    return materialRow
+      ? { entityType, id, item, versionId: materialRow.versionId, materialRow }
+      : null;
+  }
   const ruleRow = catalog.rawRules.find((r) => r.id === id);
   return ruleRow ? { entityType: 'rule', id, item, versionId: ruleRow.versionId } : null;
 }
@@ -830,6 +999,11 @@ export async function updateDomainStatus(
       .update(alchemyRecipesTable)
       .set({ status, updatedByName, updatedAt: now })
       .where(eq(alchemyRecipesTable.id, id));
+  } else if (entityType === 'crafting_material') {
+    await db
+      .update(craftingMaterialsTable)
+      .set({ status, updatedByName, updatedAt: now })
+      .where(eq(craftingMaterialsTable.id, id));
   } else {
     await db
       .update(rulesTable)
@@ -851,6 +1025,8 @@ export async function deleteDomainEntity(
     await db.delete(herbsTable).where(eq(herbsTable.id, id));
   } else if (entityType === 'alchemy_recipe') {
     await db.delete(alchemyRecipesTable).where(eq(alchemyRecipesTable.id, id));
+  } else if (entityType === 'crafting_material') {
+    await db.delete(craftingMaterialsTable).where(eq(craftingMaterialsTable.id, id));
   } else {
     await db.delete(rulesTable).where(eq(rulesTable.id, id));
   }

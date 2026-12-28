@@ -12,6 +12,7 @@ import {
   CodexCanonSnapshot,
   CombatCall,
   CombatCallSnapshot,
+  CraftingMaterialSnapshot,
   GameSignalSnapshot,
   HerbInfo,
   HerbSnapshot,
@@ -27,6 +28,7 @@ import {
 import {
   alchemyRecipesTable,
   combatCallsTable,
+  craftingMaterialsTable,
   gameSignalsTable,
   herbsTable,
   importBatchesTable,
@@ -40,13 +42,14 @@ import {
   inferEntityType,
 } from '../../src/data/callsSignalsSeed.js';
 import { ALCHEMY_SKILL_NAMES } from '../../src/data/alchemyRecipesSeed.js';
-import { getAlchemySkillId } from '../../src/data/skills.js';
+import { getAlchemySkillId, getCraftingSkillId } from '../../src/data/skills.js';
 import type { CodexDatabase } from '../db/client.js';
 import {
   formatDateOnly,
   loadDomainCatalog,
   parseCallMetaFromText,
   parseHerbMetaFromText,
+  parseMaterialMetaFromText,
   parseRecipeMetaFromText,
   parseSignalMetaFromText,
   resolveVersionId,
@@ -170,6 +173,27 @@ export async function buildCanonSnapshot(
       tags: catalog.tagsByEntity.get(`alchemy_recipe::${r.id}`) ?? [],
     }));
 
+  const craftingMaterials: CraftingMaterialSnapshot[] = catalog.rawMaterials
+    .filter((m) => filterStatus(m.status))
+    .map((m) => ({
+      id: m.id,
+      code: m.code,
+      name: m.name,
+      rarity: m.rarity ?? null,
+      inspirationCost: Number(m.inspirationCost),
+      imbueCap: m.imbueCap,
+      requiredSkill: m.requiredSkill,
+      skillId: m.skillId ?? null,
+      notesNl: m.notesNl,
+      notesEn: m.notesEn,
+      category: m.categorySlug as RuleCategory,
+      version: catalog.versionLabelById.get(m.versionId) ?? m.versionId,
+      sectionRef: m.sectionRef ?? undefined,
+      status: m.status,
+      sortOrder: m.sortOrder,
+      tags: catalog.tagsByEntity.get(`crafting_material::${m.id}`) ?? [],
+    }));
+
   return {
     schemaVersion: 1,
     exportedAt: new Date().toISOString(),
@@ -212,6 +236,7 @@ export async function buildCanonSnapshot(
       gameSignals,
       herbs,
       alchemyRecipes,
+      craftingMaterials,
     },
   };
 }
@@ -242,12 +267,18 @@ export function validateCanonSnapshotPayload(
   const rawSignals = Array.isArray(data['gameSignals']) ? data['gameSignals'] : [];
   const rawHerbs = Array.isArray(data['herbs']) ? data['herbs'] : [];
   const rawRecipes = Array.isArray(data['alchemyRecipes']) ? data['alchemyRecipes'] : [];
+  const rawMaterials = Array.isArray(data['craftingMaterials']) ? data['craftingMaterials'] : [];
 
   if (
     rawRoles.length > MAX_META_ROWS ||
     rawVersions.length > MAX_META_ROWS ||
     rawChangelogs.length > MAX_META_ROWS ||
-    rawItems.length + rawCalls.length + rawSignals.length + rawHerbs.length + rawRecipes.length >
+    rawItems.length +
+      rawCalls.length +
+      rawSignals.length +
+      rawHerbs.length +
+      rawRecipes.length +
+      rawMaterials.length >
       MAX_ITEMS
   ) {
     return { ok: false, error: 'Snapshot exceeds maximum allowed record limits.' };
@@ -555,6 +586,52 @@ export function validateCanonSnapshotPayload(
     });
   }
 
+  const craftingMaterials: CraftingMaterialSnapshot[] = [];
+  for (const entry of rawMaterials) {
+    if (!entry || typeof entry !== 'object') continue;
+    const m = entry as Record<string, unknown>;
+    const id = asNonEmptyString(m['id']);
+    const code = asNonEmptyString(m['code']);
+    const name = asNonEmptyString(m['name']);
+    const category = asNonEmptyString(m['category']) as RuleCategory;
+    const requiredSkill = asNonEmptyString(m['requiredSkill'], 'Elke crafting vaardigheid');
+    const rarityRaw = m['rarity'];
+    const rarity: CraftingMaterialSnapshot['rarity'] =
+      rarityRaw === 'Common' || rarityRaw === 'Scarce' || rarityRaw === 'Rare'
+        ? rarityRaw
+        : null;
+    const inspRaw = m['inspirationCost'];
+    const inspirationCost =
+      typeof inspRaw === 'number' && Number.isFinite(inspRaw) && inspRaw >= 0 ? inspRaw : 0;
+    const capRaw = m['imbueCap'];
+    const imbueCap =
+      typeof capRaw === 'number' && Number.isFinite(capRaw) && capRaw >= 0
+        ? Math.floor(capRaw)
+        : 0;
+    if (!id || !code || !name || !ALL_RULE_CATEGORIES.includes(category)) continue;
+    craftingMaterials.push({
+      id,
+      code,
+      name,
+      rarity,
+      inspirationCost,
+      imbueCap,
+      requiredSkill,
+      skillId: asNonEmptyString(m['skillId']) || getCraftingSkillId(requiredSkill) || null,
+      notesNl: typeof m['notesNl'] === 'string' ? m['notesNl'] : '',
+      notesEn: typeof m['notesEn'] === 'string' ? m['notesEn'] : '',
+      category,
+      version: asNonEmptyString(m['version'], 'V06') || 'V06',
+      sectionRef: asNonEmptyString(m['sectionRef']) || undefined,
+      status: ALL_RULE_STATUSES.includes(m['status'] as RuleStatus)
+        ? (m['status'] as RuleStatus)
+        : 'Draft',
+      sortOrder:
+        typeof m['sortOrder'] === 'number' && Number.isFinite(m['sortOrder']) ? m['sortOrder'] : 0,
+      tags: asStringArray(m['tags']),
+    });
+  }
+
   return {
     ok: true,
     snapshot: {
@@ -571,6 +648,7 @@ export function validateCanonSnapshotPayload(
         ...(gameSignals.length > 0 ? { gameSignals } : {}),
         ...(herbs.length > 0 ? { herbs } : {}),
         ...(alchemyRecipes.length > 0 ? { alchemyRecipes } : {}),
+        ...(craftingMaterials.length > 0 ? { craftingMaterials } : {}),
       },
     },
   };
@@ -639,6 +717,13 @@ export async function applyCanonSnapshot(
       r,
     ])
   );
+  const materialById = new Map(catalog.rawMaterials.map((m) => [m.id, m]));
+  const materialByKey = new Map(
+    catalog.rawMaterials.map((m) => [
+      codeVersionKey(m.code, catalog.versionLabelById.get(m.versionId) ?? m.versionId),
+      m,
+    ])
+  );
 
   // Merge standalone domain arrays + any legacy items[] routed by entityType
   const incomingRules: RulesetItem[] = [];
@@ -646,6 +731,9 @@ export async function applyCanonSnapshot(
   const incomingSignals: GameSignalSnapshot[] = [...(snapshot.data.gameSignals ?? [])];
   const incomingHerbs: HerbSnapshot[] = [...(snapshot.data.herbs ?? [])];
   const incomingRecipes: AlchemyRecipeSnapshot[] = [...(snapshot.data.alchemyRecipes ?? [])];
+  const incomingMaterials: CraftingMaterialSnapshot[] = [
+    ...(snapshot.data.craftingMaterials ?? []),
+  ];
 
   for (const item of snapshot.data.items) {
     const et = inferEntityType(item.code, item.itemKind);
@@ -728,6 +816,28 @@ export async function applyCanonSnapshot(
         sortOrder: 0,
         tags: item.tags,
       });
+    } else if (et === 'crafting_material') {
+      const parsed = parseMaterialMetaFromText(item.contentNl, item.contentEn);
+      incomingMaterials.push({
+        id: item.id,
+        code: item.code,
+        name:
+          item.titleNl.replace(/^(?:Nieuw Materiaal|Materiaal):\s*/i, '').trim() ||
+          item.titleNl,
+        rarity: parsed.rarity,
+        inspirationCost: parsed.inspirationCost,
+        imbueCap: parsed.imbueCap,
+        requiredSkill: parsed.requiredSkill,
+        skillId: parsed.skillId,
+        notesNl: parsed.notesNl,
+        notesEn: parsed.notesEn,
+        category: item.category,
+        version: item.version,
+        sectionRef: item.sourceBook,
+        status: 'Draft',
+        sortOrder: 0,
+        tags: item.tags,
+      });
     } else {
       incomingRules.push(item);
     }
@@ -793,6 +903,13 @@ export async function applyCanonSnapshot(
   }
   for (const rec of incomingRecipes) {
     const match = recipeById.get(rec.id) ?? recipeByKey.get(codeVersionKey(rec.code, rec.version));
+    if (!match) summary.itemsAdded += 1;
+    else if (mode === 'upsert') summary.itemsUpdated += 1;
+    else summary.itemsSkipped += 1;
+  }
+  for (const mat of incomingMaterials) {
+    const match =
+      materialById.get(mat.id) ?? materialByKey.get(codeVersionKey(mat.code, mat.version));
     if (!match) summary.itemsAdded += 1;
     else if (mode === 'upsert') summary.itemsUpdated += 1;
     else summary.itemsSkipped += 1;
@@ -897,7 +1014,13 @@ export async function applyCanonSnapshot(
     }
 
     const recordRev = async (
-      entityType: 'rule' | 'combat_call' | 'game_signal' | 'herb' | 'alchemy_recipe',
+      entityType:
+        | 'rule'
+        | 'combat_call'
+        | 'game_signal'
+        | 'herb'
+        | 'alchemy_recipe'
+        | 'crafting_material',
       entityId: string,
       code: string,
       title: string,
@@ -1251,6 +1374,101 @@ export async function applyCanonSnapshot(
             titleEn: match.name,
             contentNl: match.effectNl,
             contentEn: match.effectEn,
+            status: match.status,
+          }
+        );
+      }
+    }
+
+    // Apply Crafting Materials (always land as Draft)
+    for (const mat of incomingMaterials) {
+      const match =
+        materialById.get(mat.id) ?? materialByKey.get(codeVersionKey(mat.code, mat.version));
+      const versionId = await resolveVersionId(tx, mat.version);
+      const nextInspirationCost =
+        typeof mat.inspirationCost === 'number' &&
+        Number.isFinite(mat.inspirationCost) &&
+        mat.inspirationCost >= 0
+          ? mat.inspirationCost
+          : 0;
+      const nextImbueCap = Math.max(0, Math.floor(mat.imbueCap || 0));
+      const nextSkillId = mat.skillId ?? getCraftingSkillId(mat.requiredSkill) ?? null;
+      if (!match) {
+        await tx
+          .insert(craftingMaterialsTable)
+          .values({
+            id: mat.id,
+            code: mat.code,
+            name: mat.name,
+            rarity: mat.rarity ?? null,
+            inspirationCost: nextInspirationCost,
+            imbueCap: nextImbueCap,
+            requiredSkill: mat.requiredSkill,
+            skillId: nextSkillId,
+            notesNl: mat.notesNl,
+            notesEn: mat.notesEn,
+            categorySlug: mat.category,
+            versionId,
+            sectionRef: mat.sectionRef ?? null,
+            status: 'Draft',
+            sortOrder: mat.sortOrder,
+            importBatchId,
+            createdById: actor.id,
+            updatedByName: actor.name,
+          })
+          .onConflictDoNothing();
+        await syncEntityTags(tx, 'crafting_material', mat.id, mat.tags);
+        await recordRev(
+          'crafting_material',
+          mat.id,
+          mat.code,
+          mat.name,
+          versionId,
+          mat.version,
+          false,
+          null,
+          mat.notesNl,
+          null
+        );
+      } else if (mode === 'upsert') {
+        await tx
+          .update(craftingMaterialsTable)
+          .set({
+            code: mat.code,
+            name: mat.name,
+            rarity: mat.rarity ?? null,
+            inspirationCost: nextInspirationCost,
+            imbueCap: nextImbueCap,
+            requiredSkill: mat.requiredSkill,
+            skillId: nextSkillId,
+            notesNl: mat.notesNl,
+            notesEn: mat.notesEn,
+            categorySlug: mat.category,
+            versionId,
+            sectionRef: mat.sectionRef ?? match.sectionRef,
+            status: 'Draft',
+            sortOrder: mat.sortOrder,
+            importBatchId,
+            updatedByName: actor.name,
+            updatedAt: new Date(),
+          })
+          .where(eq(craftingMaterialsTable.id, match.id));
+        await syncEntityTags(tx, 'crafting_material', match.id, mat.tags);
+        await recordRev(
+          'crafting_material',
+          match.id,
+          mat.code,
+          mat.name,
+          versionId,
+          mat.version,
+          true,
+          match.notesNl,
+          mat.notesNl,
+          {
+            titleNl: match.name,
+            titleEn: match.name,
+            contentNl: match.notesNl,
+            contentEn: match.notesEn,
             status: match.status,
           }
         );

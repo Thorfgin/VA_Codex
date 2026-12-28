@@ -24,6 +24,7 @@ import {
 import {
   ALCHEMY_RECIPES,
   COMBAT_CALLS,
+  CRAFTING_MATERIALS,
   GAME_SIGNALS,
   HERBS_DATA,
   INITIAL_ITEM_REVISIONS,
@@ -36,6 +37,7 @@ import {
   alchemyRecipesTable,
   combatCallsTable,
   committeeCommentsTable,
+  craftingMaterialsTable,
   gameSignalsTable,
   herbsTable,
   itemRevisionsTable,
@@ -52,7 +54,9 @@ import { CodexDatabase, getDb, getPool, isDatabaseConfigured } from './db/client
 import {
   ensureSchemaAndSeed,
   getAdminBootstrapEmail,
+  getMaintenanceStatus,
   syncMissingBundledCanon,
+  withMaintenance,
 } from './db/init.js';
 import {
   hasValidSchemaInspectorToken,
@@ -68,6 +72,7 @@ import {
   loadUsersWithRoles,
   parseCallMetaFromText,
   parseHerbMetaFromText,
+  parseMaterialMetaFromText,
   parseRecipeMetaFromText,
   parseSignalMetaFromText,
   resolveVersionId,
@@ -245,6 +250,22 @@ export function createApp() {
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '5mb' }));
   app.use(cookieParser());
+
+  // ------------------------------------------------------------------
+  // Lightweight Status / Maintenance Polling Endpoint (Never Mutates DB)
+  // ------------------------------------------------------------------
+  app.get('/api/status', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const maintenance = getMaintenanceStatus();
+    res.json({
+      ok: true,
+      maintenance: maintenance.active,
+      message: maintenance.message,
+      startedAt: maintenance.startedAt,
+      dbConfigured: isDatabaseConfigured(),
+      authProviders: listAuthProviders(),
+    });
+  });
 
   // ------------------------------------------------------------------
   // Auth Provider Discovery & OAuth Flow
@@ -599,6 +620,7 @@ export function createApp() {
         gameSignals: GAME_SIGNALS,
         herbs: HERBS_DATA,
         alchemyRecipes: ALCHEMY_RECIPES,
+        craftingMaterials: CRAFTING_MATERIALS,
         comments: [],
         revisions: [],
         users: [],
@@ -693,13 +715,20 @@ export function createApp() {
         gameSignals: catalog.gameSignals,
         herbs: catalog.herbs,
         alchemyRecipes: catalog.alchemyRecipes,
+        craftingMaterials: catalog.craftingMaterials,
         comments: visibleComments,
         revisions: visibleRevisions,
         users: visibleUsers,
       });
     } catch (err) {
       console.error('Bootstrap error:', err);
-      res.status(500).json({ error: 'Failed to load Codex state.' });
+      const maintenance = getMaintenanceStatus();
+      res.status(503).json({
+        maintenance: true,
+        error:
+          maintenance.message ||
+          'Codex is temporarily updating its database. This page will reload automatically when ready.',
+      });
     }
   });
 
@@ -755,6 +784,8 @@ export function createApp() {
         ? 'herb'
         : entityType === 'alchemy_recipe'
         ? 'alc'
+        : entityType === 'crafting_material'
+        ? 'mat'
         : 'rule';
     const id = `${idPrefix}-${crypto.randomUUID().slice(0, 12)}`;
     const versionId = await resolveVersionId(ctx.db, versionLabel);
@@ -856,6 +887,31 @@ export function createApp() {
         updatedAt: now,
       });
       await syncRecipeHerbs(ctx.db, id, parsed.ingredients);
+    } else if (entityType === 'crafting_material') {
+      const parsed = parseMaterialMetaFromText(contentNl, contentEn);
+      storedContentNl = parsed.notesNl;
+      storedContentEn = parsed.notesEn;
+      await ctx.db.insert(craftingMaterialsTable).values({
+        id,
+        code,
+        name: titleNl.replace(/^(?:Nieuw Materiaal|Materiaal):\s*/i, '').trim() || titleNl,
+        rarity: parsed.rarity,
+        inspirationCost: parsed.inspirationCost,
+        imbueCap: parsed.imbueCap,
+        requiredSkill: parsed.requiredSkill,
+        skillId: parsed.skillId,
+        notesNl: storedContentNl,
+        notesEn: storedContentEn,
+        categorySlug: category,
+        versionId,
+        sectionRef,
+        status: 'Draft',
+        sortOrder: 999,
+        createdById: ctx.user.id,
+        updatedByName: ctx.user.name,
+        createdAt: now,
+        updatedAt: now,
+      });
     } else {
       await ctx.db.insert(rulesTable).values({
         id,
@@ -1078,6 +1134,31 @@ export function createApp() {
         })
         .where(eq(alchemyRecipesTable.id, itemId));
       await syncRecipeHerbs(ctx.db, itemId, parsed.ingredients);
+    } else if (entityType === 'crafting_material') {
+      const parsed = parseMaterialMetaFromText(nextContentNl, nextContentEn, {
+        rarity: located.materialRow?.rarity ?? null,
+        inspirationCost: located.materialRow?.inspirationCost,
+        imbueCap: located.materialRow?.imbueCap,
+        requiredSkill: located.materialRow?.requiredSkill,
+        skillId: located.materialRow?.skillId ?? null,
+      });
+      await ctx.db
+        .update(craftingMaterialsTable)
+        .set({
+          name: nextTitleNl.replace(/^(?:Nieuw Materiaal|Materiaal):\s*/i, '').trim() || nextTitleNl,
+          rarity: parsed.rarity,
+          inspirationCost: parsed.inspirationCost,
+          imbueCap: parsed.imbueCap,
+          requiredSkill: parsed.requiredSkill,
+          skillId: parsed.skillId,
+          notesNl: parsed.notesNl,
+          notesEn: parsed.notesEn,
+          categorySlug: nextCategory,
+          sectionRef: nextSectionRef,
+          updatedAt: now,
+          updatedByName: ctx.user.name,
+        })
+        .where(eq(craftingMaterialsTable.id, itemId));
     } else {
       await ctx.db
         .update(rulesTable)
@@ -1603,6 +1684,18 @@ export function createApp() {
           updatedByName: ctx.user.name,
         })
         .where(eq(alchemyRecipesTable.id, targetRevRow.entityId));
+    } else if (entityType === 'crafting_material') {
+      await ctx.db
+        .update(craftingMaterialsTable)
+        .set({
+          ...(snap.titleNl !== undefined ? { name: snap.titleNl } : {}),
+          ...(snap.contentNl !== undefined ? { notesNl: snap.contentNl } : {}),
+          ...(snap.contentEn !== undefined ? { notesEn: snap.contentEn } : {}),
+          ...(snap.status !== undefined ? { status: snap.status } : {}),
+          updatedAt: now,
+          updatedByName: ctx.user.name,
+        })
+        .where(eq(craftingMaterialsTable.id, targetRevRow.entityId));
     } else {
       await ctx.db
         .update(rulesTable)
@@ -1979,12 +2072,23 @@ export function createApp() {
       return;
     }
 
-    const summary = await applyCanonSnapshot(ctx.db, validated.snapshot, {
-      mode,
-      dryRun,
-      actor: ctx.user,
-      batchLabel,
-    });
+    const summary = dryRun
+      ? await applyCanonSnapshot(ctx.db, validated.snapshot, {
+          mode,
+          dryRun,
+          actor: ctx.user,
+          batchLabel,
+        })
+      : await withMaintenance(
+          'Applying a ruleset update. This page will reload automatically when ready.',
+          () =>
+            applyCanonSnapshot(ctx.db, validated.snapshot, {
+              mode,
+              dryRun,
+              actor: ctx.user,
+              batchLabel,
+            })
+        );
     res.json({ ok: true, summary });
   });
 

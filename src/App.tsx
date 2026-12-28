@@ -3,6 +3,7 @@ import {
   AlchemyRecipe,
   CombatCall,
   CommitteeComment,
+  CraftingMaterial,
   DEFAULT_ROLE_DEFINITIONS,
   GameSignal,
   HerbInfo,
@@ -27,6 +28,7 @@ import {
 import {
   ALCHEMY_RECIPES,
   COMBAT_CALLS,
+  CRAFTING_MATERIALS,
   GAME_SIGNALS,
   HERBS_DATA,
   INITIAL_ITEM_REVISIONS,
@@ -46,6 +48,7 @@ import {
   PendingAuthNotice,
 } from './components/AuthModal';
 import { PublishPdfModal } from './components/PublishPdfModal';
+import { MaintenancePage } from './components/MaintenancePage';
 import { LegalPages, LegalPageType } from './components/LegalPages';
 import { VaCrestLogo } from './components/VaCrestLogo';
 import { isDeletionProposal, resolveProposalBaseline } from './utils/wordDiff';
@@ -70,6 +73,7 @@ interface AppState {
   gameSignals: GameSignal[];
   herbs: HerbInfo[];
   alchemyRecipes: AlchemyRecipe[];
+  craftingMaterials: CraftingMaterial[];
   comments: CommitteeComment[];
   revisions: ItemRevision[];
   roleDefinitions: RoleDefinition[];
@@ -97,6 +101,7 @@ function createInitialState(): AppState {
     gameSignals: GAME_SIGNALS,
     herbs: HERBS_DATA,
     alchemyRecipes: ALCHEMY_RECIPES,
+    craftingMaterials: CRAFTING_MATERIALS,
     comments: [],
     revisions: [],
     roleDefinitions: DEFAULT_ROLE_DEFINITIONS,
@@ -111,6 +116,11 @@ export default function App() {
   const [openCreateSignal, setOpenCreateSignal] = useState(0);
   const [isAuthOpen, setIsAuthOpen] = useState(false);
   const [isPdfOpen, setIsPdfOpen] = useState(false);
+  const [isBootstrapping, setIsBootstrapping] = useState(true);
+  const [maintenance, setMaintenance] = useState<{
+    active: boolean;
+    message: string | null;
+  } | null>(null);
   const [bootstrapError, setBootstrapError] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [legalPage, setLegalPage] = useState<LegalPageType | null>(() =>
@@ -160,21 +170,70 @@ export default function App() {
   const notify = useCallback((message: string) => setToast(message), []);
 
   const refreshBootstrap = useCallback(async (): Promise<AppState | null> => {
+    const enterMaintenance = (msg?: string | null) => {
+      setIsAuthOpen(false);
+      setMaintenance({
+        active: true,
+        message:
+          msg ||
+          'Backend and database updates are currently running. This page will automatically reload as soon as everything is ready.',
+      });
+    };
+
+    const statusTimer = window.setTimeout(async () => {
+      try {
+        const statusRes = await fetch('/api/status', {
+          cache: 'no-store',
+          credentials: 'include',
+        });
+        if (!statusRes.ok) return;
+        const ct = statusRes.headers.get('content-type') || '';
+        if (!ct.includes('application/json')) return;
+        const statusData = (await statusRes.json()) as {
+          maintenance?: boolean;
+          message?: string | null;
+        };
+        if (statusData.maintenance) {
+          enterMaintenance(statusData.message);
+        }
+      } catch {
+        // Ignore transient status poll failure while bootstrap finishes
+      }
+    }, 1200);
+
     try {
-      const response = await fetch('/api/bootstrap', { credentials: 'include' });
+      const response = await fetch('/api/bootstrap', {
+        cache: 'no-store',
+        credentials: 'include',
+      });
+      window.clearTimeout(statusTimer);
       const contentType = response.headers.get('content-type') || '';
       if (!response.ok || !contentType.includes('application/json')) {
         const errBody = contentType.includes('application/json')
-          ? ((await response.json().catch(() => ({}))) as { error?: string })
+          ? ((await response.json().catch(() => ({}))) as {
+              error?: string;
+              maintenance?: boolean;
+            })
           : null;
+        if (
+          errBody?.maintenance ||
+          response.status === 502 ||
+          response.status === 503 ||
+          response.status === 504 ||
+          !contentType.includes('application/json')
+        ) {
+          enterMaintenance(errBody?.error);
+          return null;
+        }
         setBootstrapError(
           errBody?.error ||
-            `Backend API responded with HTTP ${response.status}. Check Vercel Deployment Logs.`
+            'Codex could not load right now. Please try again in a moment.'
         );
         return null;
       }
       const data = (await response.json()) as Partial<AppState>;
       setBootstrapError(null);
+      setMaintenance(null);
       const nextState: AppState = {
         dbConfigured: Boolean(data.dbConfigured),
         authProviders: Array.isArray(data.authProviders)
@@ -196,6 +255,9 @@ export default function App() {
         gameSignals: Array.isArray(data.gameSignals) ? data.gameSignals : GAME_SIGNALS,
         herbs: Array.isArray(data.herbs) ? data.herbs : HERBS_DATA,
         alchemyRecipes: Array.isArray(data.alchemyRecipes) ? data.alchemyRecipes : ALCHEMY_RECIPES,
+        craftingMaterials: Array.isArray(data.craftingMaterials)
+          ? data.craftingMaterials
+          : CRAFTING_MATERIALS,
         comments: Array.isArray(data.comments) ? data.comments : [],
         revisions: Array.isArray(data.revisions) ? data.revisions : [],
         roleDefinitions:
@@ -209,8 +271,11 @@ export default function App() {
       }
       return nextState;
     } catch {
-      setBootstrapError('Could not reach /api/bootstrap. Check that the API server is running.');
+      window.clearTimeout(statusTimer);
+      enterMaintenance();
       return null;
+    } finally {
+      setIsBootstrapping(false);
     }
   }, []);
 
@@ -998,6 +1063,15 @@ export default function App() {
     setActiveTab('committee');
   };
 
+  if (maintenance?.active) {
+    return (
+      <MaintenancePage
+        message={maintenance.message}
+        onRecovered={() => window.location.reload()}
+      />
+    );
+  }
+
   return (
     <div className="flex min-h-screen flex-col bg-white font-sans text-[#444444]">
       <Navbar
@@ -1054,6 +1128,7 @@ export default function App() {
                 gameSignals={state.gameSignals}
                 herbs={state.herbs}
                 alchemyRecipes={state.alchemyRecipes}
+                craftingMaterials={state.craftingMaterials}
                 revisions={state.revisions}
                 currentUser={currentUser}
                 roleDefinitions={state.roleDefinitions}
@@ -1188,6 +1263,7 @@ export default function App() {
       <AuthModal
         isOpen={isAuthOpen}
         onClose={() => setIsAuthOpen(false)}
+        isLoading={isBootstrapping}
         dbConfigured={state.dbConfigured}
         authProviders={state.authProviders}
         apiError={bootstrapError}

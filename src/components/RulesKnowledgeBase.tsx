@@ -56,6 +56,7 @@ import {
 import {
   AlchemyRecipe,
   CombatCall,
+  CraftingMaterial,
   GameSignal,
   HerbInfo,
   ItemRevision,
@@ -138,6 +139,7 @@ interface RulesKnowledgeBaseProps {
   gameSignals?: GameSignal[];
   herbs?: HerbInfo[];
   alchemyRecipes?: AlchemyRecipe[];
+  craftingMaterials?: CraftingMaterial[];
   revisions?: ItemRevision[];
   currentUser: User | null;
   roleDefinitions?: RoleDefinition[];
@@ -441,10 +443,14 @@ function findSpecificRuleItem(
   );
 }
 
-function recipeUsesMaterial(cost: string, materialName: string): boolean {
+function recipeUsesMaterial(
+  cost: string,
+  materialName: string,
+  materialsList: CraftingMaterial[] = CRAFTING_MATERIALS
+): boolean {
   let cleaned = cost.toLowerCase();
   const target = materialName.toLowerCase();
-  for (const other of CRAFTING_MATERIALS) {
+  for (const other of materialsList) {
     const otherLower = other.name.toLowerCase();
     if (otherLower !== target && otherLower.includes(target)) {
       const otherEscaped = otherLower.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -461,6 +467,7 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
   gameSignals = GAME_SIGNALS,
   herbs = HERBS_DATA,
   alchemyRecipes = ALCHEMY_RECIPES,
+  craftingMaterials = CRAFTING_MATERIALS,
   revisions = [],
   currentUser,
   roleDefinitions,
@@ -940,7 +947,9 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
   const [craftRecipeBook, setCraftRecipeBook] = useState<'All' | string>('All');
   const [craftRecipeTier, setCraftRecipeTier] = useState<'All' | 'A' | 'B' | 'C'>('All');
   const [masterCraftItems, setMasterCraftItems] = useState<Record<string, number>>({});
-  const [calcMaterialName, setCalcMaterialName] = useState<string>(CRAFTING_MATERIALS[0].name);
+  const [calcMaterialName, setCalcMaterialName] = useState<string>(
+    craftingMaterials[0]?.name ?? CRAFTING_MATERIALS[0].name
+  );
   const [calcMaterialQty, setCalcMaterialQty] = useState<number>(1);
   const [imbueSearch, setImbueSearch] = useState('');
   const [imbueTypeFilter, setImbueTypeFilter] = useState<'All' | 'Rune' | 'Glyph' | 'Both'>('All');
@@ -1186,7 +1195,9 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
   const [craftItemCost, setCraftItemCost] = useState('');
   const [craftItemEffectNl, setCraftItemEffectNl] = useState('');
   const [craftItemEffectEn, setCraftItemEffectEn] = useState('');
-  const [craftInsertMatName, setCraftInsertMatName] = useState<string>(CRAFTING_MATERIALS[0].name);
+  const [craftInsertMatName, setCraftInsertMatName] = useState<string>(
+    craftingMaterials[0]?.name ?? CRAFTING_MATERIALS[0].name
+  );
   const [craftInsertMatQty, setCraftInsertMatQty] = useState<number>(1);
 
   const craftModalRequiredSkill = useMemo(() => {
@@ -1206,12 +1217,12 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
 
   const sortedInsertMaterials = useMemo(() => {
     const targetSkill = `${craftItemSkill} ${craftItemTier}`.toLowerCase();
-    return [...CRAFTING_MATERIALS].sort((a, b) => {
+    return [...craftingMaterials].sort((a, b) => {
       const aMatch = a.requiredSkill.toLowerCase() === targetSkill ? 0 : 1;
       const bMatch = b.requiredSkill.toLowerCase() === targetSkill ? 0 : 1;
       return aMatch - bMatch;
     });
-  }, [craftItemSkill, craftItemTier]);
+  }, [craftingMaterials, craftItemSkill, craftItemTier]);
 
   const openNewMaterialModal = () => {
     const defaultSkill =
@@ -1236,7 +1247,7 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
     setCraftMatCodeTouched(false);
   };
 
-  const openEditMaterialModal = (mat: (typeof CRAFTING_MATERIALS)[number]) => {
+  const openEditMaterialModal = (mat: CraftingMaterial) => {
     const book = parseCraftBook(mat.requiredSkill);
     const tier = parseCraftTier(mat.requiredSkill);
     setCraftingModal({ mode: 'material', isNew: false, targetName: mat.name });
@@ -1247,9 +1258,9 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
     setCraftMatRarity(mat.rarity ?? (tier === 'A' ? 'Common' : tier === 'B' ? 'Scarce' : tier === 'C' ? 'Rare' : 'Common'));
     setCraftMatInsp(String(mat.inspirationCost));
     setCraftMatCap(String(mat.imbueCap));
-    setCraftMatNotesNl('');
-    setCraftMatNotesEn('');
-    setCraftMatCode(buildMaterialCode(mat.name, false));
+    setCraftMatNotesNl(mat.notesNl ?? '');
+    setCraftMatNotesEn(mat.notesEn ?? '');
+    setCraftMatCode(mat.code ?? buildMaterialCode(mat.name, false));
     setCraftMatCodeTouched(true);
   };
 
@@ -1260,7 +1271,7 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
         ? craftRecipeBook
         : CRAFT_SKILL_OPTIONS[0];
     const defaultTier = craftRecipeTier !== 'All' ? craftRecipeTier : 'A';
-    const matchingMat = CRAFTING_MATERIALS.find(
+    const matchingMat = craftingMaterials.find(
       (m) => m.requiredSkill.toLowerCase() === `${defaultSkill} ${defaultTier}`.toLowerCase()
     );
     setCraftingModal({ mode: 'mundane', isNew: true });
@@ -1272,7 +1283,9 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
     setCraftItemEffectEn('');
     setCraftItemCode('VA-MCR-NEW-ITEM');
     setCraftItemCodeTouched(false);
-    setCraftInsertMatName(matchingMat?.name ?? CRAFTING_MATERIALS[0].name);
+    setCraftInsertMatName(
+      matchingMat?.name ?? craftingMaterials[0]?.name ?? CRAFTING_MATERIALS[0].name
+    );
     setCraftInsertMatQty(1);
   };
 
@@ -1289,7 +1302,9 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
     setCraftItemEffectEn(rec.effectEn);
     setCraftItemCode(buildMundaneCode(rec.name, rec.cost, false));
     setCraftItemCodeTouched(true);
-    setCraftInsertMatName(matchingMat?.name ?? CRAFTING_MATERIALS[0].name);
+    setCraftInsertMatName(
+      matchingMat?.name ?? craftingMaterials[0]?.name ?? CRAFTING_MATERIALS[0].name
+    );
     setCraftInsertMatQty(1);
   };
 
@@ -1637,22 +1652,24 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
   }, []);
 
   const materialBooks = useMemo(() => {
-    return Array.from(new Set(CRAFTING_MATERIALS.map((m) => parseCraftBook(m.requiredSkill))));
-  }, []);
+    return Array.from(new Set(craftingMaterials.map((m) => parseCraftBook(m.requiredSkill))));
+  }, [craftingMaterials]);
 
   const recipesByMaterial = useMemo(() => {
     const map: Record<string, typeof MUNDANE_CRAFT_RECIPES> = {};
-    for (const mat of CRAFTING_MATERIALS) {
+    for (const mat of craftingMaterials) {
       map[mat.name] = MUNDANE_CRAFT_RECIPES.filter(
-        (rec) => recipeUsesMaterial(rec.cost, mat.name) || rec.requiredSkill === mat.requiredSkill
+        (rec) =>
+          recipeUsesMaterial(rec.cost, mat.name, craftingMaterials) ||
+          rec.requiredSkill === mat.requiredSkill
       );
     }
     return map;
-  }, []);
+  }, [craftingMaterials]);
 
   const filteredCraftMaterials = useMemo(() => {
     const q = materialSearch.trim().toLowerCase();
-    return CRAFTING_MATERIALS.filter((mat) => {
+    return craftingMaterials.filter((mat) => {
       const book = parseCraftBook(mat.requiredSkill);
       const tier = parseCraftTier(mat.requiredSkill);
       const nameEn = getMaterialNameEn(mat.name) ?? '';
@@ -1668,20 +1685,20 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
         getBookEn(book).toLowerCase().includes(q)
       );
     });
-  }, [materialSearch, materialBook, materialTier]);
+  }, [craftingMaterials, materialSearch, materialBook, materialTier]);
 
   const masterCraftEntries = useMemo(() => {
     return Object.entries(masterCraftItems)
       .filter(([, qty]) => qty > 0)
       .map(([name, qty]) => {
-        const material = CRAFTING_MATERIALS.find((m) => m.name === name);
+        const material = craftingMaterials.find((m) => m.name === name);
         return material ? { material, qty } : null;
       })
       .filter(
-        (entry): entry is { material: (typeof CRAFTING_MATERIALS)[number]; qty: number } =>
+        (entry): entry is { material: CraftingMaterial; qty: number } =>
           entry !== null
       );
-  }, [masterCraftItems]);
+  }, [craftingMaterials, masterCraftItems]);
 
   const lockedCraftBook = useMemo(() => {
     const firstBookEntry = masterCraftEntries.find(
@@ -1691,13 +1708,13 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
   }, [masterCraftEntries]);
 
   const allowedCalcMaterials = useMemo(() => {
-    if (!lockedCraftBook) return CRAFTING_MATERIALS;
-    return CRAFTING_MATERIALS.filter(
+    if (!lockedCraftBook) return craftingMaterials;
+    return craftingMaterials.filter(
       (mat) =>
         isUniversalMaterial(mat.requiredSkill) ||
         parseCraftBook(mat.requiredSkill) === lockedCraftBook
     );
-  }, [lockedCraftBook]);
+  }, [craftingMaterials, lockedCraftBook]);
 
   useEffect(() => {
     if (
@@ -1736,7 +1753,7 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
 
   const addMasterCraftMaterial = () => {
     const qtyToAdd = Math.max(1, Math.floor(calcMaterialQty || 1));
-    const mat = CRAFTING_MATERIALS.find((m) => m.name === calcMaterialName);
+    const mat = craftingMaterials.find((m) => m.name === calcMaterialName);
     if (!mat) return;
     if (
       lockedCraftBook &&
@@ -1786,8 +1803,8 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
   }, [craftRecipeSearch, craftRecipeBook, craftRecipeTier]);
 
   const selectedMaterial = useMemo(
-    () => CRAFTING_MATERIALS.find((m) => m.name === selectedMaterialName) ?? null,
-    [selectedMaterialName]
+    () => craftingMaterials.find((m) => m.name === selectedMaterialName) ?? null,
+    [craftingMaterials, selectedMaterialName]
   );
 
   const linkedMaterialSkill = useMemo(
@@ -2241,6 +2258,7 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
           canPropose={canPropose}
           inspectableItems={inspectableItems}
           alchemyRecipes={alchemyRecipes}
+          craftingMaterials={craftingMaterials}
           onCreateItem={onCreateItem}
           onOpenProposal={(ruleId) => setSelectedRuleId(ruleId)}
         />
@@ -2252,6 +2270,7 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
           canPropose={canPropose}
           inspectableItems={inspectableItems}
           alchemyRecipes={alchemyRecipes}
+          craftingMaterials={craftingMaterials}
           onCreateItem={onCreateItem}
           onOpenProposal={(ruleId) => setSelectedRuleId(ruleId)}
         />
@@ -6403,7 +6422,7 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
           linkedRecipes={alchemyRecipes.filter(
             (r) => r.skillId === linkedMaterialSkill.id
           )}
-          linkedMaterials={CRAFTING_MATERIALS.filter(
+          linkedMaterials={craftingMaterials.filter(
             (m) => m.skillId === linkedMaterialSkill.id
           )}
           linkedMundaneRecipes={MUNDANE_CRAFT_RECIPES.filter(
@@ -6526,7 +6545,7 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
           linkedRecipes={alchemyRecipes.filter(
             (r) => r.skillId === linkedMundaneSkill.id
           )}
-          linkedMaterials={CRAFTING_MATERIALS.filter(
+          linkedMaterials={craftingMaterials.filter(
             (m) => m.skillId === linkedMundaneSkill.id
           )}
           linkedMundaneRecipes={MUNDANE_CRAFT_RECIPES.filter(

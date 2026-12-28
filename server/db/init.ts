@@ -7,6 +7,7 @@ import {
 } from '../../src/data/callsSignalsSeed.js';
 import { buildHerbSeeds } from '../../src/data/herbsSeed.js';
 import { buildAlchemyRecipeSeeds } from '../../src/data/alchemyRecipesSeed.js';
+import { buildCraftingMaterialSeeds } from '../../src/data/craftingMaterialsSeed.js';
 import {
   INITIAL_COMMENTS,
   INITIAL_ITEM_REVISIONS,
@@ -20,6 +21,7 @@ import {
   alchemyRecipesTable,
   combatCallsTable,
   committeeCommentsTable,
+  craftingMaterialsTable,
   gameSignalsTable,
   herbsTable,
   itemRevisionsTable,
@@ -36,6 +38,7 @@ import { CodexDatabase, getPool } from './client.js';
 import {
   parseCallMetaFromText,
   parseHerbMetaFromText,
+  parseMaterialMetaFromText,
   parseRecipeMetaFromText,
   parseSignalMetaFromText,
   resolveVersionId,
@@ -68,9 +71,61 @@ const CANONICAL_CATEGORIES = [
   },
 ];
 
+interface MaintenanceState {
+  activeCount: number;
+  message: string | null;
+  startedAt: string | null;
+}
+
 const globalInit = globalThis as typeof globalThis & {
   __codexSchemaInitPromise?: Promise<void>;
+  __codexMaintenance?: MaintenanceState;
 };
+
+function getMaintenanceState(): MaintenanceState {
+  if (!globalInit.__codexMaintenance) {
+    globalInit.__codexMaintenance = {
+      activeCount: 0,
+      message: null,
+      startedAt: null,
+    };
+  }
+  return globalInit.__codexMaintenance;
+}
+
+export function getMaintenanceStatus(): {
+  active: boolean;
+  message: string | null;
+  startedAt: string | null;
+} {
+  const state = getMaintenanceState();
+  return {
+    active: state.activeCount > 0,
+    message: state.activeCount > 0 ? state.message : null,
+    startedAt: state.activeCount > 0 ? state.startedAt : null,
+  };
+}
+
+export async function withMaintenance<T>(
+  message: string,
+  fn: () => Promise<T>
+): Promise<T> {
+  const state = getMaintenanceState();
+  state.activeCount += 1;
+  if (!state.startedAt) {
+    state.startedAt = new Date().toISOString();
+  }
+  state.message = message;
+  try {
+    return await fn();
+  } finally {
+    state.activeCount = Math.max(0, state.activeCount - 1);
+    if (state.activeCount === 0) {
+      state.message = null;
+      state.startedAt = null;
+    }
+  }
+}
 
 export function getAdminBootstrapEmail(): string {
   return (process.env['ADMIN_BOOTSTRAP_EMAIL']?.trim() || 'j.vanrest@gmail.com').toLowerCase();
@@ -501,20 +556,49 @@ async function runSchemaAndSeed(db: CodexDatabase): Promise<void> {
       PRIMARY KEY (recipe_id, herb_name)
     );
 
+    CREATE TABLE IF NOT EXISTS crafting_materials (
+      id TEXT PRIMARY KEY,
+      code TEXT NOT NULL,
+      name TEXT NOT NULL,
+      rarity TEXT
+        CHECK (rarity IS NULL OR rarity IN ('Common', 'Scarce', 'Rare')),
+      inspiration_cost DOUBLE PRECISION NOT NULL DEFAULT 1
+        CHECK (inspiration_cost >= 0),
+      imbue_cap INTEGER NOT NULL DEFAULT 0
+        CHECK (imbue_cap >= 0),
+      required_skill TEXT NOT NULL,
+      skill_id TEXT,
+      notes_nl TEXT NOT NULL DEFAULT '',
+      notes_en TEXT NOT NULL DEFAULT '',
+      category_slug TEXT NOT NULL REFERENCES rule_categories(slug) ON DELETE RESTRICT,
+      version_id TEXT NOT NULL REFERENCES ruleset_versions(id) ON DELETE RESTRICT,
+      section_ref TEXT,
+      status TEXT NOT NULL DEFAULT 'Draft'
+        CHECK (status IN ('Draft', 'Under Review', 'Approved', 'Published', 'Archived')),
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      import_batch_id TEXT REFERENCES import_batches(id) ON DELETE SET NULL,
+      created_by_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+      updated_by_name TEXT NOT NULL,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS crafting_materials_code_version_uidx
+      ON crafting_materials (lower(code), version_id);
+
     CREATE TABLE IF NOT EXISTS tags (
       id TEXT PRIMARY KEY,
       name TEXT NOT NULL UNIQUE
     );
 
     CREATE TABLE IF NOT EXISTS entity_tags (
-      entity_type TEXT NOT NULL CHECK (entity_type IN ('rule', 'combat_call', 'game_signal', 'herb', 'alchemy_recipe')),
+      entity_type TEXT NOT NULL CHECK (entity_type IN ('rule', 'combat_call', 'game_signal', 'herb', 'alchemy_recipe', 'crafting_material')),
       entity_id TEXT NOT NULL,
       tag_id TEXT NOT NULL REFERENCES tags(id) ON DELETE CASCADE,
       PRIMARY KEY (entity_type, entity_id, tag_id)
     );
 
     CREATE TABLE IF NOT EXISTS review_votes (
-      entity_type TEXT NOT NULL CHECK (entity_type IN ('rule', 'combat_call', 'game_signal', 'herb', 'alchemy_recipe')),
+      entity_type TEXT NOT NULL CHECK (entity_type IN ('rule', 'combat_call', 'game_signal', 'herb', 'alchemy_recipe', 'crafting_material')),
       entity_id TEXT NOT NULL,
       user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       vote TEXT NOT NULL CHECK (vote IN ('for', 'against', 'abstain')),
@@ -525,7 +609,7 @@ async function runSchemaAndSeed(db: CodexDatabase): Promise<void> {
 
     CREATE TABLE IF NOT EXISTS committee_comments (
       id TEXT PRIMARY KEY,
-      entity_type TEXT NOT NULL CHECK (entity_type IN ('rule', 'combat_call', 'game_signal', 'herb', 'alchemy_recipe')),
+      entity_type TEXT NOT NULL CHECK (entity_type IN ('rule', 'combat_call', 'game_signal', 'herb', 'alchemy_recipe', 'crafting_material')),
       entity_id TEXT NOT NULL,
       author_id TEXT REFERENCES users(id) ON DELETE SET NULL,
       author_name TEXT NOT NULL,
@@ -541,7 +625,7 @@ async function runSchemaAndSeed(db: CodexDatabase): Promise<void> {
 
     CREATE TABLE IF NOT EXISTS item_revisions (
       id TEXT PRIMARY KEY,
-      entity_type TEXT NOT NULL CHECK (entity_type IN ('rule', 'combat_call', 'game_signal', 'herb', 'alchemy_recipe')),
+      entity_type TEXT NOT NULL CHECK (entity_type IN ('rule', 'combat_call', 'game_signal', 'herb', 'alchemy_recipe', 'crafting_material')),
       entity_id TEXT NOT NULL,
       item_code TEXT NOT NULL,
       item_title TEXT NOT NULL,
@@ -563,7 +647,7 @@ async function runSchemaAndSeed(db: CodexDatabase): Promise<void> {
     );
   `);
 
-  // Widen entity_type CHECK constraints on pre-existing DBs so 'herb' and 'alchemy_recipe' are accepted
+  // Widen entity_type CHECK constraints on pre-existing DBs so 'herb', 'alchemy_recipe', and 'crafting_material' are accepted
   await pool.query(`
     DO $$
     DECLARE
@@ -580,7 +664,7 @@ async function runSchemaAndSeed(db: CodexDatabase): Promise<void> {
           EXECUTE format('ALTER TABLE public.%I DROP CONSTRAINT %I', tbl, con.conname);
         END LOOP;
         EXECUTE format(
-          'ALTER TABLE public.%I ADD CONSTRAINT %I CHECK (entity_type IN (''rule'', ''combat_call'', ''game_signal'', ''herb'', ''alchemy_recipe''))',
+          'ALTER TABLE public.%I ADD CONSTRAINT %I CHECK (entity_type IN (''rule'', ''combat_call'', ''game_signal'', ''herb'', ''alchemy_recipe'', ''crafting_material''))',
           tbl, tbl || '_entity_type_check'
         );
       END LOOP;
@@ -1468,6 +1552,119 @@ async function seedMissingDomainCanon(db: CodexDatabase): Promise<{
     itemsAdded += 1;
   }
 
+  // Always ensure all 23 Crafting Materials exist in crafting_materials
+  // and promote any legacy non-DEL VA-MAT-* rows out of rules
+  const materialSeeds = buildCraftingMaterialSeeds();
+  const materialSeedByCode = new Map(materialSeeds.map((m) => [m.code.toLowerCase(), m]));
+
+  const rulesWithMaterials = await db.select().from(rulesTable);
+  for (const r of rulesWithMaterials) {
+    const upper = r.code.trim().toUpperCase();
+    const isMaterialRow = upper.startsWith('VA-MAT-') && !upper.endsWith('-DEL');
+    if (!isMaterialRow) continue;
+
+    const seedFallback = materialSeedByCode.get(upper.toLowerCase());
+    const parsed = parseMaterialMetaFromText(r.bodyNl, r.bodyEn, {
+      rarity: seedFallback?.rarity,
+      inspirationCost: seedFallback?.inspirationCost ?? 1,
+      imbueCap: seedFallback?.imbueCap ?? 0,
+      requiredSkill: seedFallback?.requiredSkill ?? 'Elke crafting vaardigheid',
+      skillId: seedFallback?.skillId ?? null,
+    });
+
+    await db
+      .insert(craftingMaterialsTable)
+      .values({
+        id: r.id,
+        code: r.code,
+        name:
+          seedFallback?.name ??
+          r.titleNl.replace(/^(?:Nieuw Materiaal|Materiaal):\s*/i, '').trim(),
+        rarity: parsed.rarity,
+        inspirationCost: parsed.inspirationCost,
+        imbueCap: parsed.imbueCap,
+        requiredSkill: parsed.requiredSkill,
+        skillId: parsed.skillId,
+        notesNl: parsed.notesNl,
+        notesEn: parsed.notesEn,
+        categorySlug: r.categorySlug,
+        versionId: r.versionId,
+        sectionRef: r.sectionRef,
+        status: r.status,
+        sortOrder: seedFallback?.sortOrder ?? 999,
+        importBatchId: r.importBatchId,
+        createdById: r.createdById,
+        updatedByName: r.updatedByName,
+        createdAt: r.createdAt,
+        updatedAt: r.updatedAt,
+      })
+      .onConflictDoNothing();
+
+    const pool = getPool();
+    if (pool) {
+      await pool.query(
+        `UPDATE entity_tags SET entity_type = 'crafting_material' WHERE entity_id = $1 AND entity_type = 'rule'`,
+        [r.id]
+      );
+      await pool.query(
+        `UPDATE review_votes SET entity_type = 'crafting_material' WHERE entity_id = $1 AND entity_type = 'rule'`,
+        [r.id]
+      );
+      await pool.query(
+        `UPDATE committee_comments SET entity_type = 'crafting_material' WHERE entity_id = $1 AND entity_type = 'rule'`,
+        [r.id]
+      );
+      await pool.query(
+        `UPDATE item_revisions SET entity_type = 'crafting_material' WHERE entity_id = $1 AND entity_type = 'rule'`,
+        [r.id]
+      );
+    }
+    await db.delete(rulesTable).where(eq(rulesTable.id, r.id));
+  }
+
+  const existingMaterials = await db
+    .select({
+      id: craftingMaterialsTable.id,
+      code: craftingMaterialsTable.code,
+      versionId: craftingMaterialsTable.versionId,
+    })
+    .from(craftingMaterialsTable);
+  const existingMaterialIds = new Set(existingMaterials.map((m) => m.id));
+  const existingMaterialKeys = new Set(
+    existingMaterials.map((m) => `${m.code.trim().toLowerCase()}::${m.versionId}`)
+  );
+
+  for (const seed of materialSeeds) {
+    const versionId = await resolveVersionId(db, seed.version);
+    const k = `${seed.code.trim().toLowerCase()}::${versionId}`;
+    if (existingMaterialIds.has(seed.id) || existingMaterialKeys.has(k)) continue;
+    await db
+      .insert(craftingMaterialsTable)
+      .values({
+        id: seed.id,
+        code: seed.code,
+        name: seed.name,
+        rarity: seed.rarity ?? null,
+        inspirationCost: seed.inspirationCost,
+        imbueCap: seed.imbueCap,
+        requiredSkill: seed.requiredSkill,
+        skillId: seed.skillId,
+        notesNl: seed.notesNl,
+        notesEn: seed.notesEn,
+        categorySlug: seed.categorySlug,
+        versionId,
+        sectionRef: seed.sectionRef,
+        status: seed.status,
+        sortOrder: seed.sortOrder,
+        updatedByName: 'Codex Canon',
+      })
+      .onConflictDoNothing();
+    await syncEntityTags(db, 'crafting_material', seed.id, seed.tags);
+    existingMaterialIds.add(seed.id);
+    existingMaterialKeys.add(k);
+    itemsAdded += 1;
+  }
+
   // Seed initial revisions / comments / changelogs if empty
   const [{ value: revCount }] = await db
     .select({ value: count() })
@@ -1597,6 +1794,9 @@ export async function syncMissingBundledCanon(db: CodexDatabase): Promise<{
   itemsAdded: number;
   changelogsAdded: number;
 }> {
+  return withMaintenance(
+    'Updating Codex ruleset records. This page will reload automatically when ready.',
+    async () => {
   const rolesInserted = await db
     .insert(roleDefinitionsTable)
     .values(
@@ -1754,11 +1954,16 @@ export async function syncMissingBundledCanon(db: CodexDatabase): Promise<{
     itemsAdded,
     changelogsAdded: seeded.changelogsAdded,
   };
+    }
+  );
 }
 
 export async function ensureSchemaAndSeed(db: CodexDatabase): Promise<void> {
   if (!globalInit.__codexSchemaInitPromise) {
-    globalInit.__codexSchemaInitPromise = runSchemaAndSeed(db).catch((err) => {
+    globalInit.__codexSchemaInitPromise = withMaintenance(
+      'Database updates are currently running. This page will reload automatically when ready.',
+      () => runSchemaAndSeed(db)
+    ).catch((err) => {
       globalInit.__codexSchemaInitPromise = undefined;
       throw err;
     });

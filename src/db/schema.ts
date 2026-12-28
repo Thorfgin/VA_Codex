@@ -1,6 +1,7 @@
 import {
   boolean,
   date,
+  doublePrecision,
   integer,
   jsonb,
   pgTable,
@@ -11,6 +12,7 @@ import {
 import type {
   AlchemyRecipe,
   CombatCall,
+  CraftingMaterial,
   HerbInfo,
   Permission,
   RevisionChangeType,
@@ -279,6 +281,37 @@ export const alchemyRecipeHerbsTable = pgTable(
   (table) => [primaryKey({ columns: [table.recipeId, table.herbName] })]
 );
 
+export const craftingMaterialsTable = pgTable('crafting_materials', {
+  id: text('id').primaryKey(),
+  code: text('code').notNull(),
+  name: text('name').notNull(),
+  rarity: text('rarity').$type<NonNullable<CraftingMaterial['rarity']> | null>(),
+  inspirationCost: doublePrecision('inspiration_cost').notNull().default(1),
+  imbueCap: integer('imbue_cap').notNull().default(0),
+  requiredSkill: text('required_skill').notNull(),
+  skillId: text('skill_id'),
+  notesNl: text('notes_nl').notNull().default(''),
+  notesEn: text('notes_en').notNull().default(''),
+  categorySlug: text('category_slug')
+    .notNull()
+    .references(() => ruleCategoriesTable.slug, { onDelete: 'restrict' }),
+  versionId: text('version_id')
+    .notNull()
+    .references(() => rulesetVersionsTable.id, { onDelete: 'restrict' }),
+  sectionRef: text('section_ref'),
+  status: text('status').$type<RuleStatus>().notNull().default('Draft'),
+  sortOrder: integer('sort_order').notNull().default(0),
+  importBatchId: text('import_batch_id').references(() => importBatchesTable.id, {
+    onDelete: 'set null',
+  }),
+  createdById: text('created_by_id').references(() => usersTable.id, {
+    onDelete: 'set null',
+  }),
+  updatedByName: text('updated_by_name').notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
 // ---------------------------------------------------------------------------
 // 5. Normalized Tagging
 // ---------------------------------------------------------------------------
@@ -288,7 +321,8 @@ export type DomainEntityType =
   | 'combat_call'
   | 'game_signal'
   | 'herb'
-  | 'alchemy_recipe';
+  | 'alchemy_recipe'
+  | 'crafting_material';
 
 export const tagsTable = pgTable('tags', {
   id: text('id').primaryKey(),

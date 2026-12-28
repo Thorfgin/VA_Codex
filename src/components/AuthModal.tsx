@@ -17,6 +17,7 @@ export interface PendingAuthNotice {
 interface AuthModalProps {
   isOpen: boolean;
   onClose: () => void;
+  isLoading?: boolean;
   dbConfigured: boolean;
   authProviders: AuthProviderOption[];
   apiError?: string | null;
@@ -29,6 +30,7 @@ interface AuthModalProps {
 export const AuthModal: React.FC<AuthModalProps> = ({
   isOpen,
   onClose,
+  isLoading = false,
   dbConfigured,
   authProviders,
   apiError,
@@ -230,26 +232,25 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                 </div>
               )}
 
-              {apiError ? (
-                <div className="mt-4 space-y-1.5 rounded-sm border border-[#DC2626]/30 bg-[#DC2626]/5 p-3.5 text-xs text-[#991B1B]">
-                  <p className="font-semibold">API Connection Issue</p>
-                  <p>{apiError}</p>
+              {isLoading ? (
+                <div className="mt-4 flex items-center gap-2.5 rounded-sm border border-[#EBE6DF] bg-[#FAF9F7] px-3.5 py-3 text-xs text-[#6B6560]">
+                  <Clock className="h-4 w-4 shrink-0 animate-pulse text-[#800020]" />
+                  <span>Connecting to Codex… Please wait a moment.</span>
+                </div>
+              ) : apiError ? (
+                <div className="mt-4 space-y-1 rounded-sm border border-[#EBE6DF] bg-[#FAF9F7] p-3.5 text-xs text-[#444444]">
+                  <p className="font-semibold text-[#1C1917]">Temporarily Unavailable</p>
+                  <p>
+                    Sign-in is paused while Codex finishes reconnecting. This page will recover automatically once ready.
+                  </p>
                 </div>
               ) : (
                 (!dbConfigured || !googleProvider.configured) && (
                   <div className="mt-4 space-y-1.5 rounded-sm border border-[#EBE6DF] bg-[#FAF9F7] p-3.5 text-xs text-[#444444]">
-                    <p className="font-semibold text-[#1C1917]">Environment Setup Required</p>
-                    {!dbConfigured && (
-                      <p>
-                        • Connect Neon PostgreSQL in Vercel (<span className="font-mono">DATABASE_URL</span>) to enable user accounts and shared persistence.
-                      </p>
-                    )}
-                    {!googleProvider.configured && (
-                      <p>
-                        • Add <span className="font-mono">GOOGLE_CLIENT_ID</span> and{' '}
-                        <span className="font-mono">GOOGLE_CLIENT_SECRET</span> in Vercel Project Settings → Environment Variables (for both Production and Preview).
-                      </p>
-                    )}
+                    <p className="font-semibold text-[#1C1917]">Sign-in Unavailable</p>
+                    <p>
+                      Sign-in is not available on this deployment right now. You can continue browsing published rules as a visitor.
+                    </p>
                   </div>
                 )
               )}
@@ -259,13 +260,18 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                   type="button"
                   onClick={() => handleConnect('google')}
                   disabled={
-                    connectingProvider !== null || !dbConfigured || !googleProvider.configured
+                    isLoading ||
+                    connectingProvider !== null ||
+                    !dbConfigured ||
+                    !googleProvider.configured
                   }
                   className="inline-flex w-full items-center justify-center gap-2.5 rounded-sm border border-[#800020] bg-[#800020] px-4 py-2.5 text-xs font-semibold text-white transition-colors hover:bg-[#650016] disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   <ShieldCheck className="h-4 w-4" />
                   <span>
-                    {connectingProvider === 'google'
+                    {isLoading
+                      ? 'Connecting to Codex...'
+                      : connectingProvider === 'google'
                       ? 'Waiting for Google sign-in...'
                       : 'Continue with Google'}
                   </span>
