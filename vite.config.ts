@@ -25,6 +25,33 @@ export default defineConfig(() => {
           if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
             fs.cpSync(srcAssets, distAssets, {recursive: true, force: true});
           }
+          const distHtmlPath = path.resolve(distDir, 'index.html');
+          if (fs.existsSync(distHtmlPath)) {
+            const html = fs.readFileSync(distHtmlPath, 'utf8');
+            const moduleScriptMatch = html.match(
+              /<script\s+type="module"[^>]*><\/script>/i
+            );
+            const stylesheetMatch = html.match(
+              /<link\s+rel="stylesheet"[^>]*\/assets\/[^>]*>/i
+            );
+            if (moduleScriptMatch && stylesheetMatch) {
+              const moduleTag = moduleScriptMatch[0];
+              const cssTag = stylesheetMatch[0];
+              const moduleIdx = html.indexOf(moduleTag);
+              const cssIdx = html.indexOf(cssTag);
+              if (moduleIdx !== -1 && cssIdx > moduleIdx) {
+                const beforeModule = html.slice(0, moduleIdx);
+                const between = html
+                  .slice(moduleIdx + moduleTag.length, cssIdx)
+                  .replace(/[ \t]+$/, '');
+                const afterCss = html
+                  .slice(cssIdx + cssTag.length)
+                  .replace(/^\r?\n/, '');
+                const updatedHtml = `${beforeModule}${cssTag}\n    ${moduleTag}${between}${afterCss}`;
+                fs.writeFileSync(distHtmlPath, updatedHtml, 'utf8');
+              }
+            }
+          }
         },
       },
     ],
