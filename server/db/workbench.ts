@@ -449,12 +449,159 @@ export async function queryPaginatedWorkbenchItems(
   const orderBySql = resolveOrderBySql(sortKey, sortDir);
 
   const visibleAndFilteredCtes = `
-    ${UNIFIED_ITEMS_CTE},
+    WITH base_items AS (
+      SELECT
+        r.id,
+        r.code,
+        r.title_nl,
+        r.title_en,
+        r.body_nl AS content_nl,
+        r.body_en AS content_en,
+        r.category_slug,
+        'rule'::text AS entity_type,
+        1 AS kind_rank,
+        COALESCE(NULLIF(r.section_ref, ''), 'Core Rulebook') AS source_book,
+        r.import_batch_id,
+        r.version_id,
+        r.status,
+        r.sort_order,
+        r.created_by_id,
+        r.updated_by_name,
+        r.updated_at,
+        r.code AS default_tie
+      FROM rules r
+      UNION ALL
+      SELECT
+        c.id,
+        c.code,
+        c.name AS title_nl,
+        c.name AS title_en,
+        c.description_nl AS content_nl,
+        c.description_en AS content_en,
+        c.category_slug,
+        'combat_call'::text AS entity_type,
+        2 AS kind_rank,
+        COALESCE(NULLIF(c.section_ref, ''), 'Calls & Signals Reference V06') AS source_book,
+        c.import_batch_id,
+        c.version_id,
+        c.status,
+        c.sort_order,
+        c.created_by_id,
+        c.updated_by_name,
+        c.updated_at,
+        c.name AS default_tie
+      FROM combat_calls c
+      UNION ALL
+      SELECT
+        g.id,
+        g.code,
+        g.name AS title_nl,
+        g.name AS title_en,
+        g.description_nl AS content_nl,
+        g.description_en AS content_en,
+        g.category_slug,
+        'game_signal'::text AS entity_type,
+        3 AS kind_rank,
+        COALESCE(NULLIF(g.section_ref, ''), 'Calls & Signals Reference V06') AS source_book,
+        g.import_batch_id,
+        g.version_id,
+        g.status,
+        g.sort_order,
+        g.created_by_id,
+        g.updated_by_name,
+        g.updated_at,
+        g.name AS default_tie
+      FROM game_signals g
+      UNION ALL
+      SELECT
+        h.id,
+        h.code,
+        h.name AS title_nl,
+        h.name AS title_en,
+        h.lore_nl AS content_nl,
+        h.lore_en AS content_en,
+        h.category_slug,
+        'herb'::text AS entity_type,
+        4 AS kind_rank,
+        COALESCE(NULLIF(h.section_ref, ''), 'Alchemy Herbs Reference V06') AS source_book,
+        h.import_batch_id,
+        h.version_id,
+        h.status,
+        h.sort_order,
+        h.created_by_id,
+        h.updated_by_name,
+        h.updated_at,
+        h.name AS default_tie
+      FROM herbs h
+      UNION ALL
+      SELECT
+        ar.id,
+        ar.code,
+        ar.name AS title_nl,
+        ar.name AS title_en,
+        ar.effect_nl AS content_nl,
+        ar.effect_en AS content_en,
+        ar.category_slug,
+        'alchemy_recipe'::text AS entity_type,
+        5 AS kind_rank,
+        COALESCE(NULLIF(ar.section_ref, ''), 'Alchemy Recipes Reference V06') AS source_book,
+        ar.import_batch_id,
+        ar.version_id,
+        ar.status,
+        ar.sort_order,
+        ar.created_by_id,
+        ar.updated_by_name,
+        ar.updated_at,
+        ar.name AS default_tie
+      FROM alchemy_recipes ar
+      UNION ALL
+      SELECT
+        cm.id,
+        cm.code,
+        cm.name AS title_nl,
+        cm.name AS title_en,
+        cm.notes_nl AS content_nl,
+        cm.notes_en AS content_en,
+        cm.category_slug,
+        'crafting_material'::text AS entity_type,
+        6 AS kind_rank,
+        COALESCE(NULLIF(cm.section_ref, ''), 'Crafting Materials Reference V06') AS source_book,
+        cm.import_batch_id,
+        cm.version_id,
+        cm.status,
+        cm.sort_order,
+        cm.created_by_id,
+        cm.updated_by_name,
+        cm.updated_at,
+        cm.name AS default_tie
+      FROM crafting_materials cm
+      UNION ALL
+      SELECT
+        cr.id,
+        cr.code,
+        cr.name AS title_nl,
+        cr.name AS title_en,
+        cr.effect_nl AS content_nl,
+        cr.effect_en AS content_en,
+        cr.category_slug,
+        'crafting_recipe'::text AS entity_type,
+        7 AS kind_rank,
+        COALESCE(NULLIF(cr.section_ref, ''), 'Crafting Recipes Reference V06') AS source_book,
+        cr.import_batch_id,
+        cr.version_id,
+        cr.status,
+        cr.sort_order,
+        cr.created_by_id,
+        cr.updated_by_name,
+        cr.updated_at,
+        cr.name AS default_tie
+      FROM crafting_recipes cr
+    ),
     visible AS (
       SELECT
         u.*,
         COALESCE(rv.version, u.version_id) AS version_label
-      FROM unified u
+      FROM base_items u
       LEFT JOIN ruleset_versions rv ON rv.id = u.version_id
       ${visibilityWhere}
     ),
@@ -473,17 +620,52 @@ export async function queryPaginatedWorkbenchItems(
   `;
 
   const editionsSql = `
-    ${UNIFIED_ITEMS_CTE},
-    visible AS (
+    WITH base_items AS (
       SELECT
-        u.version_id,
-        COALESCE(rv.version, u.version_id) AS version_label
-      FROM unified u
-      LEFT JOIN ruleset_versions rv ON rv.id = u.version_id
-      ${visibilityWhere}
+        r.version_id,
+        COALESCE(rv.version, r.version_id) AS version_label
+      FROM rules r
+      LEFT JOIN ruleset_versions rv ON rv.id = r.version_id
+      UNION ALL
+      SELECT
+        c.version_id,
+        COALESCE(rv.version, c.version_id) AS version_label
+      FROM combat_calls c
+      LEFT JOIN ruleset_versions rv ON rv.id = c.version_id
+      UNION ALL
+      SELECT
+        g.version_id,
+        COALESCE(rv.version, g.version_id) AS version_label
+      FROM game_signals g
+      LEFT JOIN ruleset_versions rv ON rv.id = g.version_id
+      UNION ALL
+      SELECT
+        h.version_id,
+        COALESCE(rv.version, h.version_id) AS version_label
+      FROM herbs h
+      LEFT JOIN ruleset_versions rv ON rv.id = h.version_id
+      UNION ALL
+      SELECT
+        ar.version_id,
+        COALESCE(rv.version, ar.version_id) AS version_label
+      FROM alchemy_recipes ar
+      LEFT JOIN ruleset_versions rv ON rv.id = ar.version_id
+      UNION ALL
+      SELECT
+        cm.version_id,
+        COALESCE(rv.version, cm.version_id) AS version_label
+      FROM crafting_materials cm
+      LEFT JOIN ruleset_versions rv ON rv.id = cm.version_id
+      UNION ALL
+      SELECT
+        cr.version_id,
+        COALESCE(rv.version, cr.version_id) AS version_label
+      FROM crafting_recipes cr
+      LEFT JOIN ruleset_versions rv ON rv.id = cr.version_id
     )
     SELECT DISTINCT version_label
-    FROM visible
+    FROM base_items
+    WHERE version_label IS NOT NULL AND version_label <> ''
     ORDER BY version_label ASC
   `;
 
