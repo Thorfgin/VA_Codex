@@ -54,7 +54,10 @@ import {
   getAdminBootstrapEmail,
   syncMissingBundledCanon,
 } from './db/init.js';
-import { inspectPublicSchema } from './db/inspect.js';
+import {
+  hasValidSchemaInspectorToken,
+  inspectPublicSchema,
+} from './db/inspect.js';
 import {
   deleteDomainEntity,
   findDomainEntityById,
@@ -1998,33 +2001,48 @@ export function createApp() {
 
     // Intentionally do NOT call ensureSchemaAndSeed() here so the response
     // reflects the exact live database structure without mutating it.
-    let user: User | null = null;
-    try {
-      user = await resolveSessionUser(req, db);
-    } catch (err) {
-      const code = (err as { code?: string } | null)?.code;
-      if (code === '42P01') {
-        res.status(503).json({
-          error: 'Database auth tables are not initialized yet on this branch.',
+    const authHeader =
+      typeof req.headers.authorization === 'string' ? req.headers.authorization : undefined;
+    const hasBearerHeader = Boolean(authHeader && /^Bearer\s+/i.test(authHeader.trim()));
+
+    if (hasBearerHeader) {
+      if (!hasValidSchemaInspectorToken(authHeader)) {
+        res.status(401).json({
+          error: 'Invalid or unconfigured schema inspector bearer token.',
         });
         return;
       }
-      throw err;
-    }
+    } else {
+      let user: User | null = null;
+      try {
+        user = await resolveSessionUser(req, db);
+      } catch (err) {
+        const code = (err as { code?: string } | null)?.code;
+        if (code === '42P01') {
+          res.status(503).json({
+            error: 'Database auth tables are not initialized yet on this branch.',
+          });
+          return;
+        }
+        throw err;
+      }
 
-    if (!user) {
-      res.status(401).json({ error: 'Sign in as an Administrator to inspect database schema.' });
-      return;
-    }
+      if (!user) {
+        res.status(401).json({
+          error: 'Sign in as an Administrator or provide a valid schema inspector bearer token.',
+        });
+        return;
+      }
 
-    const roleRows = await db.select().from(roleDefinitionsTable);
-    const roleDefinitions = roleRows.map(mapDbRoleDef);
-    if (
-      !user.roles.includes('Admin') ||
-      !hasPermission(user, 'manage_users', roleDefinitions)
-    ) {
-      res.status(403).json({ error: 'Only Administrators may inspect database schema.' });
-      return;
+      const roleRows = await db.select().from(roleDefinitionsTable);
+      const roleDefinitions = roleRows.map(mapDbRoleDef);
+      if (
+        !user.roles.includes('Admin') ||
+        !hasPermission(user, 'manage_users', roleDefinitions)
+      ) {
+        res.status(403).json({ error: 'Only Administrators may inspect database schema.' });
+        return;
+      }
     }
 
     const report = await inspectPublicSchema(pool);

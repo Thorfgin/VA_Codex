@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import type { Pool } from 'pg';
 import type {
   DbColumnSchema,
@@ -6,6 +7,30 @@ import type {
   DbSchemaReport,
   DbTableSchema,
 } from '../../src/types.js';
+
+const MIN_SCHEMA_TOKEN_LENGTH = 24;
+
+/**
+ * Validates an `Authorization: Bearer <token>` header against the optional
+ * `SCHEMA_INSPECTOR_TOKEN` env var using SHA-256 + `crypto.timingSafeEqual`.
+ * Fails closed when unset or shorter than 24 characters.
+ */
+export function hasValidSchemaInspectorToken(
+  authorizationHeader: string | undefined
+): boolean {
+  const configured = process.env['SCHEMA_INSPECTOR_TOKEN']?.trim();
+  if (!configured || configured.length < MIN_SCHEMA_TOKEN_LENGTH) return false;
+  if (!authorizationHeader) return false;
+
+  const match = authorizationHeader.trim().match(/^Bearer\s+(.+)$/i);
+  if (!match) return false;
+  const provided = match[1].trim();
+  if (!provided) return false;
+
+  const expectedHash = crypto.createHash('sha256').update(configured, 'utf8').digest();
+  const providedHash = crypto.createHash('sha256').update(provided, 'utf8').digest();
+  return crypto.timingSafeEqual(expectedHash, providedHash);
+}
 
 interface RawSchemaRow {
   table_name: string;
