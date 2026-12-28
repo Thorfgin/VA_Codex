@@ -217,6 +217,11 @@ export const HistoryAuditView: React.FC<HistoryAuditViewProps> = ({
 
   const hasLoadedRevInitial = useRef(false);
   const hasLoadedChgInitial = useRef(false);
+  const [cachedRevVersions, setCachedRevVersions] = useState<string[] | null>(null);
+  const [cachedRevAuthors, setCachedRevAuthors] = useState<string[] | null>(null);
+  const loadedRevFacetsKeyRef = useRef<string | null>(null);
+  const [cachedChgVersions, setCachedChgVersions] = useState<string[] | null>(null);
+  const loadedChgFacetsKeyRef = useRef<string | null>(null);
 
   // Modals
   const [selectedRevisionId, setSelectedRevisionId] = useState<string | null>(null);
@@ -275,6 +280,12 @@ export const HistoryAuditView: React.FC<HistoryAuditViewProps> = ({
       params.set('sortDir', revSortState.direction);
     }
 
+    const facetKey = `${currentUser.id}:${refreshSignal}`;
+    const shouldFetchFacets = loadedRevFacetsKeyRef.current !== facetKey;
+    if (!shouldFetchFacets) {
+      params.set('includeFacets', '0');
+    }
+
     fetch(`/api/revisions?${params.toString()}`, {
       cache: 'no-store',
       credentials: 'include',
@@ -291,6 +302,14 @@ export const HistoryAuditView: React.FC<HistoryAuditViewProps> = ({
       })
       .then((data) => {
         hasLoadedRevInitial.current = true;
+        if (
+          shouldFetchFacets &&
+          ((data.versions?.length ?? 0) > 0 || (data.authors?.length ?? 0) > 0)
+        ) {
+          loadedRevFacetsKeyRef.current = facetKey;
+          if (data.versions?.length) setCachedRevVersions(data.versions);
+          if (data.authors?.length) setCachedRevAuthors(data.authors);
+        }
         setRevServerResponse(data);
         setRevError(null);
         if (data.page !== revPage) {
@@ -310,6 +329,7 @@ export const HistoryAuditView: React.FC<HistoryAuditViewProps> = ({
     return () => controller.abort();
   }, [
     useServerMode,
+    currentUser.id,
     viewMode,
     revPage,
     revPageSize,
@@ -340,6 +360,12 @@ export const HistoryAuditView: React.FC<HistoryAuditViewProps> = ({
       params.set('sortDir', chgSortState.direction);
     }
 
+    const facetKey = `${currentUser.id}:${refreshSignal}`;
+    const shouldFetchFacets = loadedChgFacetsKeyRef.current !== facetKey;
+    if (!shouldFetchFacets) {
+      params.set('includeFacets', '0');
+    }
+
     fetch(`/api/changelogs?${params.toString()}`, {
       cache: 'no-store',
       credentials: 'include',
@@ -356,6 +382,10 @@ export const HistoryAuditView: React.FC<HistoryAuditViewProps> = ({
       })
       .then((data) => {
         hasLoadedChgInitial.current = true;
+        if (shouldFetchFacets && (data.versions?.length ?? 0) > 0) {
+          loadedChgFacetsKeyRef.current = facetKey;
+          setCachedChgVersions(data.versions);
+        }
         setChgServerResponse(data);
         setChgError(null);
         if (data.page !== chgPage) {
@@ -375,6 +405,7 @@ export const HistoryAuditView: React.FC<HistoryAuditViewProps> = ({
     return () => controller.abort();
   }, [
     useServerMode,
+    currentUser.id,
     viewMode,
     chgPage,
     chgPageSize,
@@ -428,14 +459,20 @@ export const HistoryAuditView: React.FC<HistoryAuditViewProps> = ({
     return () => controller.abort();
   }, [useServerMode, selectedRevisionId, refreshSignal]);
 
+  const itemById = useMemo(
+    () => new Map(items.map((item) => [item.id, item])),
+    [items]
+  );
+
   // Client-side visibility (used when !dbConfigured and as initial fallback)
   const visibleRevisions = useMemo(() => {
+    if (useServerMode) return [];
     const isCommitteeUser = currentUser.roles.includes('Committee');
     return revisions.filter((rev) => {
       if (rev.itemCode.toUpperCase().startsWith('VA-IMB-CUST-') && !isCommitteeUser) {
         return false;
       }
-      const linkedItem = items.find((i) => i.id === rev.itemId);
+      const linkedItem = itemById.get(rev.itemId);
       if (isRefereeOnly) {
         if (linkedItem) {
           return isItemOwner(linkedItem, currentUser, revisions);
@@ -448,9 +485,10 @@ export const HistoryAuditView: React.FC<HistoryAuditViewProps> = ({
       if (!linkedItem) return true;
       return canInspectItem(linkedItem, currentUser, roleDefinitions, revisions);
     });
-  }, [revisions, items, isRefereeOnly, currentUser, roleDefinitions]);
+  }, [useServerMode, revisions, itemById, isRefereeOnly, currentUser, roleDefinitions]);
 
   const visibleChangelogs = useMemo(() => {
+    if (useServerMode) return [];
     if (!isRefereeOnly) return changelogs;
     const ownedCodes = new Set(
       items
@@ -470,10 +508,11 @@ export const HistoryAuditView: React.FC<HistoryAuditViewProps> = ({
         };
       })
       .filter((chg): chg is RulesetChangelog => chg !== null);
-  }, [changelogs, isRefereeOnly, items, currentUser, revisions]);
+  }, [useServerMode, changelogs, isRefereeOnly, items, currentUser, revisions]);
 
-  const localVersions = useMemo(
-    () => [
+  const localVersions = useMemo(() => {
+    if (useServerMode) return ['All'];
+    return [
       'All',
       ...Array.from(
         new Set([
@@ -481,28 +520,42 @@ export const HistoryAuditView: React.FC<HistoryAuditViewProps> = ({
           ...visibleChangelogs.map((c) => c.rulesetVersion),
         ])
       ),
-    ],
-    [visibleRevisions, visibleChangelogs]
-  );
+    ];
+  }, [useServerMode, visibleRevisions, visibleChangelogs]);
 
   const versions = useMemo(() => {
     if (!useServerMode) return localVersions;
+    const revList = revServerResponse?.versions?.length
+      ? revServerResponse.versions
+      : cachedRevVersions ?? [];
+    const chgList = chgServerResponse?.versions?.length
+      ? chgServerResponse.versions
+      : cachedChgVersions ?? [];
     const merged = Array.from(
       new Set([
-        ...(revServerResponse?.versions ?? []).filter((v) => v !== 'All'),
-        ...(chgServerResponse?.versions ?? []).filter((v) => v !== 'All'),
+        ...revList.filter((v) => v !== 'All'),
+        ...chgList.filter((v) => v !== 'All'),
       ])
     ).sort((a, b) => a.localeCompare(b, 'nl', { numeric: true, sensitivity: 'base' }));
     return merged.length > 0 ? ['All', ...merged] : localVersions;
-  }, [useServerMode, revServerResponse, chgServerResponse, localVersions]);
+  }, [
+    useServerMode,
+    revServerResponse,
+    chgServerResponse,
+    cachedRevVersions,
+    cachedChgVersions,
+    localVersions,
+  ]);
 
-  const localAuthors = useMemo(
-    () => ['All', ...Array.from(new Set(visibleRevisions.map((r) => r.authorName)))],
-    [visibleRevisions]
-  );
+  const localAuthors = useMemo(() => {
+    if (useServerMode) return ['All'];
+    return ['All', ...Array.from(new Set(visibleRevisions.map((r) => r.authorName)))];
+  }, [useServerMode, visibleRevisions]);
 
   const authors = useServerMode
-    ? revServerResponse?.authors ?? localAuthors
+    ? (revServerResponse?.authors?.length
+        ? revServerResponse.authors
+        : cachedRevAuthors) ?? localAuthors
     : localAuthors;
 
   // Client filtering + sorting + pagination for Item Revisions
@@ -731,12 +784,26 @@ export const HistoryAuditView: React.FC<HistoryAuditViewProps> = ({
   const selectedRevision = useMemo(() => {
     if (!selectedRevisionId) return null;
     if (activeRevDetail) return activeRevDetail.revision;
+    if (useServerMode) {
+      return (
+        revisions.find((r) => r.id === selectedRevisionId) ??
+        paginatedRevisions.find((r) => r.id === selectedRevisionId) ??
+        null
+      );
+    }
     return (
       paginatedRevisions.find((r) => r.id === selectedRevisionId) ??
       visibleRevisions.find((r) => r.id === selectedRevisionId) ??
       null
     );
-  }, [selectedRevisionId, activeRevDetail, paginatedRevisions, visibleRevisions]);
+  }, [
+    selectedRevisionId,
+    activeRevDetail,
+    useServerMode,
+    revisions,
+    paginatedRevisions,
+    visibleRevisions,
+  ]);
 
   const isSelectedRevisionRevertible = useMemo(() => {
     if (!selectedRevision) return false;
@@ -748,16 +815,18 @@ export const HistoryAuditView: React.FC<HistoryAuditViewProps> = ({
     if (!selectedChangelogId) return null;
     return (
       paginatedChangelogs.find((c) => c.id === selectedChangelogId) ??
-      visibleChangelogs.find((c) => c.id === selectedChangelogId) ??
+      (useServerMode ? changelogs : visibleChangelogs).find(
+        (c) => c.id === selectedChangelogId
+      ) ??
       null
     );
-  }, [selectedChangelogId, paginatedChangelogs, visibleChangelogs]);
+  }, [selectedChangelogId, useServerMode, paginatedChangelogs, changelogs, visibleChangelogs]);
 
   const revisionComparison = useMemo(() => {
     if (!selectedRevision) return null;
     const linkedItem =
       activeRevDetail?.linkedItem ??
-      items.find((i) => i.id === selectedRevision.itemId) ??
+      itemById.get(selectedRevision.itemId) ??
       null;
     const relatedPool = activeRevDetail
       ? [
@@ -816,7 +885,7 @@ export const HistoryAuditView: React.FC<HistoryAuditViewProps> = ({
       displaySummary,
       diff: before || after ? computeWordDiff(before, after) : null,
     };
-  }, [selectedRevision, activeRevDetail, items, revisions]);
+  }, [selectedRevision, activeRevDetail, itemById, items, revisions]);
 
   const activeDiff = revisionComparison?.diff ?? null;
 
@@ -1212,7 +1281,7 @@ export const HistoryAuditView: React.FC<HistoryAuditViewProps> = ({
                             <p className="truncate text-xs text-[#6B6560]">
                               {isDeletionRevision(
                                 rev,
-                                items.find((i) => i.id === rev.itemId) ?? null
+                                itemById.get(rev.itemId) ?? null
                               ) && /^Proposed new draft ruling/i.test(rev.summary)
                                 ? `Proposed deletion of existing item (${rev.itemCode}).`
                                 : rev.summary}

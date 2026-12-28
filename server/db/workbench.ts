@@ -215,6 +215,7 @@ export interface WorkbenchQueryOptions {
   edition?: string;
   sortKey?: string;
   sortDir?: string;
+  includeFacets?: boolean;
 }
 
 interface SqlPageRow {
@@ -239,6 +240,7 @@ interface SqlPageRow {
   votes_abstain: number;
   voted_by: Record<string, 'for' | 'against' | 'abstain'> | null;
   comment_count: number;
+  total_count?: number;
 }
 
 function mapSqlRowToRulesetItem(row: SqlPageRow): RulesetItem {
@@ -463,6 +465,8 @@ export async function queryPaginatedWorkbenchItems(
     )
   `;
 
+  const includeFacets = opts.includeFacets !== false;
+
   const countSql = `
     ${visibleAndFilteredCtes}
     SELECT COUNT(*)::int AS total FROM filtered
@@ -472,7 +476,7 @@ export async function queryPaginatedWorkbenchItems(
     ${UNIFIED_ITEMS_CTE},
     visible AS (
       SELECT
-        u.*,
+        u.version_id,
         COALESCE(rv.version, u.version_id) AS version_label
       FROM unified u
       LEFT JOIN ruleset_versions rv ON rv.id = u.version_id
@@ -483,24 +487,11 @@ export async function queryPaginatedWorkbenchItems(
     ORDER BY version_label ASC
   `;
 
-  const [countRes, editionsRes] = await Promise.all([
-    pool.query<{ total: number }>(countSql, params),
-    pool.query<{ version_label: string }>(editionsSql, baseVisibilityParams),
-  ]);
-
-  const total = Number(countRes.rows[0]?.total ?? 0);
-  const totalPages = Math.max(1, Math.ceil(total / limit));
-  const safePage = Math.min(Math.max(1, requestedPage), totalPages);
-  const offset = (safePage - 1) * limit;
-
-  const pageParams = [...params, limit, offset];
-  const pLimit = `$${pageParams.length - 1}`;
-  const pOffset = `$${pageParams.length}`;
-
   const needsVoteAggForSort = sortKey === 'votes';
 
-  const pageSql = needsVoteAggForSort
-    ? `
+  const buildPageSql = (pLimit: string, pOffset: string) =>
+    needsVoteAggForSort
+      ? `
       ${visibleAndFilteredCtes},
       vote_agg AS (
         SELECT
@@ -508,8 +499,7 @@ export async function queryPaginatedWorkbenchItems(
           entity_id,
           COUNT(*) FILTER (WHERE vote = 'for')::int AS votes_for,
           COUNT(*) FILTER (WHERE vote = 'against')::int AS votes_against,
-          COUNT(*) FILTER (WHERE vote = 'abstain')::int AS votes_abstain,
-          jsonb_object_agg(user_id, vote) AS voted_by
+          COUNT(*) FILTER (WHERE vote = 'abstain')::int AS votes_abstain
         FROM review_votes
         GROUP BY entity_type, entity_id
       ),
@@ -527,8 +517,9 @@ export async function queryPaginatedWorkbenchItems(
           COALESCE(va.votes_for, 0) AS votes_for,
           COALESCE(va.votes_against, 0) AS votes_against,
           COALESCE(va.votes_abstain, 0) AS votes_abstain,
-          COALESCE(va.voted_by, '{}'::jsonb) AS voted_by,
-          COALESCE(ca.comment_count, 0) AS comment_count
+          COALESCE(ca.comment_count, 0) AS comment_count,
+          COUNT(*) OVER()::int AS total_count,
+          ROW_NUMBER() OVER (ORDER BY ${orderBySql}) AS row_idx
         FROM filtered f
         LEFT JOIN vote_agg va ON va.entity_type = f.entity_type AND va.entity_id = f.id
         LEFT JOIN cmt_agg ca ON ca.entity_type = f.entity_type AND ca.entity_id = f.id
@@ -540,8 +531,8 @@ export async function queryPaginatedWorkbenchItems(
         p.code,
         p.title_nl,
         p.title_en,
-        p.content_nl,
-        p.content_en,
+        CASE WHEN p.title_en = '' THEN LEFT(p.content_nl, 180) ELSE '' END AS content_nl,
+        ''::text AS content_en,
         p.category_slug,
         p.entity_type,
         p.source_book,
@@ -554,34 +545,57 @@ export async function queryPaginatedWorkbenchItems(
         p.votes_for,
         p.votes_against,
         p.votes_abstain,
-        p.voted_by,
+        '{}'::jsonb AS voted_by,
         p.comment_count,
-        COALESCE(
-          (
-            SELECT array_agg(t.name ORDER BY t.name)
-            FROM entity_tags et
-            JOIN tags t ON t.id = et.tag_id
-            WHERE et.entity_type = p.entity_type AND et.entity_id = p.id
-          ),
-          ARRAY[]::text[]
-        ) AS tags
+        ARRAY[]::text[] AS tags,
+        p.total_count
       FROM paged p
+      ORDER BY p.row_idx ASC
     `
-    : `
+      : `
       ${visibleAndFilteredCtes},
       paged AS (
-        SELECT f.*
+        SELECT
+          f.*,
+          COUNT(*) OVER()::int AS total_count,
+          ROW_NUMBER() OVER (ORDER BY ${orderBySql}) AS row_idx
         FROM filtered f
         ORDER BY ${orderBySql}
         LIMIT ${pLimit} OFFSET ${pOffset}
+      ),
+      vote_page_agg AS (
+        SELECT
+          rv.entity_type,
+          rv.entity_id,
+          COUNT(*) FILTER (WHERE rv.vote = 'for')::int AS votes_for,
+          COUNT(*) FILTER (WHERE rv.vote = 'against')::int AS votes_against,
+          COUNT(*) FILTER (WHERE rv.vote = 'abstain')::int AS votes_abstain
+        FROM review_votes rv
+        WHERE EXISTS (
+          SELECT 1 FROM paged p
+          WHERE p.entity_type = rv.entity_type AND p.id = rv.entity_id
+        )
+        GROUP BY rv.entity_type, rv.entity_id
+      ),
+      cmt_page_agg AS (
+        SELECT
+          cc.entity_type,
+          cc.entity_id,
+          COUNT(*)::int AS comment_count
+        FROM committee_comments cc
+        WHERE EXISTS (
+          SELECT 1 FROM paged p
+          WHERE p.entity_type = cc.entity_type AND p.id = cc.entity_id
+        )
+        GROUP BY cc.entity_type, cc.entity_id
       )
       SELECT
         p.id,
         p.code,
         p.title_nl,
         p.title_en,
-        p.content_nl,
-        p.content_en,
+        CASE WHEN p.title_en = '' THEN LEFT(p.content_nl, 180) ELSE '' END AS content_nl,
+        ''::text AS content_en,
         p.category_slug,
         p.entity_type,
         p.source_book,
@@ -594,43 +608,58 @@ export async function queryPaginatedWorkbenchItems(
         COALESCE(va.votes_for, 0) AS votes_for,
         COALESCE(va.votes_against, 0) AS votes_against,
         COALESCE(va.votes_abstain, 0) AS votes_abstain,
-        COALESCE(va.voted_by, '{}'::jsonb) AS voted_by,
+        '{}'::jsonb AS voted_by,
         COALESCE(ca.comment_count, 0) AS comment_count,
-        COALESCE(
-          (
-            SELECT array_agg(t.name ORDER BY t.name)
-            FROM entity_tags et
-            JOIN tags t ON t.id = et.tag_id
-            WHERE et.entity_type = p.entity_type AND et.entity_id = p.id
-          ),
-          ARRAY[]::text[]
-        ) AS tags
+        ARRAY[]::text[] AS tags,
+        p.total_count
       FROM paged p
-      LEFT JOIN LATERAL (
-        SELECT
-          COUNT(*) FILTER (WHERE vote = 'for')::int AS votes_for,
-          COUNT(*) FILTER (WHERE vote = 'against')::int AS votes_against,
-          COUNT(*) FILTER (WHERE vote = 'abstain')::int AS votes_abstain,
-          jsonb_object_agg(user_id, vote) AS voted_by
-        FROM review_votes rv
-        WHERE rv.entity_type = p.entity_type AND rv.entity_id = p.id
-      ) va ON TRUE
-      LEFT JOIN LATERAL (
-        SELECT COUNT(*)::int AS comment_count
-        FROM committee_comments cc
-        WHERE cc.entity_type = p.entity_type AND cc.entity_id = p.id
-      ) ca ON TRUE
+      LEFT JOIN vote_page_agg va ON va.entity_type = p.entity_type AND va.entity_id = p.id
+      LEFT JOIN cmt_page_agg ca ON ca.entity_type = p.entity_type AND ca.entity_id = p.id
+      ORDER BY p.row_idx ASC
     `;
 
-  const rowsRes = await pool.query<SqlPageRow>(pageSql, pageParams);
+  const initialPage = Math.max(1, requestedPage);
+  const initialOffset = (initialPage - 1) * limit;
+  const pageParams = [...params, limit, initialOffset];
+  const pLimit = `$${pageParams.length - 1}`;
+  const pOffset = `$${pageParams.length}`;
+  const pageSql = buildPageSql(pLimit, pOffset);
+
+  const [rowsResInitial, editionsRes] = await Promise.all([
+    pool.query<SqlPageRow>(pageSql, pageParams),
+    includeFacets
+      ? pool.query<{ version_label: string }>(editionsSql, baseVisibilityParams)
+      : Promise.resolve(null),
+  ]);
+
+  let rows = rowsResInitial.rows;
+  let total = rows.length > 0 ? Number(rows[0].total_count ?? 0) : 0;
+  let totalPages = Math.max(1, Math.ceil(total / limit));
+  let safePage = Math.min(initialPage, totalPages);
+
+  // Only perform an extra count + clamped fetch if the caller requested a page past the end
+  if (rows.length === 0 && initialPage > 1) {
+    const countRes = await pool.query<{ total: number }>(countSql, params);
+    total = Number(countRes.rows[0]?.total ?? 0);
+    totalPages = Math.max(1, Math.ceil(total / limit));
+    safePage = Math.min(initialPage, totalPages);
+    if (total > 0) {
+      const clampedOffset = (safePage - 1) * limit;
+      const clampedParams = [...params, limit, clampedOffset];
+      const clampedRes = await pool.query<SqlPageRow>(pageSql, clampedParams);
+      rows = clampedRes.rows;
+    }
+  }
 
   return {
-    items: rowsRes.rows.map(mapSqlRowToRulesetItem),
+    items: rows.map(mapSqlRowToRulesetItem),
     total,
     page: safePage,
     limit,
     totalPages,
-    editions: ['All', ...editionsRes.rows.map((r) => r.version_label).filter(Boolean)],
+    editions: editionsRes
+      ? ['All', ...editionsRes.rows.map((r) => r.version_label).filter(Boolean)]
+      : [],
   };
 }
 

@@ -784,6 +784,7 @@ export function createApp() {
       const edition = typeof req.query['edition'] === 'string' ? req.query['edition'] : undefined;
       const sortKey = typeof req.query['sortKey'] === 'string' ? req.query['sortKey'] : undefined;
       const sortDir = typeof req.query['sortDir'] === 'string' ? req.query['sortDir'] : undefined;
+      const includeFacets = req.query['includeFacets'] !== '0';
 
       const payload = await queryPaginatedWorkbenchItems(pool, {
         currentUser,
@@ -797,6 +798,7 @@ export function createApp() {
         edition,
         sortKey,
         sortDir,
+        includeFacets,
       });
 
       res.json(payload);
@@ -902,6 +904,7 @@ export function createApp() {
       const author = typeof req.query['author'] === 'string' ? req.query['author'] : undefined;
       const sortKey = typeof req.query['sortKey'] === 'string' ? req.query['sortKey'] : undefined;
       const sortDir = typeof req.query['sortDir'] === 'string' ? req.query['sortDir'] : undefined;
+      const includeFacets = req.query['includeFacets'] !== '0';
 
       const payload = await queryPaginatedRevisions(pool, {
         currentUser,
@@ -914,6 +917,7 @@ export function createApp() {
         author,
         sortKey,
         sortDir,
+        includeFacets,
       });
 
       res.json(payload);
@@ -1012,6 +1016,7 @@ export function createApp() {
       const version = typeof req.query['version'] === 'string' ? req.query['version'] : undefined;
       const sortKey = typeof req.query['sortKey'] === 'string' ? req.query['sortKey'] : undefined;
       const sortDir = typeof req.query['sortDir'] === 'string' ? req.query['sortDir'] : undefined;
+      const includeFacets = req.query['includeFacets'] !== '0';
 
       const payload = await queryPaginatedChangelogs(pool, {
         currentUser,
@@ -1022,6 +1027,7 @@ export function createApp() {
         version,
         sortKey,
         sortDir,
+        includeFacets,
       });
 
       res.json(payload);

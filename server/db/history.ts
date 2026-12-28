@@ -70,6 +70,7 @@ export interface RevisionsQueryOptions {
   author?: string;
   sortKey?: string;
   sortDir?: string;
+  includeFacets?: boolean;
 }
 
 interface SqlRevisionRow {
@@ -91,6 +92,7 @@ interface SqlRevisionRow {
   reverted_by: string | null;
   revert_reason: string | null;
   created_at: Date | string;
+  total_count?: number;
 }
 
 function mapSqlRevisionRow(row: SqlRevisionRow): ItemRevision {
@@ -285,17 +287,28 @@ export async function queryPaginatedRevisions(
   const sortDir: 'asc' | 'desc' = opts.sortDir === 'desc' ? 'desc' : 'asc';
   const orderBySql = resolveRevisionOrderBySql(sortKey, sortDir);
 
-  const visibleCte = `
-    ${UNIFIED_ITEMS_CTE},
-    visible AS (
-      SELECT ir.*
-      FROM item_revisions ir
-      LEFT JOIN unified ce
-        ON ce.id = ir.entity_id
-       AND ce.entity_type = ir.entity_type
-      ${visibilityWhere}
-    )
-  `;
+  const includeFacets = opts.includeFacets !== false;
+  const needsUnifiedJoin = !canViewDrafts || isRefereeOnly;
+
+  const visibleCte = needsUnifiedJoin
+    ? `
+      ${UNIFIED_ITEMS_CTE},
+      visible AS (
+        SELECT ir.*
+        FROM item_revisions ir
+        LEFT JOIN unified ce
+          ON ce.id = ir.entity_id
+         AND ce.entity_type = ir.entity_type
+        ${visibilityWhere}
+      )
+    `
+    : `
+      WITH visible AS (
+        SELECT ir.*
+        FROM item_revisions ir
+        ${visibilityWhere}
+      )
+    `;
 
   const filteredCtes = `
     ${visibleCte},
@@ -318,17 +331,9 @@ export async function queryPaginatedRevisions(
       COALESCE(ARRAY(SELECT DISTINCT author_name FROM visible WHERE author_name <> '' ORDER BY author_name ASC), ARRAY[]::text[]) AS authors
   `;
 
-  const [countRes, facetsRes] = await Promise.all([
-    pool.query<{ total: number }>(countSql, params),
-    pool.query<{ versions: string[]; authors: string[] }>(facetsSql, baseVisibilityParams),
-  ]);
-
-  const total = Number(countRes.rows[0]?.total ?? 0);
-  const totalPages = Math.max(1, Math.ceil(total / limit));
-  const safePage = Math.min(Math.max(1, requestedPage), totalPages);
-  const offset = (safePage - 1) * limit;
-
-  const pageParams = [...params, limit, offset];
+  const initialPage = Math.max(1, requestedPage);
+  const initialOffset = (initialPage - 1) * limit;
+  const pageParams = [...params, limit, initialOffset];
   const pLimit = `$${pageParams.length - 1}`;
   const pOffset = `$${pageParams.length}`;
 
@@ -343,33 +348,58 @@ export async function queryPaginatedRevisions(
       f.revision_number,
       f.change_type,
       f.summary,
-      f.before_value,
-      f.after_value,
-      f.previous_snapshot,
+      NULL::text AS before_value,
+      NULL::text AS after_value,
+      NULL::jsonb AS previous_snapshot,
       f.author_id,
       f.author_name,
       f.author_roles,
       f.reverted,
       f.reverted_by,
       f.revert_reason,
-      f.created_at
+      f.created_at,
+      COUNT(*) OVER()::int AS total_count
     FROM filtered f
     ORDER BY ${orderBySql}
     LIMIT ${pLimit} OFFSET ${pOffset}
   `;
 
-  const rowsRes = await pool.query<SqlRevisionRow>(pageSql, pageParams);
-  const rawVersions = facetsRes.rows[0]?.versions ?? [];
-  const rawAuthors = facetsRes.rows[0]?.authors ?? [];
+  const [rowsResInitial, facetsRes] = await Promise.all([
+    pool.query<SqlRevisionRow>(pageSql, pageParams),
+    includeFacets
+      ? pool.query<{ versions: string[]; authors: string[] }>(facetsSql, baseVisibilityParams)
+      : Promise.resolve(null),
+  ]);
+
+  let rows = rowsResInitial.rows;
+  let total = rows.length > 0 ? Number(rows[0].total_count ?? 0) : 0;
+  let totalPages = Math.max(1, Math.ceil(total / limit));
+  let safePage = Math.min(initialPage, totalPages);
+
+  if (rows.length === 0 && initialPage > 1) {
+    const countRes = await pool.query<{ total: number }>(countSql, params);
+    total = Number(countRes.rows[0]?.total ?? 0);
+    totalPages = Math.max(1, Math.ceil(total / limit));
+    safePage = Math.min(initialPage, totalPages);
+    if (total > 0) {
+      const clampedOffset = (safePage - 1) * limit;
+      const clampedParams = [...params, limit, clampedOffset];
+      const clampedRes = await pool.query<SqlRevisionRow>(pageSql, clampedParams);
+      rows = clampedRes.rows;
+    }
+  }
+
+  const rawVersions = facetsRes?.rows[0]?.versions ?? [];
+  const rawAuthors = facetsRes?.rows[0]?.authors ?? [];
 
   return {
-    revisions: rowsRes.rows.map(mapSqlRevisionRow),
+    revisions: rows.map(mapSqlRevisionRow),
     total,
     page: safePage,
     limit,
     totalPages,
-    versions: ['All', ...rawVersions],
-    authors: ['All', ...rawAuthors],
+    versions: facetsRes ? ['All', ...rawVersions] : [],
+    authors: facetsRes ? ['All', ...rawAuthors] : [],
   };
 }
 
@@ -578,6 +608,7 @@ export interface ChangelogsQueryOptions {
   version?: string;
   sortKey?: string;
   sortDir?: string;
+  includeFacets?: boolean;
 }
 
 interface SqlChangelogRow {
@@ -589,6 +620,7 @@ interface SqlChangelogRow {
   summary: string;
   changed_item_codes: string[] | null;
   highlights: RulesetChangelog['highlights'] | null;
+  total_count?: number;
 }
 
 function mapSqlChangelogRow(row: SqlChangelogRow): RulesetChangelog {
@@ -769,6 +801,8 @@ export async function queryPaginatedChangelogs(
   const sortDir: 'asc' | 'desc' = opts.sortDir === 'desc' ? 'desc' : 'asc';
   const orderBySql = resolveChangelogOrderBySql(sortKey, sortDir);
 
+  const includeFacets = opts.includeFacets !== false;
+
   const filteredCtes = `
     ${visibleCte},
     filtered AS (
@@ -791,17 +825,9 @@ export async function queryPaginatedChangelogs(
     ORDER BY ruleset_version ASC
   `;
 
-  const [countRes, versionsRes] = await Promise.all([
-    pool.query<{ total: number }>(countSql, params),
-    pool.query<{ ruleset_version: string }>(versionsSql, baseVisibilityParams),
-  ]);
-
-  const total = Number(countRes.rows[0]?.total ?? 0);
-  const totalPages = Math.max(1, Math.ceil(total / limit));
-  const safePage = Math.min(Math.max(1, requestedPage), totalPages);
-  const offset = (safePage - 1) * limit;
-
-  const pageParams = [...params, limit, offset];
+  const initialPage = Math.max(1, requestedPage);
+  const initialOffset = (initialPage - 1) * limit;
+  const pageParams = [...params, limit, initialOffset];
   const pLimit = `$${pageParams.length - 1}`;
   const pOffset = `$${pageParams.length}`;
 
@@ -815,20 +841,46 @@ export async function queryPaginatedChangelogs(
       f.author_name,
       f.summary,
       f.changed_item_codes,
-      f.highlights
+      f.highlights,
+      COUNT(*) OVER()::int AS total_count
     FROM filtered f
     ORDER BY ${orderBySql}
     LIMIT ${pLimit} OFFSET ${pOffset}
   `;
 
-  const rowsRes = await pool.query<SqlChangelogRow>(pageSql, pageParams);
+  const [rowsResInitial, versionsRes] = await Promise.all([
+    pool.query<SqlChangelogRow>(pageSql, pageParams),
+    includeFacets
+      ? pool.query<{ ruleset_version: string }>(versionsSql, baseVisibilityParams)
+      : Promise.resolve(null),
+  ]);
+
+  let rows = rowsResInitial.rows;
+  let total = rows.length > 0 ? Number(rows[0].total_count ?? 0) : 0;
+  let totalPages = Math.max(1, Math.ceil(total / limit));
+  let safePage = Math.min(initialPage, totalPages);
+
+  if (rows.length === 0 && initialPage > 1) {
+    const countRes = await pool.query<{ total: number }>(countSql, params);
+    total = Number(countRes.rows[0]?.total ?? 0);
+    totalPages = Math.max(1, Math.ceil(total / limit));
+    safePage = Math.min(initialPage, totalPages);
+    if (total > 0) {
+      const clampedOffset = (safePage - 1) * limit;
+      const clampedParams = [...params, limit, clampedOffset];
+      const clampedRes = await pool.query<SqlChangelogRow>(pageSql, clampedParams);
+      rows = clampedRes.rows;
+    }
+  }
 
   return {
-    changelogs: rowsRes.rows.map(mapSqlChangelogRow),
+    changelogs: rows.map(mapSqlChangelogRow),
     total,
     page: safePage,
     limit,
     totalPages,
-    versions: ['All', ...versionsRes.rows.map((r) => r.ruleset_version).filter(Boolean)],
+    versions: versionsRes
+      ? ['All', ...versionsRes.rows.map((r) => r.ruleset_version).filter(Boolean)]
+      : [],
   };
 }

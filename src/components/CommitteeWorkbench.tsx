@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Plus,
   Pencil,
@@ -236,14 +236,20 @@ export const CommitteeWorkbench: React.FC<CommitteeWorkbenchProps> = ({
     currentUser.roles.includes('Moderator') ||
     currentUser.roles.includes('Admin');
 
+  const itemById = useMemo(
+    () => new Map(items.map((i) => [i.id, i])),
+    [items]
+  );
+
   const visibleItems = useMemo(() => {
+    if (useServerMode) return [];
     if (isRefereeOnly) {
       return items.filter((i) => isItemOwner(i, currentUser, revisions));
     }
     return items.filter((i) =>
       canInspectItem(i, currentUser, roleDefinitions, revisions)
     );
-  }, [items, isRefereeOnly, currentUser, roleDefinitions, revisions]);
+  }, [useServerMode, items, isRefereeOnly, currentUser, roleDefinitions, revisions]);
 
   // Filters
   const [search, setSearch] = useState('');
@@ -276,6 +282,8 @@ export const CommitteeWorkbench: React.FC<CommitteeWorkbenchProps> = ({
 
   // Server pagination & detail state (active when dbConfigured)
   const [serverResponse, setServerResponse] = useState<PaginatedItemsResponse | null>(null);
+  const [cachedEditions, setCachedEditions] = useState<string[] | null>(null);
+  const loadedEditionsKeyRef = useRef<string | null>(null);
   const [isLoadingPage, setIsLoadingPage] = useState(false);
   const [pageError, setPageError] = useState<string | null>(null);
 
@@ -392,6 +400,12 @@ export const CommitteeWorkbench: React.FC<CommitteeWorkbenchProps> = ({
       params.set('sortDir', sortState.direction);
     }
 
+    const facetKey = `${currentUser.id}:${refreshSignal}`;
+    const shouldFetchFacets = loadedEditionsKeyRef.current !== facetKey;
+    if (!shouldFetchFacets) {
+      params.set('includeFacets', '0');
+    }
+
     fetch(`/api/items?${params.toString()}`, {
       cache: 'no-store',
       credentials: 'include',
@@ -407,6 +421,10 @@ export const CommitteeWorkbench: React.FC<CommitteeWorkbenchProps> = ({
         return body as PaginatedItemsResponse;
       })
       .then((data) => {
+        if (shouldFetchFacets && data.editions && data.editions.length > 0) {
+          loadedEditionsKeyRef.current = facetKey;
+          setCachedEditions(data.editions);
+        }
         setServerResponse(data);
         setPageError(null);
         if (data.page !== currentPage) {
@@ -426,6 +444,7 @@ export const CommitteeWorkbench: React.FC<CommitteeWorkbenchProps> = ({
     return () => controller.abort();
   }, [
     useServerMode,
+    currentUser.id,
     currentPage,
     pageSize,
     debouncedSearch,
@@ -481,22 +500,23 @@ export const CommitteeWorkbench: React.FC<CommitteeWorkbenchProps> = ({
     return () => controller.abort();
   }, [useServerMode, selectedId, refreshSignal]);
 
-  const localEditions = useMemo(
-    () => ['All', ...Array.from(new Set(visibleItems.map((i) => i.version)))],
-    [visibleItems]
-  );
+  const localEditions = useMemo(() => {
+    if (useServerMode) return ['All'];
+    return ['All', ...Array.from(new Set(visibleItems.map((i) => i.version)))];
+  }, [useServerMode, visibleItems]);
 
   const editions = useServerMode
-    ? serverResponse?.editions ?? localEditions
+    ? (serverResponse?.editions?.length ? serverResponse.editions : cachedEditions) ?? localEditions
     : localEditions;
 
   const commentCounts = useMemo(() => {
+    if (useServerMode) return {};
     const map: Record<string, number> = {};
     for (const c of comments) {
       map[c.itemId] = (map[c.itemId] ?? 0) + 1;
     }
     return map;
-  }, [comments]);
+  }, [useServerMode, comments]);
 
   const getProposerInfo = (item: RulesetItem) => {
     const createdRev = revisions.find(
@@ -699,12 +719,19 @@ export const CommitteeWorkbench: React.FC<CommitteeWorkbenchProps> = ({
   const selectedItem = useMemo(() => {
     if (!selectedId) return null;
     if (activeDetail) return activeDetail.item;
+    if (useServerMode) {
+      return (
+        itemById.get(selectedId) ??
+        paginatedItems.find((i) => i.id === selectedId) ??
+        null
+      );
+    }
     return (
       paginatedItems.find((i) => i.id === selectedId) ??
       visibleItems.find((i) => i.id === selectedId) ??
       null
     );
-  }, [selectedId, activeDetail, paginatedItems, visibleItems]);
+  }, [selectedId, activeDetail, useServerMode, itemById, paginatedItems, visibleItems]);
 
   const selectedRevisions = useMemo(
     () => (activeDetail ? activeDetail.revisions : revisions),
