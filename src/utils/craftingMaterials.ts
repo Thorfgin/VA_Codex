@@ -310,15 +310,18 @@ export function buildMundaneCode(name: string, cost: string, isNew = false): str
 export function formatMaterialProposalContent(params: {
   name: string;
   nameEn?: string;
+  rarity?: 'Common' | 'Scarce' | 'Rare' | null;
   requiredSkill: string;
   inspirationCost: number;
   imbueCap: number;
   notesNl?: string;
   notesEn?: string;
 }): { contentNl: string; contentEn: string } {
-  const { name, nameEn, requiredSkill, inspirationCost, imbueCap, notesNl, notesEn } = params;
-  const baseNl = `Materiaal: ${name}\nVaardigheid: ${requiredSkill}\nInspiratie / eenheid: ${inspirationCost}\nImbue Cap / eenheid: +${imbueCap}`;
-  const baseEn = `Material: ${nameEn?.trim() || name}\nRequired skill: ${getCraftSkillEn(
+  const { name, nameEn, rarity, requiredSkill, inspirationCost, imbueCap, notesNl, notesEn } = params;
+  const rarityLineNl = rarity ? `\nZeldzaamheid / Rarity: ${rarity}` : '';
+  const rarityLineEn = rarity ? `\nRarity: ${rarity}` : '';
+  const baseNl = `Materiaal: ${name}${rarityLineNl}\nVaardigheid: ${requiredSkill}\nInspiratie / eenheid: ${inspirationCost}\nImbue Cap / eenheid: +${imbueCap}`;
+  const baseEn = `Material: ${nameEn?.trim() || name}${rarityLineEn}\nRequired skill: ${getCraftSkillEn(
     requiredSkill
   )}\nInspiration / unit: ${inspirationCost}\nImbue Cap / unit: +${imbueCap}`;
 

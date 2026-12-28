@@ -1557,6 +1557,19 @@ export const MaterialDetailModal: React.FC<MaterialDetailModalProps> = ({
               </button>
             )}
             <div className="flex flex-wrap items-center gap-2 text-[11px]">
+              {material.rarity && (
+                <span
+                  className={`rounded-sm border px-2 py-0.5 text-[10px] font-medium ${
+                    material.rarity === 'Common'
+                      ? 'border-[#16A34A]/30 bg-[#16A34A]/5 text-[#15803D]'
+                      : material.rarity === 'Scarce'
+                      ? 'border-[#D97706]/30 bg-[#D97706]/5 text-[#B45309]'
+                      : 'border-[#800020]/30 bg-[#800020]/5 text-[#800020]'
+                  }`}
+                >
+                  {material.rarity}
+                </span>
+              )}
               <span className="text-[#6B6560]">
                 {book}
                 {tier !== '—' && (

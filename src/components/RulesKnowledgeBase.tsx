@@ -1172,6 +1172,7 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
   const [craftMatNameEn, setCraftMatNameEn] = useState('');
   const [craftMatSkill, setCraftMatSkill] = useState<string>(CRAFT_SKILL_OPTIONS[0]);
   const [craftMatTier, setCraftMatTier] = useState<'A' | 'B' | 'C'>('A');
+  const [craftMatRarity, setCraftMatRarity] = useState<'Common' | 'Scarce' | 'Rare' | ''>('Common');
   const [craftMatInsp, setCraftMatInsp] = useState('1');
   const [craftMatCap, setCraftMatCap] = useState('3');
   const [craftMatNotesNl, setCraftMatNotesNl] = useState('');
@@ -1226,6 +1227,7 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
     setCraftMatNameEn('');
     setCraftMatSkill(defaultSkill);
     setCraftMatTier(defaultTier);
+    setCraftMatRarity(defaultTier === 'A' ? 'Common' : defaultTier === 'B' ? 'Scarce' : defaultTier === 'C' ? 'Rare' : 'Common');
     setCraftMatInsp('1');
     setCraftMatCap('3');
     setCraftMatNotesNl('');
@@ -1242,6 +1244,7 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
     setCraftMatNameEn(getMaterialNameEn(mat.name) ?? '');
     setCraftMatSkill(book);
     setCraftMatTier(tier === 'B' || tier === 'C' ? tier : 'A');
+    setCraftMatRarity(mat.rarity ?? (tier === 'A' ? 'Common' : tier === 'B' ? 'Scarce' : tier === 'C' ? 'Rare' : 'Common'));
     setCraftMatInsp(String(mat.inspirationCost));
     setCraftMatCap(String(mat.imbueCap));
     setCraftMatNotesNl('');
@@ -1317,6 +1320,7 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
       const { contentNl, contentEn } = formatMaterialProposalContent({
         name: cleanName,
         nameEn: craftMatNameEn.trim() || undefined,
+        rarity: craftMatRarity || undefined,
         requiredSkill: craftModalRequiredSkill,
         inspirationCost: inspCost,
         imbueCap,
@@ -1658,6 +1662,7 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
       return (
         mat.name.toLowerCase().includes(q) ||
         nameEn.toLowerCase().includes(q) ||
+        (mat.rarity?.toLowerCase().includes(q) ?? false) ||
         mat.requiredSkill.toLowerCase().includes(q) ||
         book.toLowerCase().includes(q) ||
         getBookEn(book).toLowerCase().includes(q)
@@ -4280,9 +4285,9 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
                       className="w-full rounded-sm border border-[#EBE6DF] bg-white px-2.5 py-1.5 text-sm text-[#1C1917] focus:border-[#800020] focus:outline-none"
                     >
                       <option value="All">All tiers</option>
-                      <option value="A">Tier A</option>
-                      <option value="B">Tier B</option>
-                      <option value="C">Tier C</option>
+                      <option value="A">Tier A · Common</option>
+                      <option value="B">Tier B · Scarce</option>
+                      <option value="C">Tier C · Rare</option>
                     </select>
                   </div>
                 </div>
@@ -4297,6 +4302,7 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
                       <thead>
                         <tr className="border-b border-[#EBE6DF] bg-[#FAF9F7] font-mono text-[10px] uppercase tracking-wider text-[#6B6560]">
                           <th className="py-2 pl-4 pr-3 font-semibold">Material</th>
+                          <th className="px-3 py-2 font-semibold">Rarity</th>
                           <th className="px-3 py-2 font-semibold">Primary Skill</th>
                           <th className="px-3 py-2 font-semibold">Insp / unit</th>
                           <th className="px-3 py-2 font-semibold">Cap / unit</th>
@@ -4341,6 +4347,17 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
                                   <p className="text-[11px] italic text-[#6B6560]">
                                     {getMaterialNameEn(mat.name)}
                                   </p>
+                                )}
+                              </td>
+                              <td className="whitespace-nowrap px-3 py-2">
+                                {mat.rarity ? (
+                                  <span
+                                    className={`rounded-sm border px-2 py-0.5 text-[10px] font-medium ${HERB_RARITY_STYLES[mat.rarity]}`}
+                                  >
+                                    {mat.rarity}
+                                  </span>
+                                ) : (
+                                  <span className="font-mono text-[11px] text-[#6B6560]">—</span>
                                 )}
                               </td>
                               <td className="whitespace-nowrap px-3 py-2 text-xs">
@@ -7046,7 +7063,13 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
                     </label>
                     <select
                       value={craftMatSkill}
-                      onChange={(e) => setCraftMatSkill(e.target.value)}
+                      onChange={(e) => {
+                        const nextSkill = e.target.value;
+                        setCraftMatSkill(nextSkill);
+                        if (nextSkill !== UNIVERSAL_CRAFT_SKILL) {
+                          setCraftMatRarity(craftMatTier === 'A' ? 'Common' : craftMatTier === 'B' ? 'Scarce' : 'Rare');
+                        }
+                      }}
                       className="w-full rounded-sm border border-[#EBE6DF] bg-white px-3 py-1.5 text-sm focus:border-[#800020] focus:outline-none"
                     >
                       {CRAFT_SKILL_OPTIONS.map((skill) => (
@@ -7066,9 +7089,11 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
                     <select
                       value={craftMatSkill === UNIVERSAL_CRAFT_SKILL ? '—' : craftMatTier}
                       disabled={craftMatSkill === UNIVERSAL_CRAFT_SKILL}
-                      onChange={(e) =>
-                        setCraftMatTier(e.target.value as 'A' | 'B' | 'C')
-                      }
+                      onChange={(e) => {
+                        const nextTier = e.target.value as 'A' | 'B' | 'C';
+                        setCraftMatTier(nextTier);
+                        setCraftMatRarity(nextTier === 'A' ? 'Common' : nextTier === 'B' ? 'Scarce' : 'Rare');
+                      }}
                       className="w-full rounded-sm border border-[#EBE6DF] bg-white px-3 py-1.5 text-sm disabled:bg-[#FAF9F7] disabled:text-[#A8A29E] focus:border-[#800020] focus:outline-none"
                     >
                       {craftMatSkill === UNIVERSAL_CRAFT_SKILL ? (
@@ -7080,6 +7105,24 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
                           <option value="C">Tier C</option>
                         </>
                       )}
+                    </select>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                  <div>
+                    <label className="mb-1 block text-xs font-medium text-[#444444]">
+                      Rarity
+                    </label>
+                    <select
+                      value={craftMatRarity}
+                      onChange={(e) => setCraftMatRarity(e.target.value as 'Common' | 'Scarce' | 'Rare' | '')}
+                      className="w-full rounded-sm border border-[#EBE6DF] bg-white px-3 py-1.5 text-sm focus:border-[#800020] focus:outline-none"
+                    >
+                      <option value="">None / N/A</option>
+                      <option value="Common">Common</option>
+                      <option value="Scarce">Scarce</option>
+                      <option value="Rare">Rare</option>
                     </select>
                   </div>
                 </div>

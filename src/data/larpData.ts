@@ -663,9 +663,20 @@ const RAW_CRAFTING_MATERIALS: Array<Omit<CraftingMaterial, 'skillId'>> = [
   { name: 'Extra Creativiteit', inspirationCost: 2, imbueCap: 1, requiredSkill: 'Elke crafting vaardigheid' },
 ];
 
+function getMaterialRarityFromSkill(
+  requiredSkill: string
+): 'Common' | 'Scarce' | 'Rare' | null {
+  const match = requiredSkill.trim().match(/\b([ABC])$/);
+  if (match?.[1] === 'A') return 'Common';
+  if (match?.[1] === 'B') return 'Scarce';
+  if (match?.[1] === 'C') return 'Rare';
+  return null;
+}
+
 export const CRAFTING_MATERIALS: CraftingMaterial[] = RAW_CRAFTING_MATERIALS.map(
   (mat) => ({
     ...mat,
+    rarity: getMaterialRarityFromSkill(mat.requiredSkill),
     skillId: getCraftingSkillId(mat.requiredSkill) ?? undefined,
   })
 );

@@ -505,6 +505,7 @@ export interface AlchemyRecipe {
 
 export interface CraftingMaterial {
   name: string;
+  rarity?: 'Common' | 'Scarce' | 'Rare' | null;
   inspirationCost: number;
   imbueCap: number;
   requiredSkill: string;
