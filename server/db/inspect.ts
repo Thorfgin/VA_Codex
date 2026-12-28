@@ -84,6 +84,7 @@ export async function inspectPublicSchema(pool: Pool): Promise<DbSchemaReport> {
               WHEN 'u' THEN 'UNIQUE'
               WHEN 'c' THEN 'CHECK'
               WHEN 'x' THEN 'EXCLUSION'
+              WHEN 'n' THEN 'NOT NULL'
               ELSE con.contype::text
             END,
             'definition', pg_get_constraintdef(con.oid)

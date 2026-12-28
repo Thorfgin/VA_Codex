@@ -7056,8 +7056,8 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
                   </div>
                 </div>
 
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                  <div className="sm:col-span-2">
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-12">
+                  <div className="sm:col-span-7">
                     <label className="mb-1 block text-xs font-medium text-[#444444]">
                       Required Crafting Skill *
                     </label>
@@ -7082,7 +7082,7 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
                       </option>
                     </select>
                   </div>
-                  <div>
+                  <div className="sm:col-span-5">
                     <label className="mb-1 block text-xs font-medium text-[#444444]">
                       Tier *
                     </label>
@@ -7125,9 +7125,6 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
                       <option value="Rare">Rare</option>
                     </select>
                   </div>
-                </div>
-
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                   <div>
                     <label className="mb-1 block text-xs font-medium text-[#444444]">
                       Inspiration / Unit *
@@ -7156,6 +7153,8 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
                       className="w-full rounded-sm border border-[#EBE6DF] px-3 py-1.5 font-mono text-sm tabular-nums focus:border-[#800020] focus:outline-none"
                     />
                   </div>
+                </div>
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                   <div>
                     <label className="mb-1 block text-xs font-medium text-[#444444]">
                       Rule Code
@@ -7167,7 +7166,7 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
                         setCraftMatCodeTouched(true);
                         setCraftMatCode(e.target.value);
                       }}
-                      className="w-full rounded-sm border border-[#EBE6DF] px-3 py-1.5 font-mono text-sm focus:border-[#800020] focus:outline-none"
+                      className="w-full rounded-sm border border-[#EBE6DF] bg-white px-3 py-1.5 font-mono text-sm uppercase text-[#1C1917] focus:border-[#800020] focus:outline-none"
                     />
                   </div>
                 </div>

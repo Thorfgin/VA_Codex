@@ -878,6 +878,170 @@ async function runSchemaAndSeed(db: CodexDatabase): Promise<void> {
     await pool.query(`ALTER TABLE item_revisions DROP COLUMN IF EXISTS item_id`);
   }
 
+  // 5b. Idempotently align legacy table nullability, FKs, and CHECK constraints
+  // so upgraded Preview/Production DBs match fresh installs from CREATE TABLE above.
+  await pool.query(`
+    ALTER TABLE public.import_batches ALTER COLUMN imported_by_id DROP NOT NULL;
+    ALTER TABLE public.committee_comments ALTER COLUMN author_id DROP NOT NULL;
+    ALTER TABLE public.item_revisions ALTER COLUMN author_id DROP NOT NULL;
+
+    -- Null out orphaned nullable references before attaching ON DELETE SET NULL FKs
+    -- (display names/roles remain preserved on each row).
+    UPDATE public.import_batches
+      SET imported_by_id = NULL
+      WHERE imported_by_id IS NOT NULL
+        AND NOT EXISTS (SELECT 1 FROM public.users u WHERE u.id = imported_by_id);
+
+    UPDATE public.committee_comments
+      SET author_id = NULL
+      WHERE author_id IS NOT NULL
+        AND NOT EXISTS (SELECT 1 FROM public.users u WHERE u.id = author_id);
+
+    UPDATE public.item_revisions
+      SET author_id = NULL
+      WHERE author_id IS NOT NULL
+        AND NOT EXISTS (SELECT 1 FROM public.users u WHERE u.id = author_id);
+
+    UPDATE public.item_revisions
+      SET version_id = NULL
+      WHERE version_id IS NOT NULL
+        AND NOT EXISTS (SELECT 1 FROM public.ruleset_versions v WHERE v.id = version_id);
+
+    DO $$
+    BEGIN
+      -- CHECK constraints (guarded so unexpected existing rows never block startup)
+      IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conrelid = 'public.users'::regclass
+          AND contype = 'c'
+          AND pg_get_constraintdef(oid) LIKE '%status%'
+      ) AND NOT EXISTS (
+        SELECT 1 FROM public.users
+        WHERE status NOT IN ('Active', 'Pending', 'Denied', 'Inactive')
+      ) THEN
+        ALTER TABLE public.users
+          ADD CONSTRAINT users_status_check
+          CHECK (status IN ('Active', 'Pending', 'Denied', 'Inactive'));
+      END IF;
+
+      IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conrelid = 'public.ruleset_versions'::regclass
+          AND contype = 'c'
+          AND pg_get_constraintdef(oid) LIKE '%status%'
+      ) AND NOT EXISTS (
+        SELECT 1 FROM public.ruleset_versions
+        WHERE status NOT IN ('Active', 'Draft', 'Archived')
+      ) THEN
+        ALTER TABLE public.ruleset_versions
+          ADD CONSTRAINT ruleset_versions_status_check
+          CHECK (status IN ('Active', 'Draft', 'Archived'));
+      END IF;
+
+      IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conrelid = 'public.import_batches'::regclass
+          AND contype = 'c'
+          AND pg_get_constraintdef(oid) LIKE '%mode%'
+      ) AND NOT EXISTS (
+        SELECT 1 FROM public.import_batches
+        WHERE mode NOT IN ('additive', 'upsert')
+      ) THEN
+        ALTER TABLE public.import_batches
+          ADD CONSTRAINT import_batches_mode_check
+          CHECK (mode IN ('additive', 'upsert'));
+      END IF;
+
+      IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conrelid = 'public.item_revisions'::regclass
+          AND contype = 'c'
+          AND pg_get_constraintdef(oid) LIKE '%change_type%'
+      ) AND NOT EXISTS (
+        SELECT 1 FROM public.item_revisions
+        WHERE change_type NOT IN ('Created', 'Content Edit', 'Status Change', 'Approved', 'Published', 'Reverted', 'Deleted')
+      ) THEN
+        ALTER TABLE public.item_revisions
+          ADD CONSTRAINT item_revisions_change_type_check
+          CHECK (change_type IN ('Created', 'Content Edit', 'Status Change', 'Approved', 'Published', 'Reverted', 'Deleted'));
+      END IF;
+
+      -- Foreign keys
+      IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint c
+        JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = ANY(c.conkey)
+        WHERE c.conrelid = 'public.ruleset_changelogs'::regclass
+          AND c.contype = 'f'
+          AND a.attname = 'version_id'
+      ) AND NOT EXISTS (
+        SELECT 1 FROM public.ruleset_changelogs cl
+        WHERE NOT EXISTS (SELECT 1 FROM public.ruleset_versions v WHERE v.id = cl.version_id)
+      ) THEN
+        ALTER TABLE public.ruleset_changelogs
+          ADD CONSTRAINT ruleset_changelogs_version_id_fkey
+          FOREIGN KEY (version_id) REFERENCES public.ruleset_versions(id) ON DELETE RESTRICT;
+      END IF;
+
+      IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint c
+        JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = ANY(c.conkey)
+        WHERE c.conrelid = 'public.import_batches'::regclass
+          AND c.contype = 'f'
+          AND a.attname = 'imported_by_id'
+      ) THEN
+        ALTER TABLE public.import_batches
+          ADD CONSTRAINT import_batches_imported_by_id_fkey
+          FOREIGN KEY (imported_by_id) REFERENCES public.users(id) ON DELETE SET NULL;
+      END IF;
+
+      IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint c
+        JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = ANY(c.conkey)
+        WHERE c.conrelid = 'public.committee_comments'::regclass
+          AND c.contype = 'f'
+          AND a.attname = 'author_id'
+      ) THEN
+        ALTER TABLE public.committee_comments
+          ADD CONSTRAINT committee_comments_author_id_fkey
+          FOREIGN KEY (author_id) REFERENCES public.users(id) ON DELETE SET NULL;
+      END IF;
+
+      IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint c
+        JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = ANY(c.conkey)
+        WHERE c.conrelid = 'public.item_revisions'::regclass
+          AND c.contype = 'f'
+          AND a.attname = 'author_id'
+      ) THEN
+        ALTER TABLE public.item_revisions
+          ADD CONSTRAINT item_revisions_author_id_fkey
+          FOREIGN KEY (author_id) REFERENCES public.users(id) ON DELETE SET NULL;
+      END IF;
+
+      IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint c
+        JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = ANY(c.conkey)
+        WHERE c.conrelid = 'public.item_revisions'::regclass
+          AND c.contype = 'f'
+          AND a.attname = 'version_id'
+      ) THEN
+        ALTER TABLE public.item_revisions
+          ADD CONSTRAINT item_revisions_version_id_fkey
+          FOREIGN KEY (version_id) REFERENCES public.ruleset_versions(id) ON DELETE SET NULL;
+      END IF;
+    END $$;
+
+    -- Secondary lookup indexes for cross-entity joins and governance feeds
+    CREATE INDEX IF NOT EXISTS entity_tags_tag_id_idx
+      ON public.entity_tags (tag_id);
+    CREATE INDEX IF NOT EXISTS committee_comments_entity_idx
+      ON public.committee_comments (entity_type, entity_id);
+    CREATE INDEX IF NOT EXISTS item_revisions_entity_idx
+      ON public.item_revisions (entity_type, entity_id);
+    CREATE INDEX IF NOT EXISTS alchemy_recipe_herbs_herb_id_idx
+      ON public.alchemy_recipe_herbs (herb_id);
+  `);
+
   // 6. Seed missing base rules, Combat Calls, Game Signals, comments, revisions, changelogs
   await seedMissingDomainCanon(db);
 
