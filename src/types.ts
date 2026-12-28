@@ -654,3 +654,38 @@ export interface CanonImportSummary {
   itemsSkipped: number;
 }
 
+export interface DbColumnSchema {
+  name: string;
+  dataType: string;
+  udtName: string;
+  nullable: boolean;
+  defaultValue: string | null;
+}
+
+export interface DbConstraintSchema {
+  name: string;
+  type: string;
+  definition: string;
+}
+
+export interface DbIndexSchema {
+  name: string;
+  definition: string;
+}
+
+export interface DbTableSchema {
+  name: string;
+  rowCount: number;
+  columns: DbColumnSchema[];
+  constraints: DbConstraintSchema[];
+  indexes: DbIndexSchema[];
+}
+
+export interface DbSchemaReport {
+  inspectedAt: string;
+  schema: string;
+  environment: string;
+  tableCount: number;
+  totalRows: number;
+  tables: DbTableSchema[];
+}
