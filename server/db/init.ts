@@ -9,6 +9,13 @@ import { buildHerbSeeds } from '../../src/data/herbsSeed.js';
 import { buildAlchemyRecipeSeeds } from '../../src/data/alchemyRecipesSeed.js';
 import { buildCraftingMaterialSeeds } from '../../src/data/craftingMaterialsSeed.js';
 import { buildCraftingRecipeSeeds } from '../../src/data/craftingRecipesSeed.js';
+import { buildSkillSeeds } from '../../src/data/skillsSeed.js';
+import {
+  buildSpellDefinitionSeeds,
+  inferSpellDefinitionGroup,
+} from '../../src/data/spellDefinitionsSeed.js';
+import { buildImbueSeeds } from '../../src/data/imbuesSeed.js';
+import { buildLandSeeds, buildPeopleSeeds } from '../../src/data/landsPeoplesSeed.js';
 import {
   INITIAL_COMMENTS,
   INITIAL_ITEM_REVISIONS,
@@ -26,13 +33,18 @@ import {
   craftingRecipesTable,
   gameSignalsTable,
   herbsTable,
+  imbuesTable,
   itemRevisionsTable,
+  landsTable,
+  peoplesTable,
   reviewVotesTable,
   roleDefinitionsTable,
   ruleCategoriesTable,
   rulesTable,
   rulesetChangelogsTable,
   rulesetVersionsTable,
+  skillsTable,
+  spellDefinitionsTable,
   userRolesTable,
   usersTable,
 } from '../../src/db/schema.js';
@@ -41,13 +53,20 @@ import {
   parseCallMetaFromText,
   parseCraftingRecipeMetaFromText,
   parseHerbMetaFromText,
+  parseImbueMetaFromText,
+  parseLandMetaFromText,
   parseMaterialMetaFromText,
+  parsePeopleMetaFromText,
   parseRecipeMetaFromText,
   parseSignalMetaFromText,
+  parseSkillMetaFromText,
+  parseSpellDefinitionMetaFromText,
   resolveVersionId,
   syncCraftingRecipeMaterials,
   syncEntityTags,
+  syncLandProduces,
   syncRecipeHerbs,
+  syncSkillPrerequisites,
 } from './entities.js';
 
 const CANONICAL_CATEGORIES = [
@@ -75,7 +94,7 @@ const CANONICAL_CATEGORIES = [
   },
 ];
 
-const SCHEMA_SEED_VERSION = '2026-12-29-perf-v1';
+const SCHEMA_SEED_VERSION = '2026-12-29-domain-v2';
 
 interface MaintenanceState {
   activeCount: number;
@@ -298,6 +317,18 @@ async function runSchemaAndSeed(db: CodexDatabase): Promise<void> {
       items_added INTEGER NOT NULL DEFAULT 0,
       items_updated INTEGER NOT NULL DEFAULT 0,
       items_skipped INTEGER NOT NULL DEFAULT 0,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+
+    CREATE TABLE IF NOT EXISTS admin_audit_logs (
+      id TEXT PRIMARY KEY,
+      actor_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+      actor_name TEXT NOT NULL,
+      action TEXT NOT NULL,
+      target_type TEXT NOT NULL,
+      target_id TEXT NOT NULL,
+      target_label TEXT NOT NULL,
+      details TEXT NOT NULL DEFAULT '',
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
   `);
@@ -625,20 +656,175 @@ async function runSchemaAndSeed(db: CodexDatabase): Promise<void> {
       PRIMARY KEY (recipe_id, material_name)
     );
 
+    CREATE TABLE IF NOT EXISTS skills (
+      id TEXT PRIMARY KEY,
+      code TEXT NOT NULL,
+      skill_type TEXT NOT NULL DEFAULT 'basic'
+        CHECK (skill_type IN ('basic', 'extra')),
+      skill_category_nl TEXT NOT NULL DEFAULT 'Kennis & Algemeen',
+      skill_category_en TEXT NOT NULL DEFAULT 'Knowledge & General',
+      base_name_nl TEXT NOT NULL DEFAULT '',
+      base_name_en TEXT NOT NULL DEFAULT '',
+      skill_level TEXT
+        CHECK (skill_level IS NULL OR skill_level IN ('A', 'B', 'C', 'D')),
+      name_suffix_nl TEXT NOT NULL DEFAULT '',
+      name_suffix_en TEXT NOT NULL DEFAULT '',
+      name_nl TEXT NOT NULL,
+      name_en TEXT NOT NULL,
+      cost_points INTEGER NOT NULL DEFAULT 1
+        CHECK (cost_points >= 0),
+      requirements_nl TEXT NOT NULL DEFAULT '',
+      requirements_en TEXT NOT NULL DEFAULT '',
+      description_nl TEXT NOT NULL DEFAULT '',
+      description_en TEXT NOT NULL DEFAULT '',
+      category_slug TEXT NOT NULL REFERENCES rule_categories(slug) ON DELETE RESTRICT,
+      version_id TEXT NOT NULL REFERENCES ruleset_versions(id) ON DELETE RESTRICT,
+      section_ref TEXT,
+      status TEXT NOT NULL DEFAULT 'Draft'
+        CHECK (status IN ('Draft', 'Under Review', 'Approved', 'Published', 'Archived')),
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      import_batch_id TEXT REFERENCES import_batches(id) ON DELETE SET NULL,
+      created_by_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+      updated_by_name TEXT NOT NULL,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS skills_code_version_uidx
+      ON skills (lower(code), version_id);
+
+    CREATE TABLE IF NOT EXISTS skill_prerequisites (
+      skill_id TEXT NOT NULL REFERENCES skills(id) ON DELETE CASCADE,
+      prerequisite_skill_id TEXT NOT NULL REFERENCES skills(id) ON DELETE CASCADE,
+      PRIMARY KEY (skill_id, prerequisite_skill_id)
+    );
+    CREATE INDEX IF NOT EXISTS skill_prerequisites_prereq_idx
+      ON skill_prerequisites (prerequisite_skill_id);
+
+    CREATE TABLE IF NOT EXISTS spell_definitions (
+      id TEXT PRIMARY KEY,
+      code TEXT NOT NULL,
+      definition_group TEXT NOT NULL DEFAULT 'spell_definition'
+        CHECK (definition_group IN ('spell_casting', 'spell_definition', 'general_definition', 'skill_definition')),
+      name TEXT NOT NULL,
+      name_en TEXT NOT NULL DEFAULT '',
+      rule_category TEXT NOT NULL DEFAULT 'General',
+      summary_nl TEXT NOT NULL DEFAULT '',
+      summary_en TEXT NOT NULL DEFAULT '',
+      description_nl TEXT NOT NULL DEFAULT '',
+      description_en TEXT NOT NULL DEFAULT '',
+      category_slug TEXT NOT NULL REFERENCES rule_categories(slug) ON DELETE RESTRICT,
+      version_id TEXT NOT NULL REFERENCES ruleset_versions(id) ON DELETE RESTRICT,
+      section_ref TEXT,
+      status TEXT NOT NULL DEFAULT 'Draft'
+        CHECK (status IN ('Draft', 'Under Review', 'Approved', 'Published', 'Archived')),
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      import_batch_id TEXT REFERENCES import_batches(id) ON DELETE SET NULL,
+      created_by_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+      updated_by_name TEXT NOT NULL,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS spell_definitions_code_version_uidx
+      ON spell_definitions (lower(code), version_id);
+
+    CREATE TABLE IF NOT EXISTS imbues (
+      id TEXT PRIMARY KEY,
+      code TEXT NOT NULL,
+      name TEXT NOT NULL,
+      name_en TEXT NOT NULL DEFAULT '',
+      imbue_type TEXT NOT NULL DEFAULT 'Both'
+        CHECK (imbue_type IN ('Rune', 'Glyph', 'Both')),
+      cost_text TEXT NOT NULL DEFAULT '',
+      effect_nl TEXT NOT NULL DEFAULT '',
+      effect_en TEXT NOT NULL DEFAULT '',
+      requirements_nl TEXT NOT NULL DEFAULT '',
+      requirements_en TEXT NOT NULL DEFAULT '',
+      is_custom BOOLEAN NOT NULL DEFAULT FALSE,
+      category_slug TEXT NOT NULL REFERENCES rule_categories(slug) ON DELETE RESTRICT,
+      version_id TEXT NOT NULL REFERENCES ruleset_versions(id) ON DELETE RESTRICT,
+      section_ref TEXT,
+      status TEXT NOT NULL DEFAULT 'Draft'
+        CHECK (status IN ('Draft', 'Under Review', 'Approved', 'Published', 'Archived')),
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      import_batch_id TEXT REFERENCES import_batches(id) ON DELETE SET NULL,
+      created_by_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+      updated_by_name TEXT NOT NULL,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS imbues_code_version_uidx
+      ON imbues (lower(code), version_id);
+    CREATE INDEX IF NOT EXISTS imbues_custom_idx
+      ON imbues (is_custom);
+
+    CREATE TABLE IF NOT EXISTS lands (
+      id TEXT PRIMARY KEY,
+      code TEXT NOT NULL,
+      name TEXT NOT NULL,
+      realm TEXT NOT NULL DEFAULT '',
+      ruler_title TEXT NOT NULL DEFAULT '',
+      owner_benefit TEXT NOT NULL DEFAULT '',
+      rep_benefit TEXT NOT NULL DEFAULT '',
+      army_strength TEXT NOT NULL DEFAULT '',
+      special_notes TEXT NOT NULL DEFAULT '',
+      category_slug TEXT NOT NULL REFERENCES rule_categories(slug) ON DELETE RESTRICT,
+      version_id TEXT NOT NULL REFERENCES ruleset_versions(id) ON DELETE RESTRICT,
+      section_ref TEXT,
+      status TEXT NOT NULL DEFAULT 'Draft'
+        CHECK (status IN ('Draft', 'Under Review', 'Approved', 'Published', 'Archived')),
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      import_batch_id TEXT REFERENCES import_batches(id) ON DELETE SET NULL,
+      created_by_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+      updated_by_name TEXT NOT NULL,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS lands_code_version_uidx
+      ON lands (lower(code), version_id);
+
+    CREATE TABLE IF NOT EXISTS land_produces (
+      land_id TEXT NOT NULL REFERENCES lands(id) ON DELETE CASCADE,
+      resource_name TEXT NOT NULL,
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY (land_id, resource_name)
+    );
+
+    CREATE TABLE IF NOT EXISTS peoples (
+      id TEXT PRIMARY KEY,
+      code TEXT NOT NULL,
+      name TEXT NOT NULL,
+      homeland TEXT NOT NULL DEFAULT '',
+      primary_produce TEXT NOT NULL DEFAULT '',
+      traits TEXT NOT NULL DEFAULT '',
+      category_slug TEXT NOT NULL REFERENCES rule_categories(slug) ON DELETE RESTRICT,
+      version_id TEXT NOT NULL REFERENCES ruleset_versions(id) ON DELETE RESTRICT,
+      section_ref TEXT,
+      status TEXT NOT NULL DEFAULT 'Draft'
+        CHECK (status IN ('Draft', 'Under Review', 'Approved', 'Published', 'Archived')),
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      import_batch_id TEXT REFERENCES import_batches(id) ON DELETE SET NULL,
+      created_by_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+      updated_by_name TEXT NOT NULL,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS peoples_code_version_uidx
+      ON peoples (lower(code), version_id);
+
     CREATE TABLE IF NOT EXISTS tags (
       id TEXT PRIMARY KEY,
       name TEXT NOT NULL UNIQUE
     );
 
     CREATE TABLE IF NOT EXISTS entity_tags (
-      entity_type TEXT NOT NULL CHECK (entity_type IN ('rule', 'combat_call', 'game_signal', 'herb', 'alchemy_recipe', 'crafting_material', 'crafting_recipe')),
+      entity_type TEXT NOT NULL CHECK (entity_type IN ('rule', 'skill', 'combat_call', 'game_signal', 'spell_definition', 'herb', 'alchemy_recipe', 'crafting_material', 'crafting_recipe', 'imbue', 'land', 'people')),
       entity_id TEXT NOT NULL,
       tag_id TEXT NOT NULL REFERENCES tags(id) ON DELETE CASCADE,
       PRIMARY KEY (entity_type, entity_id, tag_id)
     );
 
     CREATE TABLE IF NOT EXISTS review_votes (
-      entity_type TEXT NOT NULL CHECK (entity_type IN ('rule', 'combat_call', 'game_signal', 'herb', 'alchemy_recipe', 'crafting_material', 'crafting_recipe')),
+      entity_type TEXT NOT NULL CHECK (entity_type IN ('rule', 'skill', 'combat_call', 'game_signal', 'spell_definition', 'herb', 'alchemy_recipe', 'crafting_material', 'crafting_recipe', 'imbue', 'land', 'people')),
       entity_id TEXT NOT NULL,
       user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       vote TEXT NOT NULL CHECK (vote IN ('for', 'against', 'abstain')),
@@ -649,7 +835,7 @@ async function runSchemaAndSeed(db: CodexDatabase): Promise<void> {
 
     CREATE TABLE IF NOT EXISTS committee_comments (
       id TEXT PRIMARY KEY,
-      entity_type TEXT NOT NULL CHECK (entity_type IN ('rule', 'combat_call', 'game_signal', 'herb', 'alchemy_recipe', 'crafting_material', 'crafting_recipe')),
+      entity_type TEXT NOT NULL CHECK (entity_type IN ('rule', 'skill', 'combat_call', 'game_signal', 'spell_definition', 'herb', 'alchemy_recipe', 'crafting_material', 'crafting_recipe', 'imbue', 'land', 'people')),
       entity_id TEXT NOT NULL,
       author_id TEXT REFERENCES users(id) ON DELETE SET NULL,
       author_name TEXT NOT NULL,
@@ -665,7 +851,7 @@ async function runSchemaAndSeed(db: CodexDatabase): Promise<void> {
 
     CREATE TABLE IF NOT EXISTS item_revisions (
       id TEXT PRIMARY KEY,
-      entity_type TEXT NOT NULL CHECK (entity_type IN ('rule', 'combat_call', 'game_signal', 'herb', 'alchemy_recipe', 'crafting_material', 'crafting_recipe')),
+      entity_type TEXT NOT NULL CHECK (entity_type IN ('rule', 'skill', 'combat_call', 'game_signal', 'spell_definition', 'herb', 'alchemy_recipe', 'crafting_material', 'crafting_recipe', 'imbue', 'land', 'people')),
       entity_id TEXT NOT NULL,
       item_code TEXT NOT NULL,
       item_title TEXT NOT NULL,
@@ -700,7 +886,7 @@ async function runSchemaAndSeed(db: CodexDatabase): Promise<void> {
           WHERE conrelid = ('public.' || tbl)::regclass
             AND contype = 'c'
             AND pg_get_constraintdef(oid) LIKE '%entity_type%'
-            AND pg_get_constraintdef(oid) LIKE '%crafting_recipe%'
+            AND pg_get_constraintdef(oid) LIKE '%people%'
         ) THEN
           FOR con IN
             SELECT conname FROM pg_constraint
@@ -711,7 +897,7 @@ async function runSchemaAndSeed(db: CodexDatabase): Promise<void> {
             EXECUTE format('ALTER TABLE public.%I DROP CONSTRAINT %I', tbl, con.conname);
           END LOOP;
           EXECUTE format(
-            'ALTER TABLE public.%I ADD CONSTRAINT %I CHECK (entity_type IN (''rule'', ''combat_call'', ''game_signal'', ''herb'', ''alchemy_recipe'', ''crafting_material'', ''crafting_recipe''))',
+            'ALTER TABLE public.%I ADD CONSTRAINT %I CHECK (entity_type IN (''rule'', ''skill'', ''combat_call'', ''game_signal'', ''spell_definition'', ''herb'', ''alchemy_recipe'', ''crafting_material'', ''crafting_recipe'', ''imbue'', ''land'', ''people''))',
             tbl, tbl || '_entity_type_check'
           );
         END IF;
@@ -1180,6 +1366,8 @@ async function runSchemaAndSeed(db: CodexDatabase): Promise<void> {
       ON public.alchemy_recipe_herbs (herb_id);
     CREATE INDEX IF NOT EXISTS crafting_recipe_materials_material_id_idx
       ON public.crafting_recipe_materials (material_id);
+    CREATE INDEX IF NOT EXISTS admin_audit_logs_created_idx
+      ON public.admin_audit_logs (created_at DESC, id DESC);
   `);
 
   // 6. Seed missing base rules, Combat Calls, Game Signals, comments, revisions, changelogs
@@ -1869,6 +2057,609 @@ async function seedMissingDomainCanon(db: CodexDatabase): Promise<{
     await syncEntityTags(db, 'crafting_recipe', seed.id, seed.tags);
     existingCraftingRecipeIds.add(seed.id);
     existingCraftingRecipeKeys.add(k);
+    itemsAdded += 1;
+  }
+
+  // Always ensure all 43 Skills exist in skills (+ normalized skill_prerequisites)
+  // and promote any non-DEL VA-SKILL-* rows out of rules
+  const skillSeeds = buildSkillSeeds();
+  const skillSeedByCode = new Map(skillSeeds.map((s) => [s.code.toLowerCase(), s]));
+  const deferredSkillPrereqs: { id: string; prereqIds: string[]; reqText?: string }[] = [];
+
+  for (const r of allRuleRows) {
+    const upper = r.code.trim().toUpperCase();
+    const isSkillRow = upper.startsWith('VA-SKILL-') && !upper.endsWith('-DEL');
+    if (!isSkillRow) continue;
+
+    const seedFallback = skillSeedByCode.get(upper.toLowerCase());
+    const parsed = parseSkillMetaFromText(
+      r.titleNl,
+      r.titleEn,
+      r.bodyNl,
+      r.bodyEn,
+      [],
+      seedFallback
+        ? {
+            skillType: seedFallback.skillType,
+            skillCategoryNl: seedFallback.skillCategoryNl,
+            skillCategoryEn: seedFallback.skillCategoryEn,
+            skillLevel: seedFallback.skillLevel,
+            costPoints: seedFallback.costPoints,
+            requirementsNl: seedFallback.requirementsNl,
+            requirementsEn: seedFallback.requirementsEn,
+            prerequisiteSkillIds: seedFallback.prerequisiteSkillIds,
+          }
+        : undefined
+    );
+
+    await db
+      .insert(skillsTable)
+      .values({
+        id: r.id,
+        code: r.code,
+        skillType: parsed.skillType,
+        skillCategoryNl: parsed.skillCategoryNl,
+        skillCategoryEn: parsed.skillCategoryEn,
+        baseNameNl: seedFallback?.baseNameNl ?? parsed.baseNameNl,
+        baseNameEn: seedFallback?.baseNameEn ?? parsed.baseNameEn,
+        skillLevel: parsed.skillLevel,
+        nameSuffixNl: seedFallback?.nameSuffixNl ?? parsed.nameSuffixNl,
+        nameSuffixEn: seedFallback?.nameSuffixEn ?? parsed.nameSuffixEn,
+        nameNl: seedFallback?.nameNl ?? parsed.nameNl,
+        nameEn: seedFallback?.nameEn ?? parsed.nameEn,
+        costPoints: parsed.costPoints,
+        requirementsNl: parsed.requirementsNl,
+        requirementsEn: parsed.requirementsEn,
+        descriptionNl: parsed.descriptionNl,
+        descriptionEn: parsed.descriptionEn,
+        categorySlug: r.categorySlug,
+        versionId: r.versionId,
+        sectionRef: r.sectionRef,
+        status: r.status,
+        sortOrder: seedFallback?.sortOrder ?? 999,
+        importBatchId: r.importBatchId,
+        createdById: r.createdById,
+        updatedByName: r.updatedByName,
+        createdAt: r.createdAt,
+        updatedAt: r.updatedAt,
+      })
+      .onConflictDoNothing();
+
+    deferredSkillPrereqs.push({
+      id: r.id,
+      prereqIds: parsed.prerequisiteSkillIds,
+      reqText: parsed.requirementsNl,
+    });
+
+    const pool = getPool();
+    if (pool) {
+      await pool.query(
+        `UPDATE entity_tags SET entity_type = 'skill' WHERE entity_id = $1 AND entity_type = 'rule'`,
+        [r.id]
+      );
+      await pool.query(
+        `UPDATE review_votes SET entity_type = 'skill' WHERE entity_id = $1 AND entity_type = 'rule'`,
+        [r.id]
+      );
+      await pool.query(
+        `UPDATE committee_comments SET entity_type = 'skill' WHERE entity_id = $1 AND entity_type = 'rule'`,
+        [r.id]
+      );
+      await pool.query(
+        `UPDATE item_revisions SET entity_type = 'skill' WHERE entity_id = $1 AND entity_type = 'rule'`,
+        [r.id]
+      );
+    }
+    await db.delete(rulesTable).where(eq(rulesTable.id, r.id));
+  }
+
+  const existingSkills = await db
+    .select({
+      id: skillsTable.id,
+      code: skillsTable.code,
+      versionId: skillsTable.versionId,
+    })
+    .from(skillsTable);
+  const existingSkillIds = new Set(existingSkills.map((s) => s.id));
+  const existingSkillKeys = new Set(
+    existingSkills.map((s) => `${s.code.trim().toLowerCase()}::${s.versionId}`)
+  );
+
+  for (const seed of skillSeeds) {
+    const versionId = await getVersionId(seed.version);
+    const k = `${seed.code.trim().toLowerCase()}::${versionId}`;
+    if (existingSkillIds.has(seed.id) || existingSkillKeys.has(k)) continue;
+    await db
+      .insert(skillsTable)
+      .values({
+        id: seed.id,
+        code: seed.code,
+        skillType: seed.skillType,
+        skillCategoryNl: seed.skillCategoryNl,
+        skillCategoryEn: seed.skillCategoryEn,
+        baseNameNl: seed.baseNameNl,
+        baseNameEn: seed.baseNameEn,
+        skillLevel: seed.skillLevel,
+        nameSuffixNl: seed.nameSuffixNl,
+        nameSuffixEn: seed.nameSuffixEn,
+        nameNl: seed.nameNl,
+        nameEn: seed.nameEn,
+        costPoints: seed.costPoints,
+        requirementsNl: seed.requirementsNl,
+        requirementsEn: seed.requirementsEn,
+        descriptionNl: seed.descriptionNl,
+        descriptionEn: seed.descriptionEn,
+        categorySlug: seed.categorySlug,
+        versionId,
+        sectionRef: seed.sectionRef,
+        status: seed.status,
+        sortOrder: seed.sortOrder,
+        updatedByName: 'Codex Canon',
+      })
+      .onConflictDoNothing();
+    await syncEntityTags(db, 'skill', seed.id, seed.tags);
+    deferredSkillPrereqs.push({
+      id: seed.id,
+      prereqIds: seed.prerequisiteSkillIds,
+      reqText: seed.requirementsNl,
+    });
+    existingSkillIds.add(seed.id);
+    existingSkillKeys.add(k);
+    itemsAdded += 1;
+  }
+
+  for (const item of deferredSkillPrereqs) {
+    await syncSkillPrerequisites(db, item.id, item.prereqIds, item.reqText);
+  }
+
+  // Always ensure all Spell Definitions & Spell Casting entries exist in spell_definitions
+  // and promote any non-DEL VA-SPT-* / VA-DEF-* / VA-GENDEF-* / VA-SKDEF-* rows out of rules
+  const spellDefSeeds = buildSpellDefinitionSeeds();
+  const spellDefSeedByCode = new Map(spellDefSeeds.map((d) => [d.code.toLowerCase(), d]));
+
+  for (const r of allRuleRows) {
+    const upper = r.code.trim().toUpperCase();
+    const isSpellDefRow =
+      (upper.startsWith('VA-SPT-') ||
+        upper.startsWith('VA-DEF-') ||
+        upper.startsWith('VA-GENDEF-') ||
+        upper.startsWith('VA-SKDEF-')) &&
+      !upper.endsWith('-DEL');
+    if (!isSpellDefRow) continue;
+
+    const seedFallback = spellDefSeedByCode.get(upper.toLowerCase());
+    const parsed = parseSpellDefinitionMetaFromText(
+      r.code,
+      r.sectionRef ?? undefined,
+      [],
+      seedFallback?.name ?? r.titleNl,
+      seedFallback?.nameEn ?? r.titleEn,
+      r.bodyNl,
+      r.bodyEn,
+      seedFallback
+        ? {
+            definitionGroup: seedFallback.definitionGroup,
+            ruleCategory: seedFallback.ruleCategory,
+            summaryNl: seedFallback.summaryNl,
+            summaryEn: seedFallback.summaryEn,
+          }
+        : { definitionGroup: inferSpellDefinitionGroup(r.code, r.sectionRef ?? undefined) }
+    );
+
+    await db
+      .insert(spellDefinitionsTable)
+      .values({
+        id: r.id,
+        code: r.code,
+        definitionGroup: parsed.definitionGroup,
+        name: parsed.name,
+        nameEn: parsed.nameEn,
+        ruleCategory: parsed.ruleCategory,
+        summaryNl: parsed.summaryNl,
+        summaryEn: parsed.summaryEn,
+        descriptionNl: parsed.descriptionNl,
+        descriptionEn: parsed.descriptionEn,
+        categorySlug: r.categorySlug,
+        versionId: r.versionId,
+        sectionRef: r.sectionRef,
+        status: r.status,
+        sortOrder: seedFallback?.sortOrder ?? 999,
+        importBatchId: r.importBatchId,
+        createdById: r.createdById,
+        updatedByName: r.updatedByName,
+        createdAt: r.createdAt,
+        updatedAt: r.updatedAt,
+      })
+      .onConflictDoNothing();
+
+    const pool = getPool();
+    if (pool) {
+      await pool.query(
+        `UPDATE entity_tags SET entity_type = 'spell_definition' WHERE entity_id = $1 AND entity_type = 'rule'`,
+        [r.id]
+      );
+      await pool.query(
+        `UPDATE review_votes SET entity_type = 'spell_definition' WHERE entity_id = $1 AND entity_type = 'rule'`,
+        [r.id]
+      );
+      await pool.query(
+        `UPDATE committee_comments SET entity_type = 'spell_definition' WHERE entity_id = $1 AND entity_type = 'rule'`,
+        [r.id]
+      );
+      await pool.query(
+        `UPDATE item_revisions SET entity_type = 'spell_definition' WHERE entity_id = $1 AND entity_type = 'rule'`,
+        [r.id]
+      );
+    }
+    await db.delete(rulesTable).where(eq(rulesTable.id, r.id));
+  }
+
+  const existingSpellDefs = await db
+    .select({
+      id: spellDefinitionsTable.id,
+      code: spellDefinitionsTable.code,
+      versionId: spellDefinitionsTable.versionId,
+    })
+    .from(spellDefinitionsTable);
+  const existingSpellDefIds = new Set(existingSpellDefs.map((d) => d.id));
+  const existingSpellDefKeys = new Set(
+    existingSpellDefs.map((d) => `${d.code.trim().toLowerCase()}::${d.versionId}`)
+  );
+
+  for (const seed of spellDefSeeds) {
+    const versionId = await getVersionId(seed.version);
+    const k = `${seed.code.trim().toLowerCase()}::${versionId}`;
+    if (existingSpellDefIds.has(seed.id) || existingSpellDefKeys.has(k)) continue;
+    await db
+      .insert(spellDefinitionsTable)
+      .values({
+        id: seed.id,
+        code: seed.code,
+        definitionGroup: seed.definitionGroup,
+        name: seed.name,
+        nameEn: seed.nameEn,
+        ruleCategory: seed.ruleCategory,
+        summaryNl: seed.summaryNl,
+        summaryEn: seed.summaryEn,
+        descriptionNl: seed.descriptionNl,
+        descriptionEn: seed.descriptionEn,
+        categorySlug: seed.categorySlug,
+        versionId,
+        sectionRef: seed.sectionRef,
+        status: seed.status,
+        sortOrder: seed.sortOrder,
+        updatedByName: 'Codex Canon',
+      })
+      .onConflictDoNothing();
+    await syncEntityTags(db, 'spell_definition', seed.id, seed.tags);
+    existingSpellDefIds.add(seed.id);
+    existingSpellDefKeys.add(k);
+    itemsAdded += 1;
+  }
+
+  // Always ensure all Imbue Inscriptions (31 standard + 1 custom) exist in imbues
+  // and promote any non-DEL VA-IMB-* rows out of rules
+  const imbueSeeds = buildImbueSeeds();
+  const imbueSeedByCode = new Map(imbueSeeds.map((i) => [i.code.toLowerCase(), i]));
+
+  for (const r of allRuleRows) {
+    const upper = r.code.trim().toUpperCase();
+    const isImbueRow = upper.startsWith('VA-IMB-') && !upper.endsWith('-DEL');
+    if (!isImbueRow) continue;
+
+    const seedFallback = imbueSeedByCode.get(upper.toLowerCase());
+    const parsed = parseImbueMetaFromText(
+      r.code,
+      [],
+      seedFallback?.name ?? r.titleNl,
+      seedFallback?.nameEn ?? r.titleEn,
+      r.bodyNl,
+      r.bodyEn,
+      seedFallback
+        ? {
+            imbueType: seedFallback.imbueType,
+            costText: seedFallback.costText,
+            effectNl: seedFallback.effectNl,
+            effectEn: seedFallback.effectEn,
+            requirementsNl: seedFallback.requirementsNl,
+            requirementsEn: seedFallback.requirementsEn,
+            isCustom: seedFallback.isCustom,
+          }
+        : undefined
+    );
+
+    await db
+      .insert(imbuesTable)
+      .values({
+        id: r.id,
+        code: r.code,
+        name: parsed.name,
+        nameEn: parsed.nameEn,
+        imbueType: parsed.imbueType,
+        costText: parsed.costText,
+        effectNl: parsed.effectNl,
+        effectEn: parsed.effectEn,
+        requirementsNl: parsed.requirementsNl,
+        requirementsEn: parsed.requirementsEn,
+        isCustom: parsed.isCustom,
+        categorySlug: r.categorySlug,
+        versionId: r.versionId,
+        sectionRef: r.sectionRef,
+        status: r.status,
+        sortOrder: seedFallback?.sortOrder ?? 999,
+        importBatchId: r.importBatchId,
+        createdById: r.createdById,
+        updatedByName: r.updatedByName,
+        createdAt: r.createdAt,
+        updatedAt: r.updatedAt,
+      })
+      .onConflictDoNothing();
+
+    const pool = getPool();
+    if (pool) {
+      await pool.query(
+        `UPDATE entity_tags SET entity_type = 'imbue' WHERE entity_id = $1 AND entity_type = 'rule'`,
+        [r.id]
+      );
+      await pool.query(
+        `UPDATE review_votes SET entity_type = 'imbue' WHERE entity_id = $1 AND entity_type = 'rule'`,
+        [r.id]
+      );
+      await pool.query(
+        `UPDATE committee_comments SET entity_type = 'imbue' WHERE entity_id = $1 AND entity_type = 'rule'`,
+        [r.id]
+      );
+      await pool.query(
+        `UPDATE item_revisions SET entity_type = 'imbue' WHERE entity_id = $1 AND entity_type = 'rule'`,
+        [r.id]
+      );
+    }
+    await db.delete(rulesTable).where(eq(rulesTable.id, r.id));
+  }
+
+  const existingImbues = await db
+    .select({
+      id: imbuesTable.id,
+      code: imbuesTable.code,
+      versionId: imbuesTable.versionId,
+    })
+    .from(imbuesTable);
+  const existingImbueIds = new Set(existingImbues.map((i) => i.id));
+  const existingImbueKeys = new Set(
+    existingImbues.map((i) => `${i.code.trim().toLowerCase()}::${i.versionId}`)
+  );
+
+  for (const seed of imbueSeeds) {
+    const versionId = await getVersionId(seed.version);
+    const k = `${seed.code.trim().toLowerCase()}::${versionId}`;
+    if (existingImbueIds.has(seed.id) || existingImbueKeys.has(k)) continue;
+    await db
+      .insert(imbuesTable)
+      .values({
+        id: seed.id,
+        code: seed.code,
+        name: seed.name,
+        nameEn: seed.nameEn,
+        imbueType: seed.imbueType,
+        costText: seed.costText,
+        effectNl: seed.effectNl,
+        effectEn: seed.effectEn,
+        requirementsNl: seed.requirementsNl,
+        requirementsEn: seed.requirementsEn,
+        isCustom: seed.isCustom,
+        categorySlug: seed.categorySlug,
+        versionId,
+        sectionRef: seed.sectionRef,
+        status: seed.status,
+        sortOrder: seed.sortOrder,
+        updatedByName: 'Codex Canon',
+      })
+      .onConflictDoNothing();
+    await syncEntityTags(db, 'imbue', seed.id, seed.tags);
+    existingImbueIds.add(seed.id);
+    existingImbueKeys.add(k);
+    itemsAdded += 1;
+  }
+
+  // Always ensure all 4 Lands exist in lands (+ normalized land_produces)
+  // and promote any non-DEL, non-numeric VA-LND-* rows out of rules (keeping VA-LND-01 as rule)
+  const landSeeds = buildLandSeeds();
+  const landSeedByCode = new Map(landSeeds.map((l) => [l.code.toLowerCase(), l]));
+
+  for (const r of allRuleRows) {
+    const upper = r.code.trim().toUpperCase();
+    const isLandRow =
+      upper.startsWith('VA-LND-') && !upper.endsWith('-DEL') && !/^VA-LND-\d+$/.test(upper);
+    if (!isLandRow) continue;
+
+    const seedFallback = landSeedByCode.get(upper.toLowerCase());
+    const parsed = parseLandMetaFromText(r.bodyNl, r.bodyEn, seedFallback);
+
+    await db
+      .insert(landsTable)
+      .values({
+        id: r.id,
+        code: r.code,
+        name: seedFallback?.name ?? r.titleNl,
+        realm: parsed.realm,
+        rulerTitle: parsed.rulerTitle,
+        ownerBenefit: parsed.ownerBenefit,
+        repBenefit: parsed.repBenefit,
+        armyStrength: parsed.armyStrength,
+        specialNotes: parsed.specialNotes,
+        categorySlug: r.categorySlug,
+        versionId: r.versionId,
+        sectionRef: r.sectionRef,
+        status: r.status,
+        sortOrder: seedFallback?.sortOrder ?? 999,
+        importBatchId: r.importBatchId,
+        createdById: r.createdById,
+        updatedByName: r.updatedByName,
+        createdAt: r.createdAt,
+        updatedAt: r.updatedAt,
+      })
+      .onConflictDoNothing();
+    await syncLandProduces(db, r.id, parsed.produces);
+
+    const pool = getPool();
+    if (pool) {
+      await pool.query(
+        `UPDATE entity_tags SET entity_type = 'land' WHERE entity_id = $1 AND entity_type = 'rule'`,
+        [r.id]
+      );
+      await pool.query(
+        `UPDATE review_votes SET entity_type = 'land' WHERE entity_id = $1 AND entity_type = 'rule'`,
+        [r.id]
+      );
+      await pool.query(
+        `UPDATE committee_comments SET entity_type = 'land' WHERE entity_id = $1 AND entity_type = 'rule'`,
+        [r.id]
+      );
+      await pool.query(
+        `UPDATE item_revisions SET entity_type = 'land' WHERE entity_id = $1 AND entity_type = 'rule'`,
+        [r.id]
+      );
+    }
+    await db.delete(rulesTable).where(eq(rulesTable.id, r.id));
+  }
+
+  const existingLands = await db
+    .select({
+      id: landsTable.id,
+      code: landsTable.code,
+      versionId: landsTable.versionId,
+    })
+    .from(landsTable);
+  const existingLandIds = new Set(existingLands.map((l) => l.id));
+  const existingLandKeys = new Set(
+    existingLands.map((l) => `${l.code.trim().toLowerCase()}::${l.versionId}`)
+  );
+
+  for (const seed of landSeeds) {
+    const versionId = await getVersionId(seed.version);
+    const k = `${seed.code.trim().toLowerCase()}::${versionId}`;
+    if (existingLandIds.has(seed.id) || existingLandKeys.has(k)) continue;
+    await db
+      .insert(landsTable)
+      .values({
+        id: seed.id,
+        code: seed.code,
+        name: seed.name,
+        realm: seed.realm,
+        rulerTitle: seed.rulerTitle,
+        ownerBenefit: seed.ownerBenefit,
+        repBenefit: seed.repBenefit,
+        armyStrength: seed.armyStrength,
+        specialNotes: seed.specialNotes,
+        categorySlug: seed.categorySlug,
+        versionId,
+        sectionRef: seed.sectionRef,
+        status: seed.status,
+        sortOrder: seed.sortOrder,
+        updatedByName: 'Codex Canon',
+      })
+      .onConflictDoNothing();
+    await syncLandProduces(db, seed.id, seed.produces);
+    await syncEntityTags(db, 'land', seed.id, seed.tags);
+    existingLandIds.add(seed.id);
+    existingLandKeys.add(k);
+    itemsAdded += 1;
+  }
+
+  // Always ensure all 4 Peoples exist in peoples
+  // and promote any non-DEL, non-numeric VA-PPL-* rows out of rules
+  const peopleSeeds = buildPeopleSeeds();
+  const peopleSeedByCode = new Map(peopleSeeds.map((p) => [p.code.toLowerCase(), p]));
+
+  for (const r of allRuleRows) {
+    const upper = r.code.trim().toUpperCase();
+    const isPeopleRow =
+      upper.startsWith('VA-PPL-') && !upper.endsWith('-DEL') && !/^VA-PPL-\d+$/.test(upper);
+    if (!isPeopleRow) continue;
+
+    const seedFallback = peopleSeedByCode.get(upper.toLowerCase());
+    const parsed = parsePeopleMetaFromText(r.bodyNl, r.bodyEn, seedFallback);
+
+    await db
+      .insert(peoplesTable)
+      .values({
+        id: r.id,
+        code: r.code,
+        name: seedFallback?.name ?? r.titleNl,
+        homeland: parsed.homeland,
+        primaryProduce: parsed.primaryProduce,
+        traits: parsed.traits,
+        categorySlug: r.categorySlug,
+        versionId: r.versionId,
+        sectionRef: r.sectionRef,
+        status: r.status,
+        sortOrder: seedFallback?.sortOrder ?? 999,
+        importBatchId: r.importBatchId,
+        createdById: r.createdById,
+        updatedByName: r.updatedByName,
+        createdAt: r.createdAt,
+        updatedAt: r.updatedAt,
+      })
+      .onConflictDoNothing();
+
+    const pool = getPool();
+    if (pool) {
+      await pool.query(
+        `UPDATE entity_tags SET entity_type = 'people' WHERE entity_id = $1 AND entity_type = 'rule'`,
+        [r.id]
+      );
+      await pool.query(
+        `UPDATE review_votes SET entity_type = 'people' WHERE entity_id = $1 AND entity_type = 'rule'`,
+        [r.id]
+      );
+      await pool.query(
+        `UPDATE committee_comments SET entity_type = 'people' WHERE entity_id = $1 AND entity_type = 'rule'`,
+        [r.id]
+      );
+      await pool.query(
+        `UPDATE item_revisions SET entity_type = 'people' WHERE entity_id = $1 AND entity_type = 'rule'`,
+        [r.id]
+      );
+    }
+    await db.delete(rulesTable).where(eq(rulesTable.id, r.id));
+  }
+
+  const existingPeoples = await db
+    .select({
+      id: peoplesTable.id,
+      code: peoplesTable.code,
+      versionId: peoplesTable.versionId,
+    })
+    .from(peoplesTable);
+  const existingPeopleIds = new Set(existingPeoples.map((p) => p.id));
+  const existingPeopleKeys = new Set(
+    existingPeoples.map((p) => `${p.code.trim().toLowerCase()}::${p.versionId}`)
+  );
+
+  for (const seed of peopleSeeds) {
+    const versionId = await getVersionId(seed.version);
+    const k = `${seed.code.trim().toLowerCase()}::${versionId}`;
+    if (existingPeopleIds.has(seed.id) || existingPeopleKeys.has(k)) continue;
+    await db
+      .insert(peoplesTable)
+      .values({
+        id: seed.id,
+        code: seed.code,
+        name: seed.name,
+        homeland: seed.homeland,
+        primaryProduce: seed.primaryProduce,
+        traits: seed.traits,
+        categorySlug: seed.categorySlug,
+        versionId,
+        sectionRef: seed.sectionRef,
+        status: seed.status,
+        sortOrder: seed.sortOrder,
+        updatedByName: 'Codex Canon',
+      })
+      .onConflictDoNothing();
+    await syncEntityTags(db, 'people', seed.id, seed.tags);
+    existingPeopleIds.add(seed.id);
+    existingPeopleKeys.add(k);
     itemsAdded += 1;
   }
 

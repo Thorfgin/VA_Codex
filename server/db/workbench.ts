@@ -13,9 +13,9 @@ import {
   RulesetItem,
   User,
   WorkbenchSortKey,
+  canInspectCustomImbues,
   canInspectItem,
   hasPermission,
-  hasRole,
   isRefereeOnlyDraftViewer,
 } from '../../src/types.js';
 import {
@@ -34,12 +34,17 @@ import {
 
 const VALID_ENTITY_TYPES: readonly DomainEntityType[] = [
   'rule',
+  'skill',
   'combat_call',
   'game_signal',
+  'spell_definition',
   'herb',
   'alchemy_recipe',
   'crafting_material',
   'crafting_recipe',
+  'imbue',
+  'land',
+  'people',
 ];
 
 const VALID_SORT_KEYS: readonly WorkbenchSortKey[] = [
@@ -72,7 +77,8 @@ export const UNIFIED_ITEMS_CTE = `
       created_by_id,
       updated_by_name,
       updated_at,
-      code AS default_tie
+      code AS default_tie,
+      FALSE AS is_custom_imbue
     FROM rules
     UNION ALL
     SELECT
@@ -93,7 +99,8 @@ export const UNIFIED_ITEMS_CTE = `
       created_by_id,
       updated_by_name,
       updated_at,
-      name AS default_tie
+      name AS default_tie,
+      FALSE AS is_custom_imbue
     FROM combat_calls
     UNION ALL
     SELECT
@@ -114,7 +121,8 @@ export const UNIFIED_ITEMS_CTE = `
       created_by_id,
       updated_by_name,
       updated_at,
-      name AS default_tie
+      name AS default_tie,
+      FALSE AS is_custom_imbue
     FROM game_signals
     UNION ALL
     SELECT
@@ -135,7 +143,8 @@ export const UNIFIED_ITEMS_CTE = `
       created_by_id,
       updated_by_name,
       updated_at,
-      name AS default_tie
+      name AS default_tie,
+      FALSE AS is_custom_imbue
     FROM herbs
     UNION ALL
     SELECT
@@ -156,7 +165,8 @@ export const UNIFIED_ITEMS_CTE = `
       created_by_id,
       updated_by_name,
       updated_at,
-      name AS default_tie
+      name AS default_tie,
+      FALSE AS is_custom_imbue
     FROM alchemy_recipes
     UNION ALL
     SELECT
@@ -177,7 +187,8 @@ export const UNIFIED_ITEMS_CTE = `
       created_by_id,
       updated_by_name,
       updated_at,
-      name AS default_tie
+      name AS default_tie,
+      FALSE AS is_custom_imbue
     FROM crafting_materials
     UNION ALL
     SELECT
@@ -198,8 +209,119 @@ export const UNIFIED_ITEMS_CTE = `
       created_by_id,
       updated_by_name,
       updated_at,
-      name AS default_tie
+      name AS default_tie,
+      FALSE AS is_custom_imbue
     FROM crafting_recipes
+    UNION ALL
+    SELECT
+      id,
+      code,
+      name_nl AS title_nl,
+      name_en AS title_en,
+      description_nl AS content_nl,
+      description_en AS content_en,
+      category_slug,
+      'skill'::text AS entity_type,
+      8 AS kind_rank,
+      COALESCE(NULLIF(section_ref, ''), 'Vaardigheden Referentie V06') AS source_book,
+      import_batch_id,
+      version_id,
+      status,
+      sort_order,
+      created_by_id,
+      updated_by_name,
+      updated_at,
+      name_nl AS default_tie,
+      FALSE AS is_custom_imbue
+    FROM skills
+    UNION ALL
+    SELECT
+      id,
+      code,
+      name AS title_nl,
+      COALESCE(NULLIF(name_en, ''), name) AS title_en,
+      description_nl AS content_nl,
+      description_en AS content_en,
+      category_slug,
+      'spell_definition'::text AS entity_type,
+      9 AS kind_rank,
+      COALESCE(NULLIF(section_ref, ''), 'Spreuken & Definities Referentie V06') AS source_book,
+      import_batch_id,
+      version_id,
+      status,
+      sort_order,
+      created_by_id,
+      updated_by_name,
+      updated_at,
+      name AS default_tie,
+      FALSE AS is_custom_imbue
+    FROM spell_definitions
+    UNION ALL
+    SELECT
+      id,
+      code,
+      name AS title_nl,
+      COALESCE(NULLIF(name_en, ''), name) AS title_en,
+      effect_nl AS content_nl,
+      effect_en AS content_en,
+      category_slug,
+      'imbue'::text AS entity_type,
+      10 AS kind_rank,
+      COALESCE(NULLIF(section_ref, ''), CASE WHEN is_custom THEN 'Custom Imbue Inscriptions' ELSE 'Imbues & Inscripties V06' END) AS source_book,
+      import_batch_id,
+      version_id,
+      status,
+      sort_order,
+      created_by_id,
+      updated_by_name,
+      updated_at,
+      name AS default_tie,
+      is_custom AS is_custom_imbue
+    FROM imbues
+    UNION ALL
+    SELECT
+      id,
+      code,
+      name AS title_nl,
+      name AS title_en,
+      special_notes AS content_nl,
+      special_notes AS content_en,
+      category_slug,
+      'land'::text AS entity_type,
+      11 AS kind_rank,
+      COALESCE(NULLIF(section_ref, ''), 'Landerijen Referentie V06') AS source_book,
+      import_batch_id,
+      version_id,
+      status,
+      sort_order,
+      created_by_id,
+      updated_by_name,
+      updated_at,
+      name AS default_tie,
+      FALSE AS is_custom_imbue
+    FROM lands
+    UNION ALL
+    SELECT
+      id,
+      code,
+      name AS title_nl,
+      name AS title_en,
+      traits AS content_nl,
+      traits AS content_en,
+      category_slug,
+      'people'::text AS entity_type,
+      12 AS kind_rank,
+      COALESCE(NULLIF(section_ref, ''), 'Volkeren Referentie V06') AS source_book,
+      import_batch_id,
+      version_id,
+      status,
+      sort_order,
+      created_by_id,
+      updated_by_name,
+      updated_at,
+      name AS default_tie,
+      FALSE AS is_custom_imbue
+    FROM peoples
   )
 `;
 
@@ -302,7 +424,7 @@ export async function queryPaginatedWorkbenchItems(
   const limit = Math.min(Math.max(1, requestedLimit), 250);
   const requestedPage = Number.isFinite(opts.page) ? Math.trunc(opts.page!) : 1;
 
-  const isCommittee = hasRole(currentUser, 'Committee');
+  const canViewCustomImbues = canInspectCustomImbues(currentUser, roleDefinitions);
   const canViewDrafts = hasPermission(currentUser, 'view_drafts', roleDefinitions);
   const isRefereeOnly = isRefereeOnlyDraftViewer(currentUser, roleDefinitions);
 
@@ -314,10 +436,11 @@ export async function queryPaginatedWorkbenchItems(
 
   const visibilityClauses: string[] = [];
 
-  if (!isCommittee) {
+  if (!canViewCustomImbues) {
     visibilityClauses.push(`
       NOT (
-        UPPER(u.code) LIKE 'VA-IMB-CUST-%'
+        COALESCE(u.is_custom_imbue, FALSE) = TRUE
+        OR UPPER(u.code) LIKE 'VA-IMB-CUST-%'
         OR EXISTS (
           SELECT 1
           FROM entity_tags et
@@ -468,7 +591,8 @@ export async function queryPaginatedWorkbenchItems(
         r.created_by_id,
         r.updated_by_name,
         r.updated_at,
-        r.code AS default_tie
+        r.code AS default_tie,
+        FALSE AS is_custom_imbue
       FROM rules r
       UNION ALL
       SELECT
@@ -489,7 +613,8 @@ export async function queryPaginatedWorkbenchItems(
         c.created_by_id,
         c.updated_by_name,
         c.updated_at,
-        c.name AS default_tie
+        c.name AS default_tie,
+        FALSE AS is_custom_imbue
       FROM combat_calls c
       UNION ALL
       SELECT
@@ -510,7 +635,8 @@ export async function queryPaginatedWorkbenchItems(
         g.created_by_id,
         g.updated_by_name,
         g.updated_at,
-        g.name AS default_tie
+        g.name AS default_tie,
+        FALSE AS is_custom_imbue
       FROM game_signals g
       UNION ALL
       SELECT
@@ -531,7 +657,8 @@ export async function queryPaginatedWorkbenchItems(
         h.created_by_id,
         h.updated_by_name,
         h.updated_at,
-        h.name AS default_tie
+        h.name AS default_tie,
+        FALSE AS is_custom_imbue
       FROM herbs h
       UNION ALL
       SELECT
@@ -552,7 +679,8 @@ export async function queryPaginatedWorkbenchItems(
         ar.created_by_id,
         ar.updated_by_name,
         ar.updated_at,
-        ar.name AS default_tie
+        ar.name AS default_tie,
+        FALSE AS is_custom_imbue
       FROM alchemy_recipes ar
       UNION ALL
       SELECT
@@ -573,7 +701,8 @@ export async function queryPaginatedWorkbenchItems(
         cm.created_by_id,
         cm.updated_by_name,
         cm.updated_at,
-        cm.name AS default_tie
+        cm.name AS default_tie,
+        FALSE AS is_custom_imbue
       FROM crafting_materials cm
       UNION ALL
       SELECT
@@ -594,8 +723,119 @@ export async function queryPaginatedWorkbenchItems(
         cr.created_by_id,
         cr.updated_by_name,
         cr.updated_at,
-        cr.name AS default_tie
+        cr.name AS default_tie,
+        FALSE AS is_custom_imbue
       FROM crafting_recipes cr
+      UNION ALL
+      SELECT
+        sk.id,
+        sk.code,
+        sk.name_nl AS title_nl,
+        sk.name_en AS title_en,
+        sk.description_nl AS content_nl,
+        sk.description_en AS content_en,
+        sk.category_slug,
+        'skill'::text AS entity_type,
+        8 AS kind_rank,
+        COALESCE(NULLIF(sk.section_ref, ''), 'Vaardigheden Referentie V06') AS source_book,
+        sk.import_batch_id,
+        sk.version_id,
+        sk.status,
+        sk.sort_order,
+        sk.created_by_id,
+        sk.updated_by_name,
+        sk.updated_at,
+        sk.name_nl AS default_tie,
+        FALSE AS is_custom_imbue
+      FROM skills sk
+      UNION ALL
+      SELECT
+        sd.id,
+        sd.code,
+        sd.name AS title_nl,
+        COALESCE(NULLIF(sd.name_en, ''), sd.name) AS title_en,
+        sd.description_nl AS content_nl,
+        sd.description_en AS content_en,
+        sd.category_slug,
+        'spell_definition'::text AS entity_type,
+        9 AS kind_rank,
+        COALESCE(NULLIF(sd.section_ref, ''), 'Spreuken & Definities Referentie V06') AS source_book,
+        sd.import_batch_id,
+        sd.version_id,
+        sd.status,
+        sd.sort_order,
+        sd.created_by_id,
+        sd.updated_by_name,
+        sd.updated_at,
+        sd.name AS default_tie,
+        FALSE AS is_custom_imbue
+      FROM spell_definitions sd
+      UNION ALL
+      SELECT
+        im.id,
+        im.code,
+        im.name AS title_nl,
+        COALESCE(NULLIF(im.name_en, ''), im.name) AS title_en,
+        im.effect_nl AS content_nl,
+        im.effect_en AS content_en,
+        im.category_slug,
+        'imbue'::text AS entity_type,
+        10 AS kind_rank,
+        COALESCE(NULLIF(im.section_ref, ''), CASE WHEN im.is_custom THEN 'Custom Imbue Inscriptions' ELSE 'Imbues & Inscripties V06' END) AS source_book,
+        im.import_batch_id,
+        im.version_id,
+        im.status,
+        im.sort_order,
+        im.created_by_id,
+        im.updated_by_name,
+        im.updated_at,
+        im.name AS default_tie,
+        im.is_custom AS is_custom_imbue
+      FROM imbues im
+      UNION ALL
+      SELECT
+        ln.id,
+        ln.code,
+        ln.name AS title_nl,
+        ln.name AS title_en,
+        ln.special_notes AS content_nl,
+        ln.special_notes AS content_en,
+        ln.category_slug,
+        'land'::text AS entity_type,
+        11 AS kind_rank,
+        COALESCE(NULLIF(ln.section_ref, ''), 'Landerijen Referentie V06') AS source_book,
+        ln.import_batch_id,
+        ln.version_id,
+        ln.status,
+        ln.sort_order,
+        ln.created_by_id,
+        ln.updated_by_name,
+        ln.updated_at,
+        ln.name AS default_tie,
+        FALSE AS is_custom_imbue
+      FROM lands ln
+      UNION ALL
+      SELECT
+        pp.id,
+        pp.code,
+        pp.name AS title_nl,
+        pp.name AS title_en,
+        pp.traits AS content_nl,
+        pp.traits AS content_en,
+        pp.category_slug,
+        'people'::text AS entity_type,
+        12 AS kind_rank,
+        COALESCE(NULLIF(pp.section_ref, ''), 'Volkeren Referentie V06') AS source_book,
+        pp.import_batch_id,
+        pp.version_id,
+        pp.status,
+        pp.sort_order,
+        pp.created_by_id,
+        pp.updated_by_name,
+        pp.updated_at,
+        pp.name AS default_tie,
+        FALSE AS is_custom_imbue
+      FROM peoples pp
     ),
     visible AS (
       SELECT
@@ -621,19 +861,29 @@ export async function queryPaginatedWorkbenchItems(
 
   const editionsSql = `
     WITH base_items AS (
-      SELECT id, code, 'rule'::text AS entity_type, version_id, status, created_by_id, updated_by_name FROM rules
+      SELECT id, code, 'rule'::text AS entity_type, version_id, status, created_by_id, updated_by_name, FALSE AS is_custom_imbue FROM rules
       UNION ALL
-      SELECT id, code, 'combat_call'::text AS entity_type, version_id, status, created_by_id, updated_by_name FROM combat_calls
+      SELECT id, code, 'combat_call'::text AS entity_type, version_id, status, created_by_id, updated_by_name, FALSE AS is_custom_imbue FROM combat_calls
       UNION ALL
-      SELECT id, code, 'game_signal'::text AS entity_type, version_id, status, created_by_id, updated_by_name FROM game_signals
+      SELECT id, code, 'game_signal'::text AS entity_type, version_id, status, created_by_id, updated_by_name, FALSE AS is_custom_imbue FROM game_signals
       UNION ALL
-      SELECT id, code, 'herb'::text AS entity_type, version_id, status, created_by_id, updated_by_name FROM herbs
+      SELECT id, code, 'herb'::text AS entity_type, version_id, status, created_by_id, updated_by_name, FALSE AS is_custom_imbue FROM herbs
       UNION ALL
-      SELECT id, code, 'alchemy_recipe'::text AS entity_type, version_id, status, created_by_id, updated_by_name FROM alchemy_recipes
+      SELECT id, code, 'alchemy_recipe'::text AS entity_type, version_id, status, created_by_id, updated_by_name, FALSE AS is_custom_imbue FROM alchemy_recipes
       UNION ALL
-      SELECT id, code, 'crafting_material'::text AS entity_type, version_id, status, created_by_id, updated_by_name FROM crafting_materials
+      SELECT id, code, 'crafting_material'::text AS entity_type, version_id, status, created_by_id, updated_by_name, FALSE AS is_custom_imbue FROM crafting_materials
       UNION ALL
-      SELECT id, code, 'crafting_recipe'::text AS entity_type, version_id, status, created_by_id, updated_by_name FROM crafting_recipes
+      SELECT id, code, 'crafting_recipe'::text AS entity_type, version_id, status, created_by_id, updated_by_name, FALSE AS is_custom_imbue FROM crafting_recipes
+      UNION ALL
+      SELECT id, code, 'skill'::text AS entity_type, version_id, status, created_by_id, updated_by_name, FALSE AS is_custom_imbue FROM skills
+      UNION ALL
+      SELECT id, code, 'spell_definition'::text AS entity_type, version_id, status, created_by_id, updated_by_name, FALSE AS is_custom_imbue FROM spell_definitions
+      UNION ALL
+      SELECT id, code, 'imbue'::text AS entity_type, version_id, status, created_by_id, updated_by_name, is_custom AS is_custom_imbue FROM imbues
+      UNION ALL
+      SELECT id, code, 'land'::text AS entity_type, version_id, status, created_by_id, updated_by_name, FALSE AS is_custom_imbue FROM lands
+      UNION ALL
+      SELECT id, code, 'people'::text AS entity_type, version_id, status, created_by_id, updated_by_name, FALSE AS is_custom_imbue FROM peoples
     ),
     visible_versions AS (
       SELECT DISTINCT u.version_id
@@ -903,6 +1153,13 @@ export async function loadWorkbenchItemDetail(
 
   const itemRevisions = revRows.map(mapRevisionRow);
   const itemComments = commentRows.map(mapCommentRow);
+
+  if (
+    located.imbueRow?.isCustom &&
+    !canInspectCustomImbues(currentUser, roleDefinitions)
+  ) {
+    return { status: 'forbidden' };
+  }
 
   if (!canInspectItem(located.item, currentUser, roleDefinitions, itemRevisions)) {
     return { status: 'forbidden' };

@@ -15,9 +15,12 @@ import {
   ChevronsLeft,
   ChevronsRight,
   Database,
+  ClipboardList,
+  RefreshCw,
 } from 'lucide-react';
 import {
   ALL_PERMISSION_LABELS,
+  AdminAuditLog,
   AdminUserSortKey,
   PERMISSION_GROUPS,
   PaginatedAdminUsersResponse,
@@ -28,6 +31,9 @@ import {
   RulesetVersion,
   User,
   UserStatus,
+  canManageRoleDefinition,
+  canManageTargetUser,
+  getManageablePermissions,
   getUserPermissions,
 } from '../types';
 import { CanonSyncPanel } from './CanonSyncPanel';
@@ -99,14 +105,20 @@ interface AdminRoleManagerProps {
   refreshSignal?: number;
   onApproveUser: (userId: string) => void;
   onDenyUser: (userId: string) => void;
-  onDeactivateUser: (userId: string) => void;
-  onReactivateUser: (userId: string) => void;
+  onDeactivateUser: (userId: string, userName?: string) => void;
+  onReactivateUser: (userId: string, userName?: string) => void;
+  onUpdateUserPlin: (userId: string, plin: string) => Promise<boolean>;
+  onDeleteUser: (userId: string, userName?: string) => Promise<boolean>;
   onToggleUserRole: (userId: string, role: Role) => void;
   onToggleRolePermission: (roleName: string, permission: Permission) => void;
-  onCreateRole: (name: string, description: string, permissions: Permission[]) => {
+  onCreateRole: (
+    name: string,
+    description: string,
+    permissions: Permission[]
+  ) => Promise<{
     ok: boolean;
     message?: string;
-  };
+  }>;
   onUpdateRoleDescription: (roleName: string, description: string) => void;
   onDeleteRole: (roleName: string) => void;
   onCanonUpdated: (message: string) => Promise<void>;
@@ -117,6 +129,19 @@ const STATUS_STYLE: Record<UserStatus, string> = {
   Pending: 'border-[#D97706]/30 bg-[#D97706]/5 text-[#B45309]',
   Inactive: 'border-[#EBE6DF] bg-[#FAF9F7] text-[#6B6560]',
   Denied: 'border-[#DC2626]/30 bg-[#DC2626]/5 text-[#B91C1C]',
+};
+
+const AUDIT_ACTION_LABELS: Record<AdminAuditLog['action'], string> = {
+  user_approved: 'Approved User',
+  user_denied: 'Denied User',
+  user_deactivated: 'Deactivated User',
+  user_reactivated: 'Reactivated User',
+  user_deleted: 'Deleted User',
+  user_plin_updated: 'Updated PLIN',
+  user_roles_changed: 'Updated Roles',
+  role_created: 'Created Role',
+  role_updated: 'Updated Role',
+  role_deleted: 'Deleted Role',
 };
 
 export const AdminRoleManager: React.FC<AdminRoleManagerProps> = ({
@@ -131,6 +156,8 @@ export const AdminRoleManager: React.FC<AdminRoleManagerProps> = ({
   onDenyUser,
   onDeactivateUser,
   onReactivateUser,
+  onUpdateUserPlin,
+  onDeleteUser,
   onToggleUserRole,
   onToggleRolePermission,
   onCreateRole,
@@ -139,8 +166,12 @@ export const AdminRoleManager: React.FC<AdminRoleManagerProps> = ({
   onCanonUpdated,
 }) => {
   const useServerMode = Boolean(dbConfigured);
-  const [adminTab, setAdminTab] = useState<'users' | 'roles' | 'canon'>('users');
+  const [adminTab, setAdminTab] = useState<'users' | 'roles' | 'audit' | 'canon'>('users');
   const isFullAdmin = currentUser.roles.includes('Admin');
+  const manageablePerms = useMemo(
+    () => getManageablePermissions(currentUser, roleDefinitions),
+    [currentUser, roleDefinitions]
+  );
 
   // User Management filters
   const [nameQuery, setNameQuery] = useState('');
@@ -149,6 +180,10 @@ export const AdminRoleManager: React.FC<AdminRoleManagerProps> = ({
   const [statusFilter, setStatusFilter] = useState<'All' | UserStatus>('All');
   const [expandedUserId, setExpandedUserId] = useState<string | null>(null);
   const [confirmDeactivateId, setConfirmDeactivateId] = useState<string | null>(null);
+  const [confirmDenyId, setConfirmDenyId] = useState<string | null>(null);
+  const [confirmDeleteUserId, setConfirmDeleteUserId] = useState<string | null>(null);
+  const [plinDraft, setPlinDraft] = useState('');
+  const [isSavingPlin, setIsSavingPlin] = useState(false);
 
   // User Table sort, grouping, context menu & pagination (persisted in localStorage)
   const {
@@ -179,12 +214,20 @@ export const AdminRoleManager: React.FC<AdminRoleManagerProps> = ({
   const [selectedRoleName, setSelectedRoleName] = useState<string>(
     roleDefinitions[0]?.name ?? 'Admin'
   );
+  const [roleDescDraft, setRoleDescDraft] = useState('');
   const [isCreatingRole, setIsCreatingRole] = useState(false);
+  const [isSavingNewRole, setIsSavingNewRole] = useState(false);
   const [newRoleName, setNewRoleName] = useState('');
   const [newRoleDescription, setNewRoleDescription] = useState('');
   const [newRolePerms, setNewRolePerms] = useState<Permission[]>(['view_drafts', 'comment_review']);
   const [createError, setCreateError] = useState<string | null>(null);
   const [confirmDeleteRole, setConfirmDeleteRole] = useState<string | null>(null);
+
+  // Admin Audit Log state
+  const [auditLogs, setAuditLogs] = useState<AdminAuditLog[]>([]);
+  const [isLoadingAudit, setIsLoadingAudit] = useState(false);
+  const [auditError, setAuditError] = useState<string | null>(null);
+  const [auditReloadNonce, setAuditReloadNonce] = useState(0);
 
   // Debounce search text
   useEffect(() => {
@@ -264,6 +307,45 @@ export const AdminRoleManager: React.FC<AdminRoleManagerProps> = ({
     refreshSignal,
   ]);
 
+  // Fetch Admin Audit Log when viewing the Audit Log tab
+  useEffect(() => {
+    if (!useServerMode || adminTab !== 'audit') return;
+    const controller = new AbortController();
+    setIsLoadingAudit(true);
+    setAuditError(null);
+
+    fetch('/api/admin/audit', {
+      cache: 'no-store',
+      credentials: 'include',
+      signal: controller.signal,
+    })
+      .then(async (res) => {
+        const body = (await res.json().catch(() => ({}))) as {
+          logs?: AdminAuditLog[];
+          error?: string;
+        };
+        if (!res.ok) {
+          throw new Error(body.error || 'Failed to load admin audit log.');
+        }
+        return Array.isArray(body.logs) ? body.logs : [];
+      })
+      .then((logs) => {
+        setAuditLogs(logs);
+        setAuditError(null);
+      })
+      .catch((err: unknown) => {
+        if ((err as { name?: string })?.name === 'AbortError') return;
+        setAuditError(err instanceof Error ? err.message : 'Failed to load admin audit log.');
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) {
+          setIsLoadingAudit(false);
+        }
+      });
+
+    return () => controller.abort();
+  }, [useServerMode, adminTab, refreshSignal, auditReloadNonce]);
+
   const localPendingUsers = useMemo(
     () => users.filter((u) => u.status === 'Pending'),
     [users]
@@ -290,7 +372,7 @@ export const AdminRoleManager: React.FC<AdminRoleManagerProps> = ({
     if (useServerMode) return serverResponse?.users ?? [];
     const q = nameQuery.trim().toLowerCase();
     return users
-      .filter((u) => u.status !== 'Pending')
+      .filter((u) => statusFilter === 'Pending' || u.status !== 'Pending')
       .filter((u) => {
         if (roleFilter !== 'All' && !u.roles.includes(roleFilter)) return false;
         if (statusFilter !== 'All' && u.status !== statusFilter) return false;
@@ -437,13 +519,18 @@ export const AdminRoleManager: React.FC<AdminRoleManagerProps> = ({
   const selectedRole =
     roleDefinitions.find((r) => r.name === selectedRoleName) ?? roleDefinitions[0];
 
+  useEffect(() => {
+    setRoleDescDraft(selectedRole?.description ?? '');
+  }, [selectedRole?.name, selectedRole?.description]);
+
   const handleToggleNewRolePerm = (perm: Permission) => {
+    if (!manageablePerms.has(perm)) return;
     setNewRolePerms((prev) =>
       prev.includes(perm) ? prev.filter((p) => p !== perm) : [...prev, perm]
     );
   };
 
-  const handleCreateRoleSubmit = (e: React.FormEvent) => {
+  const handleCreateRoleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setCreateError(null);
     const trimmed = newRoleName.trim();
@@ -451,16 +538,30 @@ export const AdminRoleManager: React.FC<AdminRoleManagerProps> = ({
       setCreateError('Role name must be at least 2 characters.');
       return;
     }
-    const result = onCreateRole(trimmed, newRoleDescription.trim(), newRolePerms);
-    if (!result.ok) {
-      setCreateError(result.message ?? 'Could not create role.');
-      return;
+    const allowedSelectedPerms = newRolePerms.filter((p) => manageablePerms.has(p));
+    setIsSavingNewRole(true);
+    try {
+      const result = await onCreateRole(
+        trimmed,
+        newRoleDescription.trim(),
+        allowedSelectedPerms
+      );
+      if (!result.ok) {
+        setCreateError(result.message ?? 'Could not create role.');
+        return;
+      }
+      setSelectedRoleName(trimmed);
+      setIsCreatingRole(false);
+      setNewRoleName('');
+      setNewRoleDescription('');
+      setNewRolePerms(
+        (['view_drafts', 'comment_review'] as Permission[]).filter((p) =>
+          manageablePerms.has(p)
+        )
+      );
+    } finally {
+      setIsSavingNewRole(false);
     }
-    setSelectedRoleName(trimmed);
-    setIsCreatingRole(false);
-    setNewRoleName('');
-    setNewRoleDescription('');
-    setNewRolePerms(['view_drafts', 'comment_review']);
   };
 
   return (
@@ -512,6 +613,19 @@ export const AdminRoleManager: React.FC<AdminRoleManagerProps> = ({
           </span>
         </button>
 
+        <button
+          type="button"
+          onClick={() => setAdminTab('audit')}
+          className={`inline-flex items-center gap-2 border-b-2 px-4 py-3 text-sm font-medium transition-colors ${
+            adminTab === 'audit'
+              ? 'border-[#800020] text-[#800020]'
+              : 'border-transparent text-[#6B6560] hover:text-[#1C1917]'
+          }`}
+        >
+          <ClipboardList className="h-4 w-4" />
+          <span>Audit Log</span>
+        </button>
+
         {isFullAdmin && (
           <button
             type="button"
@@ -553,20 +667,46 @@ export const AdminRoleManager: React.FC<AdminRoleManagerProps> = ({
                     <div className="flex items-center gap-2">
                       <button
                         type="button"
-                        onClick={() => onApproveUser(user.id)}
+                        onClick={() => {
+                          setConfirmDenyId(null);
+                          onApproveUser(user.id);
+                        }}
                         className="inline-flex items-center gap-1.5 rounded-sm bg-[#16A34A] px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-[#15803D]"
                       >
                         <Check className="h-3.5 w-3.5" />
                         <span>Approve</span>
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => onDenyUser(user.id)}
-                        className="inline-flex items-center gap-1.5 rounded-sm border border-[#DC2626]/40 bg-white px-3 py-1.5 text-xs font-semibold text-[#DC2626] transition-colors hover:bg-[#DC2626]/5"
-                      >
-                        <X className="h-3.5 w-3.5" />
-                        <span>Deny</span>
-                      </button>
+                      {confirmDenyId === user.id ? (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onDenyUser(user.id);
+                              setConfirmDenyId(null);
+                            }}
+                            className="rounded-sm bg-[#DC2626] px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-[#B91C1C]"
+                          >
+                            Confirm Deny
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDenyId(null)}
+                            aria-label="Cancel denial"
+                            className="rounded-sm border border-[#EBE6DF] bg-white px-2.5 py-1.5 text-xs text-[#6B6560] hover:text-[#1C1917]"
+                          >
+                            Cancel
+                          </button>
+                        </>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDenyId(user.id)}
+                          className="inline-flex items-center gap-1.5 rounded-sm border border-[#DC2626]/40 bg-white px-3 py-1.5 text-xs font-semibold text-[#DC2626] transition-colors hover:bg-[#DC2626]/5"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                          <span>Deny</span>
+                        </button>
+                      )}
                     </div>
                   </div>
                 ))}
@@ -615,6 +755,7 @@ export const AdminRoleManager: React.FC<AdminRoleManagerProps> = ({
                 <option value="Active">Active</option>
                 <option value="Inactive">Inactive</option>
                 <option value="Denied">Denied</option>
+                <option value="Pending">Pending</option>
               </select>
             </div>
           </div>
@@ -755,8 +896,14 @@ export const AdminRoleManager: React.FC<AdminRoleManagerProps> = ({
                     {(() => {
                       const renderUserRow = (user: User) => {
                         const isSelf = user.id === currentUser.id;
+                        const canManageUser = canManageTargetUser(
+                          currentUser,
+                          user,
+                          roleDefinitions
+                        );
                         const effectivePerms = getUserPermissions(user.roles, roleDefinitions);
                         const isExpanded = expandedUserId === user.id;
+                        const plinDirty = plinDraft.trim() !== (user.plin ?? '');
                         return (
                           <React.Fragment key={user.id}>
                             <tr className="transition-colors hover:bg-[#FAF9F7]/60">
@@ -770,6 +917,10 @@ export const AdminRoleManager: React.FC<AdminRoleManagerProps> = ({
                                   )}
                                 </div>
                                 <p className="text-xs text-[#6B6560]">{user.email}</p>
+                                <p className="mt-0.5 font-mono text-[10px] text-[#A8A29E] tabular-nums">
+                                  Joined {user.createdAt}
+                                  {user.lastActive ? ` · Active ${user.lastActive}` : ''}
+                                </p>
                               </td>
 
                               <td className="whitespace-nowrap px-4 py-3.5 align-top font-mono text-xs text-[#444444] tabular-nums">
@@ -800,7 +951,16 @@ export const AdminRoleManager: React.FC<AdminRoleManagerProps> = ({
                               <td className="whitespace-nowrap px-4 py-3.5 align-top">
                                 <button
                                   type="button"
-                                  onClick={() => setExpandedUserId(isExpanded ? null : user.id)}
+                                  onClick={() => {
+                                    if (isExpanded) {
+                                      setExpandedUserId(null);
+                                      setConfirmDeleteUserId(null);
+                                    } else {
+                                      setExpandedUserId(user.id);
+                                      setPlinDraft(user.plin ?? '');
+                                      setConfirmDeleteUserId(null);
+                                    }
+                                  }}
                                   className="inline-flex items-center gap-1 rounded-sm border border-[#EBE6DF] bg-white px-2.5 py-1 text-xs font-medium text-[#444444] transition-colors hover:border-[#800020]/40 hover:text-[#800020]"
                                 >
                                   <span className="font-mono tabular-nums">
@@ -816,7 +976,18 @@ export const AdminRoleManager: React.FC<AdminRoleManagerProps> = ({
 
                               <td className="whitespace-nowrap px-4 py-3.5 text-right align-top">
                                 <div className="inline-flex items-center gap-1.5">
-                                  {user.status === 'Active' ? (
+                                  {!canManageUser ? (
+                                    <span className="text-[11px] text-[#A8A29E]">Protected</span>
+                                  ) : user.status === 'Pending' ? (
+                                    <button
+                                      type="button"
+                                      onClick={() => onApproveUser(user.id)}
+                                      className="inline-flex items-center gap-1 rounded-sm bg-[#16A34A] px-2.5 py-1 text-xs font-semibold text-white transition-colors hover:bg-[#15803D]"
+                                    >
+                                      <Check className="h-3.5 w-3.5" />
+                                      <span>Approve</span>
+                                    </button>
+                                  ) : user.status === 'Active' ? (
                                     isSelf ? (
                                       <span className="text-[11px] text-[#A8A29E]">Current user</span>
                                     ) : confirmDeactivateId === user.id ? (
@@ -824,7 +995,7 @@ export const AdminRoleManager: React.FC<AdminRoleManagerProps> = ({
                                         <button
                                           type="button"
                                           onClick={() => {
-                                            onDeactivateUser(user.id);
+                                            onDeactivateUser(user.id, user.name);
                                             setConfirmDeactivateId(null);
                                           }}
                                           className="rounded-sm bg-[#DC2626] px-2.5 py-1 text-xs font-semibold text-white hover:bg-[#B91C1C]"
@@ -853,7 +1024,7 @@ export const AdminRoleManager: React.FC<AdminRoleManagerProps> = ({
                                   ) : (
                                     <button
                                       type="button"
-                                      onClick={() => onReactivateUser(user.id)}
+                                      onClick={() => onReactivateUser(user.id, user.name)}
                                       className="inline-flex items-center gap-1 rounded-sm border border-[#16A34A]/30 bg-[#16A34A]/5 px-2.5 py-1 text-xs font-medium text-[#15803D] transition-colors hover:bg-[#16A34A]/10"
                                     >
                                       <UserCheck className="h-3.5 w-3.5" />
@@ -867,35 +1038,86 @@ export const AdminRoleManager: React.FC<AdminRoleManagerProps> = ({
                             {isExpanded && (
                               <tr className="bg-[#FAF9F7]">
                                 <td colSpan={6} className="space-y-4 px-5 py-4">
-                                  <div>
-                                    <p className="mb-2 text-[10px] font-semibold uppercase tracking-wider text-[#6B6560]">
-                                      Edit Assigned Roles
-                                    </p>
-                                    <div className="flex flex-wrap gap-2">
-                                      {roleDefinitions.map((roleDef) => {
-                                        const checked = user.roles.includes(roleDef.name);
-                                        const guardSelfAdmin =
-                                          isSelf && roleDef.name === 'Admin' && checked;
-                                        return (
-                                          <label
-                                            key={roleDef.name}
-                                            className={`inline-flex items-center gap-1.5 rounded-sm border px-2.5 py-1.5 text-xs transition-colors ${
-                                              checked
-                                                ? 'border-[#800020]/50 bg-white font-medium text-[#800020]'
-                                                : 'border-[#EBE6DF] bg-white text-[#444444] hover:border-[#800020]/30'
-                                            } ${guardSelfAdmin ? 'cursor-not-allowed opacity-65' : 'cursor-pointer'}`}
-                                          >
-                                            <input
-                                              type="checkbox"
-                                              checked={checked}
-                                              disabled={guardSelfAdmin}
-                                              onChange={() => onToggleUserRole(user.id, roleDef.name)}
-                                              className="h-3.5 w-3.5 accent-[#800020]"
-                                            />
-                                            <span>{roleDef.name}</span>
-                                          </label>
-                                        );
-                                      })}
+                                  <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+                                    <div className="lg:col-span-8">
+                                      <p className="mb-2 text-[10px] font-semibold uppercase tracking-wider text-[#6B6560]">
+                                        Edit Assigned Roles
+                                      </p>
+                                      <div className="flex flex-wrap gap-2">
+                                        {roleDefinitions.map((roleDef) => {
+                                          const checked = user.roles.includes(roleDef.name);
+                                          const guardSelfAdmin =
+                                            isSelf && roleDef.name === 'Admin' && checked;
+                                          const canAssignRole = canManageRoleDefinition(
+                                            currentUser,
+                                            roleDef.name,
+                                            roleDefinitions
+                                          );
+                                          const disabled =
+                                            !canManageUser || !canAssignRole || guardSelfAdmin;
+                                          return (
+                                            <label
+                                              key={roleDef.name}
+                                              title={
+                                                disabled
+                                                  ? 'Locked: exceeds your assignable role level or self-Admin guard.'
+                                                  : undefined
+                                              }
+                                              className={`inline-flex items-center gap-1.5 rounded-sm border px-2.5 py-1.5 text-xs transition-colors ${
+                                                checked
+                                                  ? 'border-[#800020]/50 bg-white font-medium text-[#800020]'
+                                                  : 'border-[#EBE6DF] bg-white text-[#444444] hover:border-[#800020]/30'
+                                              } ${disabled ? 'cursor-not-allowed opacity-60' : 'cursor-pointer'}`}
+                                            >
+                                              <input
+                                                type="checkbox"
+                                                checked={checked}
+                                                disabled={disabled}
+                                                onChange={() => onToggleUserRole(user.id, roleDef.name)}
+                                                className="h-3.5 w-3.5 accent-[#800020]"
+                                              />
+                                              <span>{roleDef.name}</span>
+                                            </label>
+                                          );
+                                        })}
+                                      </div>
+                                    </div>
+
+                                    <div className="lg:col-span-4">
+                                      <p className="mb-2 text-[10px] font-semibold uppercase tracking-wider text-[#6B6560]">
+                                        Player Identifier (PLIN)
+                                      </p>
+                                      <form
+                                        onSubmit={async (e) => {
+                                          e.preventDefault();
+                                          if (!canManageUser || isSavingPlin) return;
+                                          setIsSavingPlin(true);
+                                          try {
+                                            await onUpdateUserPlin(user.id, plinDraft);
+                                          } finally {
+                                            setIsSavingPlin(false);
+                                          }
+                                        }}
+                                        className="flex items-center gap-2"
+                                      >
+                                        <input
+                                          type="text"
+                                          value={plinDraft}
+                                          maxLength={32}
+                                          disabled={!canManageUser || isSavingPlin}
+                                          onChange={(e) => setPlinDraft(e.target.value)}
+                                          placeholder="e.g. VA-0104"
+                                          aria-label={`PLIN for ${user.name}`}
+                                          className="w-full rounded-sm border border-[#EBE6DF] bg-white px-2.5 py-1.5 font-mono text-xs text-[#1C1917] focus:border-[#800020] focus:outline-none disabled:bg-[#FAF9F7] disabled:text-[#A8A29E]"
+                                        />
+                                        <button
+                                          type="submit"
+                                          disabled={!canManageUser || !plinDirty || isSavingPlin}
+                                          className="shrink-0 rounded-sm bg-[#800020] px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-[#650016] disabled:cursor-not-allowed disabled:opacity-45"
+                                        >
+                                          {isSavingPlin ? 'Saving…' : 'Save'}
+                                        </button>
+                                      </form>
                                     </div>
                                   </div>
 
@@ -914,6 +1136,47 @@ export const AdminRoleManager: React.FC<AdminRoleManagerProps> = ({
                                       ))}
                                     </div>
                                   </div>
+
+                                  {canManageUser && !isSelf && user.status !== 'Active' && (
+                                    <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#EBE6DF] pt-3">
+                                      <p className="text-xs text-[#6B6560]">
+                                        Account is currently <span className="font-semibold">{user.status}</span> and can be permanently removed.
+                                      </p>
+                                      {confirmDeleteUserId === user.id ? (
+                                        <div className="flex items-center gap-2">
+                                          <button
+                                            type="button"
+                                            onClick={async () => {
+                                              const ok = await onDeleteUser(user.id, user.name);
+                                              if (ok) {
+                                                setConfirmDeleteUserId(null);
+                                                setExpandedUserId(null);
+                                              }
+                                            }}
+                                            className="rounded-sm bg-[#DC2626] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#B91C1C]"
+                                          >
+                                            Confirm Permanent Delete
+                                          </button>
+                                          <button
+                                            type="button"
+                                            onClick={() => setConfirmDeleteUserId(null)}
+                                            className="rounded-sm border border-[#EBE6DF] bg-white px-2.5 py-1.5 text-xs text-[#6B6560] hover:text-[#1C1917]"
+                                          >
+                                            Cancel
+                                          </button>
+                                        </div>
+                                      ) : (
+                                        <button
+                                          type="button"
+                                          onClick={() => setConfirmDeleteUserId(user.id)}
+                                          className="inline-flex items-center gap-1.5 rounded-sm border border-[#DC2626]/40 bg-white px-3 py-1.5 text-xs font-medium text-[#DC2626] transition-colors hover:bg-[#DC2626]/5"
+                                        >
+                                          <Trash2 className="h-3.5 w-3.5" />
+                                          <span>Delete Account</span>
+                                        </button>
+                                      )}
+                                    </div>
+                                  )}
                                 </td>
                               </tr>
                             )}
@@ -1100,6 +1363,7 @@ export const AdminRoleManager: React.FC<AdminRoleManagerProps> = ({
               onClick={() => {
                 setIsCreatingRole(true);
                 setCreateError(null);
+                setNewRolePerms((prev) => prev.filter((p) => manageablePerms.has(p)));
               }}
               className="inline-flex w-full items-center justify-center gap-2 rounded-sm bg-[#800020] px-4 py-2.5 text-xs font-semibold text-white transition-colors hover:bg-[#650016]"
             >
@@ -1190,6 +1454,7 @@ export const AdminRoleManager: React.FC<AdminRoleManagerProps> = ({
                       id="new-role-name"
                       type="text"
                       required
+                      maxLength={60}
                       value={newRoleName}
                       onChange={(e) => setNewRoleName(e.target.value)}
                       placeholder="e.g. Lorekeeper"
@@ -1206,6 +1471,7 @@ export const AdminRoleManager: React.FC<AdminRoleManagerProps> = ({
                     <input
                       id="new-role-desc"
                       type="text"
+                      maxLength={300}
                       value={newRoleDescription}
                       onChange={(e) => setNewRoleDescription(e.target.value)}
                       placeholder="What does this role do?"
@@ -1227,20 +1493,28 @@ export const AdminRoleManager: React.FC<AdminRoleManagerProps> = ({
                         <p className="font-mono text-[10px] font-semibold uppercase tracking-wider text-[#800020]">
                           {group.label}
                         </p>
-                        {group.permissions.map((perm) => (
-                          <label
-                            key={perm}
-                            className="flex cursor-pointer items-center gap-2 text-xs text-[#444444]"
-                          >
-                            <input
-                              type="checkbox"
-                              checked={newRolePerms.includes(perm)}
-                              onChange={() => handleToggleNewRolePerm(perm)}
-                              className="h-3.5 w-3.5 accent-[#800020]"
-                            />
-                            <span>{ALL_PERMISSION_LABELS[perm]}</span>
-                          </label>
-                        ))}
+                        {group.permissions.map((perm) => {
+                          const permAllowed = manageablePerms.has(perm);
+                          return (
+                            <label
+                              key={perm}
+                              className={`flex items-center gap-2 text-xs ${
+                                permAllowed
+                                  ? 'cursor-pointer text-[#444444]'
+                                  : 'cursor-not-allowed text-[#A8A29E]'
+                              }`}
+                            >
+                              <input
+                                type="checkbox"
+                                checked={newRolePerms.includes(perm)}
+                                disabled={!permAllowed}
+                                onChange={() => handleToggleNewRolePerm(perm)}
+                                className="h-3.5 w-3.5 accent-[#800020]"
+                              />
+                              <span>{ALL_PERMISSION_LABELS[perm]}</span>
+                            </label>
+                          );
+                        })}
                       </div>
                     ))}
                   </div>
@@ -1250,136 +1524,260 @@ export const AdminRoleManager: React.FC<AdminRoleManagerProps> = ({
                   <button
                     type="button"
                     onClick={() => setIsCreatingRole(false)}
+                    disabled={isSavingNewRole}
                     className="rounded-sm border border-[#EBE6DF] px-4 py-2 text-xs font-medium text-[#444444] hover:bg-[#FAF9F7]"
                   >
                     Cancel
                   </button>
                   <button
                     type="submit"
-                    className="rounded-sm bg-[#800020] px-4 py-2 text-xs font-semibold text-white hover:bg-[#650016]"
+                    disabled={isSavingNewRole}
+                    className="rounded-sm bg-[#800020] px-4 py-2 text-xs font-semibold text-white hover:bg-[#650016] disabled:opacity-50"
                   >
-                    Save Role
+                    {isSavingNewRole ? 'Creating…' : 'Save Role'}
                   </button>
                 </div>
               </form>
             ) : selectedRole ? (
-              <div className="space-y-6 rounded-sm border border-[#EBE6DF] bg-white p-6">
-                <div className="flex flex-wrap items-start justify-between gap-4 border-b border-[#EBE6DF] pb-4">
-                  <div className="flex-1 space-y-2">
-                    <div className="flex items-center gap-2.5">
-                      <h2 className="font-serif text-3xl font-bold text-[#1C1917]">
-                        {selectedRole.name}
-                      </h2>
-                      <span className="rounded-sm border border-[#EBE6DF] bg-[#FAF9F7] px-2 py-0.5 font-mono text-[10px] text-[#6B6560]">
-                        {selectedRole.isSystem ? 'Built-in role' : 'Custom role'}
-                      </span>
-                    </div>
-                    <input
-                      type="text"
-                      value={selectedRole.description}
-                      onChange={(e) => onUpdateRoleDescription(selectedRole.name, e.target.value)}
-                      aria-label="Role description"
-                      placeholder="Add a role description..."
-                      className="w-full max-w-xl rounded-sm border border-transparent bg-[#FAF9F7] px-2.5 py-1.5 text-sm text-[#444444] transition-colors hover:border-[#EBE6DF] focus:border-[#800020] focus:bg-white focus:outline-none"
-                    />
-                  </div>
-
-                  {!selectedRole.isSystem && (
-                    confirmDeleteRole === selectedRole.name ? (
-                      <div className="flex items-center gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            onDeleteRole(selectedRole.name);
-                            setConfirmDeleteRole(null);
-                            setSelectedRoleName(roleDefinitions[0]?.name ?? 'Admin');
+              (() => {
+                const canManageSelectedRole = canManageRoleDefinition(
+                  currentUser,
+                  selectedRole.name,
+                  roleDefinitions
+                );
+                const roleDescDirty =
+                  roleDescDraft.trim() !== selectedRole.description.trim();
+                return (
+                  <div className="space-y-6 rounded-sm border border-[#EBE6DF] bg-white p-6">
+                    <div className="flex flex-wrap items-start justify-between gap-4 border-b border-[#EBE6DF] pb-4">
+                      <div className="flex-1 space-y-2">
+                        <div className="flex items-center gap-2.5">
+                          <h2 className="font-serif text-3xl font-bold text-[#1C1917]">
+                            {selectedRole.name}
+                          </h2>
+                          <span className="rounded-sm border border-[#EBE6DF] bg-[#FAF9F7] px-2 py-0.5 font-mono text-[10px] text-[#6B6560]">
+                            {selectedRole.isSystem ? 'Built-in role' : 'Custom role'}
+                          </span>
+                          {!canManageSelectedRole && (
+                            <span className="rounded-sm border border-[#D97706]/30 bg-[#D97706]/5 px-2 py-0.5 font-mono text-[10px] text-[#B45309]">
+                              Read-only
+                            </span>
+                          )}
+                        </div>
+                        <form
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            if (!canManageSelectedRole || !roleDescDirty) return;
+                            onUpdateRoleDescription(selectedRole.name, roleDescDraft.trim());
                           }}
-                          className="rounded-sm bg-[#DC2626] px-3 py-1.5 text-xs font-semibold text-white"
+                          className="flex max-w-xl items-center gap-2"
                         >
-                          Delete Role
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setConfirmDeleteRole(null)}
-                          className="rounded-sm border border-[#EBE6DF] px-2.5 py-1.5 text-xs text-[#6B6560]"
-                        >
-                          Cancel
-                        </button>
-                      </div>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() => setConfirmDeleteRole(selectedRole.name)}
-                        className="inline-flex items-center gap-1.5 rounded-sm border border-[#EBE6DF] bg-white px-3 py-1.5 text-xs font-medium text-[#DC2626] transition-colors hover:border-[#DC2626]/40 hover:bg-[#DC2626]/5"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                        <span>Delete</span>
-                      </button>
-                    )
-                  )}
-                </div>
-
-                <div className="space-y-4">
-                  <div className="flex items-baseline justify-between">
-                    <p className="text-xs font-semibold uppercase tracking-wider text-[#6B6560]">
-                      Permissions Matrix
-                    </p>
-                    <span className="font-mono text-xs text-[#800020] tabular-nums">
-                      {selectedRole.permissions.length} enabled
-                    </span>
-                  </div>
-
-                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                    {PERMISSION_GROUPS.map((group) => (
-                      <div
-                        key={group.label}
-                        className="space-y-2.5 rounded-sm border border-[#EBE6DF] bg-[#FAF9F7] p-4"
-                      >
-                        <p className="font-mono text-[10px] font-semibold uppercase tracking-wider text-[#800020]">
-                          {group.label}
-                        </p>
-                        {group.permissions.map((perm) => {
-                          const enabled = selectedRole.permissions.includes(perm);
-                          const lockAdminManage =
-                            selectedRole.name === 'Admin' && perm === 'manage_users' && enabled;
-                          return (
-                            <label
-                              key={perm}
-                              className={`flex items-start gap-2.5 text-xs ${
-                                lockAdminManage
-                                  ? 'cursor-not-allowed text-[#6B6560]'
-                                  : 'cursor-pointer text-[#1C1917]'
-                              }`}
+                          <input
+                            type="text"
+                            maxLength={300}
+                            value={roleDescDraft}
+                            disabled={!canManageSelectedRole}
+                            onChange={(e) => setRoleDescDraft(e.target.value)}
+                            aria-label="Role description"
+                            placeholder="Add a role description..."
+                            className="w-full rounded-sm border border-[#EBE6DF] bg-[#FAF9F7] px-2.5 py-1.5 text-sm text-[#444444] transition-colors focus:border-[#800020] focus:bg-white focus:outline-none disabled:cursor-not-allowed disabled:opacity-70"
+                          />
+                          {canManageSelectedRole && roleDescDirty && (
+                            <button
+                              type="submit"
+                              className="shrink-0 rounded-sm bg-[#800020] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#650016]"
                             >
-                              <input
-                                type="checkbox"
-                                checked={enabled}
-                                disabled={lockAdminManage}
-                                onChange={() => onToggleRolePermission(selectedRole.name, perm)}
-                                className="mt-0.5 h-3.5 w-3.5 accent-[#800020]"
-                              />
-                              <span>
-                                {ALL_PERMISSION_LABELS[perm]}
-                                {lockAdminManage && (
-                                  <span className="ml-1 font-mono text-[10px] text-[#6B6560]">
-                                    (locked)
-                                  </span>
-                                )}
-                              </span>
-                            </label>
-                          );
-                        })}
+                              Save
+                            </button>
+                          )}
+                        </form>
                       </div>
-                    ))}
+
+                      {!selectedRole.isSystem &&
+                        canManageSelectedRole &&
+                        (confirmDeleteRole === selectedRole.name ? (
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                onDeleteRole(selectedRole.name);
+                                setConfirmDeleteRole(null);
+                                setSelectedRoleName(roleDefinitions[0]?.name ?? 'Admin');
+                              }}
+                              className="rounded-sm bg-[#DC2626] px-3 py-1.5 text-xs font-semibold text-white"
+                            >
+                              Delete Role
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteRole(null)}
+                              className="rounded-sm border border-[#EBE6DF] px-2.5 py-1.5 text-xs text-[#6B6560]"
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteRole(selectedRole.name)}
+                            className="inline-flex items-center gap-1.5 rounded-sm border border-[#EBE6DF] bg-white px-3 py-1.5 text-xs font-medium text-[#DC2626] transition-colors hover:border-[#DC2626]/40 hover:bg-[#DC2626]/5"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                            <span>Delete</span>
+                          </button>
+                        ))}
+                    </div>
+
+                    <div className="space-y-4">
+                      <div className="flex items-baseline justify-between">
+                        <p className="text-xs font-semibold uppercase tracking-wider text-[#6B6560]">
+                          Permissions Matrix
+                        </p>
+                        <span className="font-mono text-xs text-[#800020] tabular-nums">
+                          {selectedRole.permissions.length} enabled
+                        </span>
+                      </div>
+
+                      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                        {PERMISSION_GROUPS.map((group) => (
+                          <div
+                            key={group.label}
+                            className="space-y-2.5 rounded-sm border border-[#EBE6DF] bg-[#FAF9F7] p-4"
+                          >
+                            <p className="font-mono text-[10px] font-semibold uppercase tracking-wider text-[#800020]">
+                              {group.label}
+                            </p>
+                            {group.permissions.map((perm) => {
+                              const enabled = selectedRole.permissions.includes(perm);
+                              const lockAdminManage =
+                                selectedRole.name === 'Admin' &&
+                                perm === 'manage_users' &&
+                                enabled;
+                              const lockHigherPerm =
+                                !canManageSelectedRole || !manageablePerms.has(perm);
+                              const isDisabled = lockAdminManage || lockHigherPerm;
+                              return (
+                                <label
+                                  key={perm}
+                                  className={`flex items-start gap-2.5 text-xs ${
+                                    isDisabled
+                                      ? 'cursor-not-allowed text-[#6B6560] opacity-75'
+                                      : 'cursor-pointer text-[#1C1917]'
+                                  }`}
+                                >
+                                  <input
+                                    type="checkbox"
+                                    checked={enabled}
+                                    disabled={isDisabled}
+                                    onChange={() =>
+                                      onToggleRolePermission(selectedRole.name, perm)
+                                    }
+                                    className="mt-0.5 h-3.5 w-3.5 accent-[#800020]"
+                                  />
+                                  <span>
+                                    {ALL_PERMISSION_LABELS[perm]}
+                                    {lockAdminManage && (
+                                      <span className="ml-1 font-mono text-[10px] text-[#6B6560]">
+                                        (locked)
+                                      </span>
+                                    )}
+                                  </span>
+                                </label>
+                              );
+                            })}
+                          </div>
+                        ))}
+                      </div>
+                    </div>
                   </div>
-                </div>
-              </div>
+                );
+              })()
             ) : null}
           </section>
         </div>
       )}
 
-      {/* TAB 3: CANON SYNC & SNAPSHOTS (Admin Only) */}
+      {/* TAB 3: ADMIN & RBAC AUDIT LOG */}
+      {adminTab === 'audit' && (
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="font-serif text-2xl font-semibold text-[#1C1917]">
+                Account &amp; Role Audit Log
+              </h2>
+              <p className="text-xs text-[#6B6560]">
+                Recent approvals, status changes, PLIN edits, account deletions, and role updates.
+              </p>
+            </div>
+            {useServerMode && (
+              <button
+                type="button"
+                onClick={() => setAuditReloadNonce((n) => n + 1)}
+                disabled={isLoadingAudit}
+                className="inline-flex items-center gap-1.5 rounded-sm border border-[#EBE6DF] bg-white px-3 py-1.5 text-xs font-medium text-[#444444] transition-colors hover:border-[#800020]/40 hover:text-[#800020] disabled:opacity-50"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${isLoadingAudit ? 'animate-spin' : ''}`} />
+                <span>Refresh</span>
+              </button>
+            )}
+          </div>
+
+          {!useServerMode ? (
+            <div className="rounded-sm border border-[#EBE6DF] bg-[#FAF9F7] px-6 py-8 text-center text-sm text-[#6B6560]">
+              Admin audit entries are recorded once connected to PostgreSQL.
+            </div>
+          ) : auditError ? (
+            <div className="rounded-sm border border-[#DC2626]/30 bg-[#DC2626]/5 px-4 py-3 text-xs text-[#991B1B]">
+              {auditError}
+            </div>
+          ) : isLoadingAudit && auditLogs.length === 0 ? (
+            <div className="rounded-sm border border-[#EBE6DF] bg-[#FAF9F7] px-6 py-8 text-center text-sm text-[#6B6560]">
+              Loading audit entries…
+            </div>
+          ) : auditLogs.length === 0 ? (
+            <div className="rounded-sm border border-[#EBE6DF] bg-[#FAF9F7] px-6 py-8 text-center text-sm text-[#6B6560]">
+              No account or role administration events recorded yet.
+            </div>
+          ) : (
+            <div className="overflow-x-auto rounded-sm border border-[#EBE6DF] bg-white">
+              <table className="w-full min-w-[720px] text-left text-xs">
+                <thead>
+                  <tr className="border-b border-[#EBE6DF] bg-[#FAF9F7] font-mono text-[10px] uppercase tracking-wider text-[#6B6560]">
+                    <th className="px-4 py-3 font-semibold">Timestamp</th>
+                    <th className="px-4 py-3 font-semibold">Actor</th>
+                    <th className="px-4 py-3 font-semibold">Action</th>
+                    <th className="px-4 py-3 font-semibold">Target</th>
+                    <th className="px-4 py-3 font-semibold">Details</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#EBE6DF]">
+                  {auditLogs.map((entry) => (
+                    <tr key={entry.id} className="hover:bg-[#FAF9F7]/60">
+                      <td className="whitespace-nowrap px-4 py-3 font-mono text-[11px] text-[#6B6560] tabular-nums">
+                        {entry.createdAt}
+                      </td>
+                      <td className="whitespace-nowrap px-4 py-3 font-medium text-[#1C1917]">
+                        {entry.actorName}
+                      </td>
+                      <td className="whitespace-nowrap px-4 py-3">
+                        <span className="rounded-sm border border-[#EBE6DF] bg-[#FAF9F7] px-2 py-0.5 font-mono text-[10px] font-semibold text-[#800020]">
+                          {AUDIT_ACTION_LABELS[entry.action] ?? entry.action}
+                        </span>
+                      </td>
+                      <td className="whitespace-nowrap px-4 py-3 font-medium text-[#1C1917]">
+                        {entry.targetLabel}
+                      </td>
+                      <td className="px-4 py-3 text-[#444444]">{entry.details}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* TAB 4: CANON SYNC & SNAPSHOTS (Admin Only) */}
       {adminTab === 'canon' && isFullAdmin && (
         <CanonSyncPanel
           totalItemsCount={items.length}

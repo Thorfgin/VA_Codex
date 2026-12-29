@@ -45,22 +45,31 @@ export function getAbilityTypeLabel(entry: SpellTechniqueEntry): {
     : { nl: 'Extra techniek', en: 'Extra Technique' };
 }
 
-export function getSpellTypeOptions(): SpellTypeEntry[] {
-  return SPELL_DEFINITIONS.filter((d) => d.ruleCategory === 'Spell Type');
+export function getSpellTypeOptions(
+  spellDefinitions: SpellTypeEntry[] = SPELL_DEFINITIONS
+): SpellTypeEntry[] {
+  return spellDefinitions.filter((d) => d.ruleCategory === 'Spell Type');
 }
 
-export function getSpellRangeOptions(): SpellTypeEntry[] {
-  return SPELL_DEFINITIONS.filter((d) => d.ruleCategory === 'Spell Range');
+export function getSpellRangeOptions(
+  spellDefinitions: SpellTypeEntry[] = SPELL_DEFINITIONS
+): SpellTypeEntry[] {
+  return spellDefinitions.filter((d) => d.ruleCategory === 'Spell Range');
 }
 
-export function getSpellDurationOptions(): SpellTypeEntry[] {
-  return SPELL_DEFINITIONS.filter((d) => d.ruleCategory === 'Spell Duration');
+export function getSpellDurationOptions(
+  spellDefinitions: SpellTypeEntry[] = SPELL_DEFINITIONS
+): SpellTypeEntry[] {
+  return spellDefinitions.filter((d) => d.ruleCategory === 'Spell Duration');
 }
 
-export function findSpellType(name: string): SpellTypeEntry | null {
+export function findSpellType(
+  name: string,
+  spellDefinitions: SpellTypeEntry[] = SPELL_DEFINITIONS
+): SpellTypeEntry | null {
   const lower = name.trim().toLowerCase();
   return (
-    getSpellTypeOptions().find(
+    getSpellTypeOptions(spellDefinitions).find(
       (st) =>
         st.name.toLowerCase() === lower ||
         (st.nameEn && st.nameEn.toLowerCase() === lower)
@@ -69,9 +78,10 @@ export function findSpellType(name: string): SpellTypeEntry | null {
 }
 
 export function findRangeDefinition(
-  entry: SpellTechniqueEntry
+  entry: SpellTechniqueEntry,
+  spellDefinitions: SpellTypeEntry[] = SPELL_DEFINITIONS
 ): SpellTypeEntry | null {
-  const options = getSpellRangeOptions();
+  const options = getSpellRangeOptions(spellDefinitions);
   if (entry.rangeDefId) {
     const byId = options.find((d) => d.id === entry.rangeDefId);
     if (byId) return byId;
@@ -94,9 +104,10 @@ export function findRangeDefinition(
 }
 
 export function findDurationDefinition(
-  entry: SpellTechniqueEntry
+  entry: SpellTechniqueEntry,
+  spellDefinitions: SpellTypeEntry[] = SPELL_DEFINITIONS
 ): SpellTypeEntry | null {
-  const options = getSpellDurationOptions();
+  const options = getSpellDurationOptions(spellDefinitions);
   if (entry.durationDefId) {
     const byId = options.find((d) => d.id === entry.durationDefId);
     if (byId) return byId;
@@ -727,6 +738,7 @@ export const SkillDetailModal: React.FC<SkillDetailModalProps> = ({
 interface SpellTechniqueDetailModalProps {
   entry: SpellTechniqueEntry;
   matchedSkill: SkillEntry | null;
+  spellDefinitions?: SpellTypeEntry[];
   isSecondary?: boolean;
   parentSkillId?: string;
   onClose: () => void;
@@ -744,6 +756,7 @@ export const SpellTechniqueDetailModal: React.FC<
 > = ({
   entry,
   matchedSkill,
+  spellDefinitions = SPELL_DEFINITIONS,
   isSecondary = false,
   parentSkillId,
   onClose,
@@ -779,8 +792,8 @@ export const SpellTechniqueDetailModal: React.FC<
     }
   };
 
-  const matchedRange = findRangeDefinition(entry);
-  const matchedDuration = findDurationDefinition(entry);
+  const matchedRange = findRangeDefinition(entry, spellDefinitions);
+  const matchedDuration = findDurationDefinition(entry, spellDefinitions);
   const typeLabel = getAbilityTypeLabel(entry);
   const sectionTitle =
     entry.kind === 'spells'
@@ -986,7 +999,7 @@ export const SpellTechniqueDetailModal: React.FC<
                 </dt>
                 <dd className="mt-1.5 flex flex-col items-start gap-1">
                   {entry.spellTypes.map((typeName) => {
-                    const matched = findSpellType(typeName);
+                    const matched = findSpellType(typeName, spellDefinitions);
                     if (!matched) {
                       return (
                         <span

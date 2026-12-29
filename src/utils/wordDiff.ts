@@ -1,4 +1,4 @@
-import { ItemRevision, RulesetItem } from '../types';
+import { ImbueInscription, ItemRevision, RulesetItem } from '../types';
 import {
   ALCHEMY_RECIPES,
   COMBAT_CALLS,
@@ -20,10 +20,12 @@ import {
   GENERAL_DEFINITIONS,
   SPELL_DEFINITIONS,
   SPELL_TYPES,
+  SpellTypeEntry,
   buildGeneralDefinitionCode,
   buildSpellDefinitionCode,
   buildSpellTypeCode,
 } from '../data/spellTypes';
+import { inferSpellDefinitionGroup } from '../data/spellDefinitionsSeed';
 import {
   MOCK_SPELL_TECHNIQUES,
   buildSpellTechniqueCode,
@@ -32,11 +34,18 @@ import {
 import {
   MOCK_SKILLS,
   SKILL_DEFINITIONS,
+  SkillEntry,
   buildSkillCode,
   buildSkillDefinitionCode,
   formatSkillBaseline,
 } from '../data/skills';
 import { SKILL_POINTS_SEED_ITEMS } from '../data/skillPoints';
+
+export interface ProposalBaselineDomainData {
+  skills?: SkillEntry[];
+  spellDefinitions?: SpellTypeEntry[];
+  imbues?: ImbueInscription[];
+}
 
 export interface DiffToken {
   type: 'same' | 'added' | 'removed';
@@ -171,11 +180,49 @@ export function isDeletionRevision(
 export function resolveProposalBaseline(
   item: RulesetItem,
   allItems: RulesetItem[] = [],
-  revisions: ItemRevision[] = []
+  revisions: ItemRevision[] = [],
+  domainData?: ProposalBaselineDomainData
 ): { beforeNl: string; beforeEn: string } {
   const codeUpper = item.code.toUpperCase();
   const baseCode = codeUpper.endsWith('-DEL') ? codeUpper.slice(0, -4) : codeUpper;
   const isDel = isDeletionProposal(item);
+  const skillsPool =
+    domainData?.skills && domainData.skills.length > 0
+      ? domainData.skills
+      : MOCK_SKILLS;
+  const allDefinitionsPool = domainData?.spellDefinitions ?? [];
+  const spellTypesPool =
+    allDefinitionsPool.length > 0
+      ? allDefinitionsPool.filter(
+          (d) =>
+            (d.definitionGroup ?? inferSpellDefinitionGroup(d.code)) === 'spell_casting'
+        )
+      : SPELL_TYPES;
+  const spellDefsPool =
+    allDefinitionsPool.length > 0
+      ? allDefinitionsPool.filter(
+          (d) =>
+            (d.definitionGroup ?? inferSpellDefinitionGroup(d.code)) === 'spell_definition'
+        )
+      : SPELL_DEFINITIONS;
+  const skillDefsPool =
+    allDefinitionsPool.length > 0
+      ? allDefinitionsPool.filter(
+          (d) =>
+            (d.definitionGroup ?? inferSpellDefinitionGroup(d.code)) === 'skill_definition'
+        )
+      : SKILL_DEFINITIONS;
+  const generalDefsPool =
+    allDefinitionsPool.length > 0
+      ? allDefinitionsPool.filter(
+          (d) =>
+            (d.definitionGroup ?? inferSpellDefinitionGroup(d.code)) === 'general_definition'
+        )
+      : GENERAL_DEFINITIONS;
+  const imbuesPool =
+    domainData?.imbues && domainData.imbues.length > 0
+      ? domainData.imbues
+      : [...IMBUE_INSCRIPTIONS, ...CUSTOM_IMBUE_INSCRIPTIONS];
 
   // 1. Check matching Combat Call
   if (baseCode.startsWith('VA-CALL-')) {
@@ -267,7 +314,7 @@ export function resolveProposalBaseline(
         item.contentNl.startsWith('Vaardigheid:') ||
         item.contentNl.startsWith('Boek:')
       ) {
-        const linkedSkill = MOCK_SKILLS.find((s) => s.id === rec.skillId);
+        const linkedSkill = skillsPool.find((s) => s.id === rec.skillId);
         const skillLabelNl = linkedSkill ? linkedSkill.nameNl : `${rec.skill} ${rec.tier}`;
         const skillLabelEn = linkedSkill
           ? linkedSkill.nameEn.toLowerCase().replace(/\b\w/g, (c) => c.toUpperCase())
@@ -338,15 +385,16 @@ export function resolveProposalBaseline(
 
   // 7. Check matching Imbue Inscription (ignore VA-IMB-NEW- proposals)
   if (baseCode.startsWith('VA-IMB-') && !baseCode.startsWith('VA-IMB-NEW-')) {
-    const allImbues = [...IMBUE_INSCRIPTIONS, ...CUSTOM_IMBUE_INSCRIPTIONS];
     const imb =
-      allImbues.find(
+      imbuesPool.find(
         (ins) =>
           buildImbueCode(ins.name) === baseCode ||
           buildImbueCode(ins.name, { isCustom: true }) === baseCode ||
           item.tags.some((t) => t.toLowerCase() === ins.name.toLowerCase())
       ) ?? null;
     if (imb) {
+      const isCustom =
+        imb.isCustom ?? CUSTOM_IMBUE_INSCRIPTIONS.some((c) => c.name === imb.name);
       const formatted = formatImbueProposalContent({
         name: imb.name,
         nameEn: imb.nameEn,
@@ -356,7 +404,7 @@ export function resolveProposalBaseline(
         effectEn: imb.effectEn,
         requirementsNl: imb.requirementsNl,
         requirementsEn: imb.requirementsEn,
-        isCustom: CUSTOM_IMBUE_INSCRIPTIONS.some((c) => c.name === imb.name),
+        isCustom,
       });
       return {
         beforeNl: formatted.contentNl,
@@ -368,7 +416,7 @@ export function resolveProposalBaseline(
   // 8. Check matching Spell Type / Spell Casting rule (ignore VA-SPT-NEW- proposals)
   if (baseCode.startsWith('VA-SPT-') && !baseCode.startsWith('VA-SPT-NEW-')) {
     const spellType =
-      SPELL_TYPES.find(
+      spellTypesPool.find(
         (st) =>
           buildSpellTypeCode(st.name) === baseCode ||
           item.tags.some((t) => t.toLowerCase() === st.name.toLowerCase())
@@ -384,18 +432,18 @@ export function resolveProposalBaseline(
   // 9. Check matching Definition entry (ignore VA-DEF-NEW- proposals)
   if (baseCode.startsWith('VA-DEF-') && !baseCode.startsWith('VA-DEF-NEW-')) {
     const defEntry =
-      SPELL_DEFINITIONS.find(
+      spellDefsPool.find(
         (st) =>
           buildSpellDefinitionCode(st.name, false, st.ruleCategory) === baseCode
       ) ??
-      SPELL_DEFINITIONS.find(
+      spellDefsPool.find(
         (st) =>
           item.tags.some((t) => t.toLowerCase() === st.name.toLowerCase()) &&
           item.tags.some(
             (t) => t.toLowerCase() === st.ruleCategory.toLowerCase()
           )
       ) ??
-      SPELL_DEFINITIONS.find((st) =>
+      spellDefsPool.find((st) =>
         item.tags.some((t) => t.toLowerCase() === st.name.toLowerCase())
       ) ??
       null;
@@ -410,11 +458,11 @@ export function resolveProposalBaseline(
   // 9b. Check matching Skill Definition entry (ignore VA-SKDEF-NEW- proposals)
   if (baseCode.startsWith('VA-SKDEF-') && !baseCode.startsWith('VA-SKDEF-NEW-')) {
     const skillDef =
-      SKILL_DEFINITIONS.find(
+      skillDefsPool.find(
         (st) =>
           buildSkillDefinitionCode(st.name, false, st.ruleCategory) === baseCode
       ) ??
-      SKILL_DEFINITIONS.find((st) =>
+      skillDefsPool.find((st) =>
         item.tags.some((t) => t.toLowerCase() === st.name.toLowerCase())
       ) ??
       null;
@@ -429,11 +477,11 @@ export function resolveProposalBaseline(
   // 9c. Check matching General Definition entry (ignore VA-GENDEF-NEW- proposals)
   if (baseCode.startsWith('VA-GENDEF-') && !baseCode.startsWith('VA-GENDEF-NEW-')) {
     const generalDef =
-      GENERAL_DEFINITIONS.find(
+      generalDefsPool.find(
         (st) =>
           buildGeneralDefinitionCode(st.name, false, st.ruleCategory) === baseCode
       ) ??
-      GENERAL_DEFINITIONS.find((st) =>
+      generalDefsPool.find((st) =>
         item.tags.some((t) => t.toLowerCase() === st.name.toLowerCase())
       ) ??
       null;
@@ -459,7 +507,11 @@ export function resolveProposalBaseline(
       ) ??
       null;
     if (entry) {
-      const formatted = formatSpellTechniqueBaseline(entry);
+      const formatted = formatSpellTechniqueBaseline(
+        entry,
+        skillsPool,
+        spellDefsPool
+      );
       return {
         beforeNl: formatted.nl,
         beforeEn: formatted.en,
@@ -470,8 +522,8 @@ export function resolveProposalBaseline(
   // 11. Check matching Skill entry (ignore VA-SKILL-NEW- draft proposals)
   if (baseCode.startsWith('VA-SKILL-') && !baseCode.startsWith('VA-SKILL-NEW-')) {
     const skill =
-      MOCK_SKILLS.find((s) => buildSkillCode(s.nameNl, false) === baseCode) ??
-      MOCK_SKILLS.find((s) =>
+      skillsPool.find((s) => buildSkillCode(s.nameNl, false) === baseCode) ??
+      skillsPool.find((s) =>
         item.tags.some((t) => t.toLowerCase() === s.nameNl.toLowerCase())
       ) ??
       null;

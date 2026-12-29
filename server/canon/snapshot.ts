@@ -18,6 +18,10 @@ import {
   GameSignalSnapshot,
   HerbInfo,
   HerbSnapshot,
+  ImbueSnapshot,
+  ImbueType,
+  LandSnapshot,
+  PeopleSnapshot,
   Permission,
   RoleDefinition,
   RuleCategory,
@@ -25,27 +29,42 @@ import {
   RulesetChangelog,
   RulesetItem,
   RulesetVersion,
+  SkillSnapshot,
+  SpellDefinitionSnapshot,
   User,
 } from '../../src/types.js';
 import {
+  DomainEntityType,
   alchemyRecipesTable,
   combatCallsTable,
   craftingMaterialsTable,
   craftingRecipesTable,
   gameSignalsTable,
   herbsTable,
+  imbuesTable,
   importBatchesTable,
   itemRevisionsTable,
+  landsTable,
+  peoplesTable,
   roleDefinitionsTable,
   rulesTable,
   rulesetChangelogsTable,
   rulesetVersionsTable,
+  skillsTable,
+  spellDefinitionsTable,
 } from '../../src/db/schema.js';
 import {
   inferEntityType,
 } from '../../src/data/callsSignalsSeed.js';
 import { ALCHEMY_SKILL_NAMES } from '../../src/data/alchemyRecipesSeed.js';
-import { getAlchemySkillId, getCraftingSkillId } from '../../src/data/skills.js';
+import {
+  SkillCategoryType,
+  SkillLevel,
+  getAlchemySkillId,
+  getCraftingSkillId,
+  splitSkillName,
+} from '../../src/data/skills.js';
+import type { SpellDefinitionGroup } from '../../src/data/spellTypes.js';
 import type { CodexDatabase } from '../db/client.js';
 import {
   formatDateOnly,
@@ -53,13 +72,20 @@ import {
   parseCallMetaFromText,
   parseCraftingRecipeMetaFromText,
   parseHerbMetaFromText,
+  parseImbueMetaFromText,
+  parseLandMetaFromText,
   parseMaterialMetaFromText,
+  parsePeopleMetaFromText,
   parseRecipeMetaFromText,
   parseSignalMetaFromText,
+  parseSkillMetaFromText,
+  parseSpellDefinitionMetaFromText,
   resolveVersionId,
   syncCraftingRecipeMaterials,
   syncEntityTags,
+  syncLandProduces,
   syncRecipeHerbs,
+  syncSkillPrerequisites,
 } from '../db/entities.js';
 
 const MAX_ITEMS = 5000;
@@ -224,6 +250,116 @@ export async function buildCanonSnapshot(
       tags: catalog.tagsByEntity.get(`crafting_recipe::${r.id}`) ?? [],
     }));
 
+  const skills: SkillSnapshot[] = catalog.rawSkills
+    .filter((s) => filterStatus(s.status))
+    .map((s) => ({
+      id: s.id,
+      code: s.code,
+      skillCategory: s.skillType,
+      skillCategoryNl: s.skillCategoryNl,
+      skillCategoryEn: s.skillCategoryEn,
+      baseNameNl: s.baseNameNl,
+      baseNameEn: s.baseNameEn,
+      skillLevel: s.skillLevel ?? null,
+      nameSuffixNl: s.nameSuffixNl,
+      nameSuffixEn: s.nameSuffixEn,
+      nameNl: s.nameNl,
+      nameEn: s.nameEn,
+      costPoints: s.costPoints,
+      prerequisiteSkillIds: catalog.skillPrereqsById.get(s.id) ?? [],
+      requirementsNl: s.requirementsNl,
+      requirementsEn: s.requirementsEn,
+      descriptionNl: s.descriptionNl,
+      descriptionEn: s.descriptionEn,
+      category: s.categorySlug as RuleCategory,
+      version: catalog.versionLabelById.get(s.versionId) ?? s.versionId,
+      sectionRef: s.sectionRef ?? undefined,
+      status: s.status,
+      sortOrder: s.sortOrder,
+      tags: catalog.tagsByEntity.get(`skill::${s.id}`) ?? [],
+    }));
+
+  const spellDefinitions: SpellDefinitionSnapshot[] = catalog.rawSpellDefinitions
+    .filter((d) => filterStatus(d.status))
+    .map((d) => ({
+      id: d.id,
+      code: d.code,
+      definitionGroup: d.definitionGroup,
+      name: d.name,
+      nameEn: d.nameEn || undefined,
+      ruleCategory: d.ruleCategory,
+      summaryNl: d.summaryNl,
+      summaryEn: d.summaryEn,
+      descriptionNl: d.descriptionNl,
+      descriptionEn: d.descriptionEn,
+      category: d.categorySlug as RuleCategory,
+      version: catalog.versionLabelById.get(d.versionId) ?? d.versionId,
+      sectionRef: d.sectionRef ?? undefined,
+      status: d.status,
+      sortOrder: d.sortOrder,
+      tags: catalog.tagsByEntity.get(`spell_definition::${d.id}`) ?? [],
+    }));
+
+  const imbues: ImbueSnapshot[] = catalog.rawImbues
+    .filter((i) => filterStatus(i.status))
+    .map((i) => ({
+      id: i.id,
+      code: i.code,
+      isCustom: i.isCustom,
+      name: i.name,
+      nameEn: i.nameEn,
+      imbueType: i.imbueType,
+      costText: i.costText,
+      effectNl: i.effectNl,
+      effectEn: i.effectEn,
+      requirementsNl: i.requirementsNl,
+      requirementsEn: i.requirementsEn,
+      category: i.categorySlug as RuleCategory,
+      version: catalog.versionLabelById.get(i.versionId) ?? i.versionId,
+      sectionRef: i.sectionRef ?? undefined,
+      status: i.status,
+      sortOrder: i.sortOrder,
+      tags: catalog.tagsByEntity.get(`imbue::${i.id}`) ?? [],
+    }));
+
+  const lands: LandSnapshot[] = catalog.rawLands
+    .filter((l) => filterStatus(l.status))
+    .map((l) => ({
+      id: l.id,
+      code: l.code,
+      name: l.name,
+      realm: l.realm,
+      rulerTitle: l.rulerTitle,
+      ownerBenefit: l.ownerBenefit,
+      repBenefit: l.repBenefit,
+      produces: catalog.landProducesById.get(l.id) ?? [],
+      armyStrength: l.armyStrength,
+      specialNotes: l.specialNotes,
+      category: l.categorySlug as RuleCategory,
+      version: catalog.versionLabelById.get(l.versionId) ?? l.versionId,
+      sectionRef: l.sectionRef ?? undefined,
+      status: l.status,
+      sortOrder: l.sortOrder,
+      tags: catalog.tagsByEntity.get(`land::${l.id}`) ?? [],
+    }));
+
+  const peoples: PeopleSnapshot[] = catalog.rawPeoples
+    .filter((p) => filterStatus(p.status))
+    .map((p) => ({
+      id: p.id,
+      code: p.code,
+      name: p.name,
+      homeland: p.homeland,
+      primaryProduce: p.primaryProduce,
+      traits: p.traits,
+      category: p.categorySlug as RuleCategory,
+      version: catalog.versionLabelById.get(p.versionId) ?? p.versionId,
+      sectionRef: p.sectionRef ?? undefined,
+      status: p.status,
+      sortOrder: p.sortOrder,
+      tags: catalog.tagsByEntity.get(`people::${p.id}`) ?? [],
+    }));
+
   return {
     schemaVersion: 1,
     exportedAt: new Date().toISOString(),
@@ -268,6 +404,11 @@ export async function buildCanonSnapshot(
       alchemyRecipes,
       craftingMaterials,
       craftingRecipes,
+      skills,
+      spellDefinitions,
+      imbues,
+      lands,
+      peoples,
     },
   };
 }
@@ -300,6 +441,11 @@ export function validateCanonSnapshotPayload(
   const rawRecipes = Array.isArray(data['alchemyRecipes']) ? data['alchemyRecipes'] : [];
   const rawMaterials = Array.isArray(data['craftingMaterials']) ? data['craftingMaterials'] : [];
   const rawCraftingRecipes = Array.isArray(data['craftingRecipes']) ? data['craftingRecipes'] : [];
+  const rawSkills = Array.isArray(data['skills']) ? data['skills'] : [];
+  const rawSpellDefinitions = Array.isArray(data['spellDefinitions']) ? data['spellDefinitions'] : [];
+  const rawImbues = Array.isArray(data['imbues']) ? data['imbues'] : [];
+  const rawLands = Array.isArray(data['lands']) ? data['lands'] : [];
+  const rawPeoples = Array.isArray(data['peoples']) ? data['peoples'] : [];
 
   if (
     rawRoles.length > MAX_META_ROWS ||
@@ -311,7 +457,12 @@ export function validateCanonSnapshotPayload(
       rawHerbs.length +
       rawRecipes.length +
       rawMaterials.length +
-      rawCraftingRecipes.length >
+      rawCraftingRecipes.length +
+      rawSkills.length +
+      rawSpellDefinitions.length +
+      rawImbues.length +
+      rawLands.length +
+      rawPeoples.length >
       MAX_ITEMS
   ) {
     return { ok: false, error: 'Snapshot exceeds maximum allowed record limits.' };
@@ -717,6 +868,197 @@ export function validateCanonSnapshotPayload(
     });
   }
 
+  const skills: SkillSnapshot[] = [];
+  for (const entry of rawSkills) {
+    if (!entry || typeof entry !== 'object') continue;
+    const s = entry as Record<string, unknown>;
+    const id = asNonEmptyString(s['id']);
+    const code = asNonEmptyString(s['code']);
+    const nameNl = asNonEmptyString(s['nameNl']);
+    const nameEn = asNonEmptyString(s['nameEn'], nameNl) || nameNl;
+    const category = (s['category'] ?? 'Vaardigheden') as RuleCategory;
+    if (!id || !code || !nameNl || !ALL_RULE_CATEGORIES.includes(category)) continue;
+    const skillCategory: SkillCategoryType =
+      s['skillCategory'] === 'extra' ? 'extra' : 'basic';
+    const rawLevel = s['skillLevel'];
+    const skillLevel: SkillLevel | null =
+      rawLevel === 'A' || rawLevel === 'B' || rawLevel === 'C' || rawLevel === 'D'
+        ? rawLevel
+        : null;
+    const splitNl = splitSkillName(nameNl);
+    const splitEn = splitSkillName(nameEn);
+    const costRaw = s['costPoints'];
+    const costPoints =
+      typeof costRaw === 'number' && Number.isFinite(costRaw) && costRaw >= 0
+        ? Math.floor(costRaw)
+        : 1;
+    skills.push({
+      id,
+      code,
+      skillCategory,
+      skillCategoryNl: asNonEmptyString(s['skillCategoryNl'], 'Kennis & Algemeen'),
+      skillCategoryEn: asNonEmptyString(s['skillCategoryEn'], 'Knowledge & General'),
+      baseNameNl: asNonEmptyString(s['baseNameNl'], splitNl.baseName || nameNl),
+      baseNameEn: asNonEmptyString(s['baseNameEn'], splitEn.baseName || nameEn),
+      skillLevel,
+      nameSuffixNl: asNonEmptyString(s['nameSuffixNl'], splitNl.suffix),
+      nameSuffixEn: asNonEmptyString(s['nameSuffixEn'], splitEn.suffix),
+      nameNl,
+      nameEn,
+      costPoints,
+      prerequisiteSkillIds: asStringArray(s['prerequisiteSkillIds']),
+      requirementsNl: asNonEmptyString(s['requirementsNl'], 'Geen vereisten'),
+      requirementsEn: asNonEmptyString(s['requirementsEn'], 'No requirements'),
+      descriptionNl: typeof s['descriptionNl'] === 'string' ? s['descriptionNl'] : '',
+      descriptionEn: typeof s['descriptionEn'] === 'string' ? s['descriptionEn'] : '',
+      category,
+      version: asNonEmptyString(s['version'], 'V06') || 'V06',
+      sectionRef: asNonEmptyString(s['sectionRef']) || undefined,
+      status: ALL_RULE_STATUSES.includes(s['status'] as RuleStatus)
+        ? (s['status'] as RuleStatus)
+        : 'Draft',
+      sortOrder:
+        typeof s['sortOrder'] === 'number' && Number.isFinite(s['sortOrder']) ? s['sortOrder'] : 0,
+      tags: asStringArray(s['tags']),
+    });
+  }
+
+  const spellDefinitions: SpellDefinitionSnapshot[] = [];
+  for (const entry of rawSpellDefinitions) {
+    if (!entry || typeof entry !== 'object') continue;
+    const d = entry as Record<string, unknown>;
+    const id = asNonEmptyString(d['id']);
+    const code = asNonEmptyString(d['code']);
+    const name = asNonEmptyString(d['name']);
+    const category = (d['category'] ?? 'Spreuken & Technieken') as RuleCategory;
+    if (!id || !code || !name || !ALL_RULE_CATEGORIES.includes(category)) continue;
+    const dgRaw = d['definitionGroup'];
+    const definitionGroup: SpellDefinitionGroup =
+      dgRaw === 'spell_casting' ||
+      dgRaw === 'spell_definition' ||
+      dgRaw === 'general_definition' ||
+      dgRaw === 'skill_definition'
+        ? dgRaw
+        : 'spell_definition';
+    spellDefinitions.push({
+      id,
+      code,
+      definitionGroup,
+      name,
+      nameEn: asNonEmptyString(d['nameEn']) || undefined,
+      ruleCategory: asNonEmptyString(d['ruleCategory'], 'General'),
+      summaryNl: typeof d['summaryNl'] === 'string' ? d['summaryNl'] : '',
+      summaryEn: typeof d['summaryEn'] === 'string' ? d['summaryEn'] : '',
+      descriptionNl: typeof d['descriptionNl'] === 'string' ? d['descriptionNl'] : '',
+      descriptionEn: typeof d['descriptionEn'] === 'string' ? d['descriptionEn'] : '',
+      category,
+      version: asNonEmptyString(d['version'], 'V06') || 'V06',
+      sectionRef: asNonEmptyString(d['sectionRef']) || undefined,
+      status: ALL_RULE_STATUSES.includes(d['status'] as RuleStatus)
+        ? (d['status'] as RuleStatus)
+        : 'Draft',
+      sortOrder:
+        typeof d['sortOrder'] === 'number' && Number.isFinite(d['sortOrder']) ? d['sortOrder'] : 0,
+      tags: asStringArray(d['tags']),
+    });
+  }
+
+  const imbues: ImbueSnapshot[] = [];
+  for (const entry of rawImbues) {
+    if (!entry || typeof entry !== 'object') continue;
+    const i = entry as Record<string, unknown>;
+    const id = asNonEmptyString(i['id']);
+    const code = asNonEmptyString(i['code']);
+    const name = asNonEmptyString(i['name']);
+    const category = (i['category'] ?? 'Ambacht & Imbues') as RuleCategory;
+    if (!id || !code || !name || !ALL_RULE_CATEGORIES.includes(category)) continue;
+    const typeRaw = i['imbueType'];
+    const imbueType: ImbueType =
+      typeRaw === 'Rune' || typeRaw === 'Glyph' || typeRaw === 'Both' ? typeRaw : 'Both';
+    imbues.push({
+      id,
+      code,
+      isCustom: Boolean(i['isCustom']),
+      name,
+      nameEn: asNonEmptyString(i['nameEn'], name) || name,
+      imbueType,
+      costText: asNonEmptyString(i['costText'], '0'),
+      effectNl: typeof i['effectNl'] === 'string' ? i['effectNl'] : '',
+      effectEn: typeof i['effectEn'] === 'string' ? i['effectEn'] : '',
+      requirementsNl: typeof i['requirementsNl'] === 'string' ? i['requirementsNl'] : '',
+      requirementsEn: typeof i['requirementsEn'] === 'string' ? i['requirementsEn'] : '',
+      category,
+      version: asNonEmptyString(i['version'], 'V06') || 'V06',
+      sectionRef: asNonEmptyString(i['sectionRef']) || undefined,
+      status: ALL_RULE_STATUSES.includes(i['status'] as RuleStatus)
+        ? (i['status'] as RuleStatus)
+        : 'Draft',
+      sortOrder:
+        typeof i['sortOrder'] === 'number' && Number.isFinite(i['sortOrder']) ? i['sortOrder'] : 0,
+      tags: asStringArray(i['tags']),
+    });
+  }
+
+  const lands: LandSnapshot[] = [];
+  for (const entry of rawLands) {
+    if (!entry || typeof entry !== 'object') continue;
+    const l = entry as Record<string, unknown>;
+    const id = asNonEmptyString(l['id']);
+    const code = asNonEmptyString(l['code']);
+    const name = asNonEmptyString(l['name']);
+    const category = (l['category'] ?? 'Landerijen & Legers') as RuleCategory;
+    if (!id || !code || !name || !ALL_RULE_CATEGORIES.includes(category)) continue;
+    lands.push({
+      id,
+      code,
+      name,
+      realm: asNonEmptyString(l['realm']),
+      rulerTitle: asNonEmptyString(l['rulerTitle']),
+      ownerBenefit: typeof l['ownerBenefit'] === 'string' ? l['ownerBenefit'] : '',
+      repBenefit: typeof l['repBenefit'] === 'string' ? l['repBenefit'] : '',
+      produces: asStringArray(l['produces']),
+      armyStrength: asNonEmptyString(l['armyStrength']),
+      specialNotes: typeof l['specialNotes'] === 'string' ? l['specialNotes'] : '',
+      category,
+      version: asNonEmptyString(l['version'], 'V06') || 'V06',
+      sectionRef: asNonEmptyString(l['sectionRef']) || undefined,
+      status: ALL_RULE_STATUSES.includes(l['status'] as RuleStatus)
+        ? (l['status'] as RuleStatus)
+        : 'Draft',
+      sortOrder:
+        typeof l['sortOrder'] === 'number' && Number.isFinite(l['sortOrder']) ? l['sortOrder'] : 0,
+      tags: asStringArray(l['tags']),
+    });
+  }
+
+  const peoples: PeopleSnapshot[] = [];
+  for (const entry of rawPeoples) {
+    if (!entry || typeof entry !== 'object') continue;
+    const p = entry as Record<string, unknown>;
+    const id = asNonEmptyString(p['id']);
+    const code = asNonEmptyString(p['code']);
+    const name = asNonEmptyString(p['name']);
+    const category = (p['category'] ?? 'Landerijen & Legers') as RuleCategory;
+    if (!id || !code || !name || !ALL_RULE_CATEGORIES.includes(category)) continue;
+    peoples.push({
+      id,
+      code,
+      name,
+      homeland: asNonEmptyString(p['homeland']),
+      primaryProduce: asNonEmptyString(p['primaryProduce']),
+      traits: typeof p['traits'] === 'string' ? p['traits'] : '',
+      category,
+      version: asNonEmptyString(p['version'], 'V06') || 'V06',
+      sectionRef: asNonEmptyString(p['sectionRef']) || undefined,
+      status: ALL_RULE_STATUSES.includes(p['status'] as RuleStatus)
+        ? (p['status'] as RuleStatus)
+        : 'Draft',
+      sortOrder:
+        typeof p['sortOrder'] === 'number' && Number.isFinite(p['sortOrder']) ? p['sortOrder'] : 0,
+      tags: asStringArray(p['tags']),
+    });
+  }
+
   return {
     ok: true,
     snapshot: {
@@ -735,6 +1077,11 @@ export function validateCanonSnapshotPayload(
         ...(alchemyRecipes.length > 0 ? { alchemyRecipes } : {}),
         ...(craftingMaterials.length > 0 ? { craftingMaterials } : {}),
         ...(craftingRecipes.length > 0 ? { craftingRecipes } : {}),
+        ...(skills.length > 0 ? { skills } : {}),
+        ...(spellDefinitions.length > 0 ? { spellDefinitions } : {}),
+        ...(imbues.length > 0 ? { imbues } : {}),
+        ...(lands.length > 0 ? { lands } : {}),
+        ...(peoples.length > 0 ? { peoples } : {}),
       },
     },
   };
@@ -817,6 +1164,41 @@ export async function applyCanonSnapshot(
       r,
     ])
   );
+  const skillById = new Map(catalog.rawSkills.map((s) => [s.id, s]));
+  const skillByKey = new Map(
+    catalog.rawSkills.map((s) => [
+      codeVersionKey(s.code, catalog.versionLabelById.get(s.versionId) ?? s.versionId),
+      s,
+    ])
+  );
+  const spellDefById = new Map(catalog.rawSpellDefinitions.map((d) => [d.id, d]));
+  const spellDefByKey = new Map(
+    catalog.rawSpellDefinitions.map((d) => [
+      codeVersionKey(d.code, catalog.versionLabelById.get(d.versionId) ?? d.versionId),
+      d,
+    ])
+  );
+  const imbueById = new Map(catalog.rawImbues.map((i) => [i.id, i]));
+  const imbueByKey = new Map(
+    catalog.rawImbues.map((i) => [
+      codeVersionKey(i.code, catalog.versionLabelById.get(i.versionId) ?? i.versionId),
+      i,
+    ])
+  );
+  const landById = new Map(catalog.rawLands.map((l) => [l.id, l]));
+  const landByKey = new Map(
+    catalog.rawLands.map((l) => [
+      codeVersionKey(l.code, catalog.versionLabelById.get(l.versionId) ?? l.versionId),
+      l,
+    ])
+  );
+  const peopleById = new Map(catalog.rawPeoples.map((p) => [p.id, p]));
+  const peopleByKey = new Map(
+    catalog.rawPeoples.map((p) => [
+      codeVersionKey(p.code, catalog.versionLabelById.get(p.versionId) ?? p.versionId),
+      p,
+    ])
+  );
 
   // Merge standalone domain arrays + any legacy items[] routed by entityType
   const incomingRules: RulesetItem[] = [];
@@ -830,6 +1212,13 @@ export async function applyCanonSnapshot(
   const incomingCraftingRecipes: CraftingRecipeSnapshot[] = [
     ...(snapshot.data.craftingRecipes ?? []),
   ];
+  const incomingSkills: SkillSnapshot[] = [...(snapshot.data.skills ?? [])];
+  const incomingSpellDefs: SpellDefinitionSnapshot[] = [
+    ...(snapshot.data.spellDefinitions ?? []),
+  ];
+  const incomingImbues: ImbueSnapshot[] = [...(snapshot.data.imbues ?? [])];
+  const incomingLands: LandSnapshot[] = [...(snapshot.data.lands ?? [])];
+  const incomingPeoples: PeopleSnapshot[] = [...(snapshot.data.peoples ?? [])];
 
   for (const item of snapshot.data.items) {
     const et = inferEntityType(item.code, item.itemKind);
@@ -960,6 +1349,132 @@ export async function applyCanonSnapshot(
         sortOrder: 0,
         tags: item.tags,
       });
+    } else if (et === 'skill') {
+      const parsed = parseSkillMetaFromText(
+        item.titleNl,
+        item.titleEn,
+        item.contentNl,
+        item.contentEn,
+        item.tags
+      );
+      incomingSkills.push({
+        id: item.id,
+        code: item.code,
+        skillCategory: parsed.skillType,
+        skillCategoryNl: parsed.skillCategoryNl,
+        skillCategoryEn: parsed.skillCategoryEn,
+        baseNameNl: parsed.baseNameNl,
+        baseNameEn: parsed.baseNameEn,
+        skillLevel: parsed.skillLevel,
+        nameSuffixNl: parsed.nameSuffixNl,
+        nameSuffixEn: parsed.nameSuffixEn,
+        nameNl: parsed.nameNl,
+        nameEn: parsed.nameEn,
+        costPoints: parsed.costPoints,
+        prerequisiteSkillIds: parsed.prerequisiteSkillIds,
+        requirementsNl: parsed.requirementsNl,
+        requirementsEn: parsed.requirementsEn,
+        descriptionNl: parsed.descriptionNl,
+        descriptionEn: parsed.descriptionEn,
+        category: item.category,
+        version: item.version,
+        sectionRef: item.sourceBook,
+        status: 'Draft',
+        sortOrder: 0,
+        tags: item.tags,
+      });
+    } else if (et === 'spell_definition') {
+      const parsed = parseSpellDefinitionMetaFromText(
+        item.code,
+        item.sourceBook,
+        item.tags,
+        item.titleNl,
+        item.titleEn,
+        item.contentNl,
+        item.contentEn
+      );
+      incomingSpellDefs.push({
+        id: item.id,
+        code: item.code,
+        definitionGroup: parsed.definitionGroup,
+        name: parsed.name,
+        nameEn: parsed.nameEn,
+        ruleCategory: parsed.ruleCategory,
+        summaryNl: parsed.summaryNl,
+        summaryEn: parsed.summaryEn,
+        descriptionNl: parsed.descriptionNl,
+        descriptionEn: parsed.descriptionEn,
+        category: item.category,
+        version: item.version,
+        sectionRef: item.sourceBook,
+        status: 'Draft',
+        sortOrder: 0,
+        tags: item.tags,
+      });
+    } else if (et === 'imbue') {
+      const parsed = parseImbueMetaFromText(
+        item.code,
+        item.tags,
+        item.titleNl,
+        item.titleEn,
+        item.contentNl,
+        item.contentEn
+      );
+      incomingImbues.push({
+        id: item.id,
+        code: item.code,
+        isCustom: parsed.isCustom,
+        name: parsed.name,
+        nameEn: parsed.nameEn,
+        imbueType: parsed.imbueType,
+        costText: parsed.costText,
+        effectNl: parsed.effectNl,
+        effectEn: parsed.effectEn,
+        requirementsNl: parsed.requirementsNl,
+        requirementsEn: parsed.requirementsEn,
+        category: item.category,
+        version: item.version,
+        sectionRef: item.sourceBook,
+        status: 'Draft',
+        sortOrder: 0,
+        tags: item.tags,
+      });
+    } else if (et === 'land') {
+      const parsed = parseLandMetaFromText(item.contentNl, item.contentEn);
+      incomingLands.push({
+        id: item.id,
+        code: item.code,
+        name: item.titleNl.replace(/^(?:Land|Landerij):\s*/i, '').trim() || item.titleNl,
+        realm: parsed.realm,
+        rulerTitle: parsed.rulerTitle,
+        ownerBenefit: parsed.ownerBenefit,
+        repBenefit: parsed.repBenefit,
+        produces: parsed.produces,
+        armyStrength: parsed.armyStrength,
+        specialNotes: parsed.specialNotes,
+        category: item.category,
+        version: item.version,
+        sectionRef: item.sourceBook,
+        status: 'Draft',
+        sortOrder: 0,
+        tags: item.tags,
+      });
+    } else if (et === 'people') {
+      const parsed = parsePeopleMetaFromText(item.contentNl, item.contentEn);
+      incomingPeoples.push({
+        id: item.id,
+        code: item.code,
+        name: item.titleNl.replace(/^(?:Volk|People):\s*/i, '').trim() || item.titleNl,
+        homeland: parsed.homeland,
+        primaryProduce: parsed.primaryProduce,
+        traits: parsed.traits,
+        category: item.category,
+        version: item.version,
+        sectionRef: item.sourceBook,
+        status: 'Draft',
+        sortOrder: 0,
+        tags: item.tags,
+      });
     } else {
       incomingRules.push(item);
     }
@@ -1040,6 +1555,37 @@ export async function applyCanonSnapshot(
     const match =
       craftingRecipeById.get(cr.id) ??
       craftingRecipeByKey.get(codeVersionKey(cr.code, cr.version));
+    if (!match) summary.itemsAdded += 1;
+    else if (mode === 'upsert') summary.itemsUpdated += 1;
+    else summary.itemsSkipped += 1;
+  }
+  for (const sk of incomingSkills) {
+    const match = skillById.get(sk.id) ?? skillByKey.get(codeVersionKey(sk.code, sk.version));
+    if (!match) summary.itemsAdded += 1;
+    else if (mode === 'upsert') summary.itemsUpdated += 1;
+    else summary.itemsSkipped += 1;
+  }
+  for (const sd of incomingSpellDefs) {
+    const match =
+      spellDefById.get(sd.id) ?? spellDefByKey.get(codeVersionKey(sd.code, sd.version));
+    if (!match) summary.itemsAdded += 1;
+    else if (mode === 'upsert') summary.itemsUpdated += 1;
+    else summary.itemsSkipped += 1;
+  }
+  for (const imb of incomingImbues) {
+    const match = imbueById.get(imb.id) ?? imbueByKey.get(codeVersionKey(imb.code, imb.version));
+    if (!match) summary.itemsAdded += 1;
+    else if (mode === 'upsert') summary.itemsUpdated += 1;
+    else summary.itemsSkipped += 1;
+  }
+  for (const lnd of incomingLands) {
+    const match = landById.get(lnd.id) ?? landByKey.get(codeVersionKey(lnd.code, lnd.version));
+    if (!match) summary.itemsAdded += 1;
+    else if (mode === 'upsert') summary.itemsUpdated += 1;
+    else summary.itemsSkipped += 1;
+  }
+  for (const ppl of incomingPeoples) {
+    const match = peopleById.get(ppl.id) ?? peopleByKey.get(codeVersionKey(ppl.code, ppl.version));
     if (!match) summary.itemsAdded += 1;
     else if (mode === 'upsert') summary.itemsUpdated += 1;
     else summary.itemsSkipped += 1;
@@ -1144,14 +1690,7 @@ export async function applyCanonSnapshot(
     }
 
     const recordRev = async (
-      entityType:
-        | 'rule'
-        | 'combat_call'
-        | 'game_signal'
-        | 'herb'
-        | 'alchemy_recipe'
-        | 'crafting_material'
-        | 'crafting_recipe',
+      entityType: DomainEntityType,
       entityId: string,
       code: string,
       title: string,
@@ -1696,6 +2235,371 @@ export async function applyCanonSnapshot(
             status: match.status,
           }
         );
+      }
+    }
+
+    // Apply Skills (always land as Draft; sync prerequisites in a second pass for FK safety)
+    const skillPrereqSyncQueue: { id: string; prereqIds: string[]; reqNl: string }[] = [];
+    for (const sk of incomingSkills) {
+      const match = skillById.get(sk.id) ?? skillByKey.get(codeVersionKey(sk.code, sk.version));
+      const versionId = await resolveVersionId(tx, sk.version);
+      if (!match) {
+        await tx
+          .insert(skillsTable)
+          .values({
+            id: sk.id,
+            code: sk.code,
+            skillType: sk.skillCategory,
+            skillCategoryNl: sk.skillCategoryNl,
+            skillCategoryEn: sk.skillCategoryEn,
+            baseNameNl: sk.baseNameNl,
+            baseNameEn: sk.baseNameEn,
+            skillLevel: sk.skillLevel ?? null,
+            nameSuffixNl: sk.nameSuffixNl,
+            nameSuffixEn: sk.nameSuffixEn,
+            nameNl: sk.nameNl,
+            nameEn: sk.nameEn,
+            costPoints: Math.max(0, Math.floor(sk.costPoints || 0)),
+            requirementsNl: sk.requirementsNl,
+            requirementsEn: sk.requirementsEn,
+            descriptionNl: sk.descriptionNl,
+            descriptionEn: sk.descriptionEn,
+            categorySlug: sk.category,
+            versionId,
+            sectionRef: sk.sectionRef ?? null,
+            status: 'Draft',
+            sortOrder: sk.sortOrder,
+            importBatchId,
+            createdById: actor.id,
+            updatedByName: actor.name,
+          })
+          .onConflictDoNothing();
+        skillPrereqSyncQueue.push({
+          id: sk.id,
+          prereqIds: sk.prerequisiteSkillIds,
+          reqNl: sk.requirementsNl,
+        });
+        await syncEntityTags(tx, 'skill', sk.id, sk.tags);
+        await recordRev('skill', sk.id, sk.code, sk.nameNl, versionId, sk.version, false, null, sk.descriptionNl, null);
+      } else if (mode === 'upsert') {
+        await tx
+          .update(skillsTable)
+          .set({
+            code: sk.code,
+            skillType: sk.skillCategory,
+            skillCategoryNl: sk.skillCategoryNl,
+            skillCategoryEn: sk.skillCategoryEn,
+            baseNameNl: sk.baseNameNl,
+            baseNameEn: sk.baseNameEn,
+            skillLevel: sk.skillLevel ?? null,
+            nameSuffixNl: sk.nameSuffixNl,
+            nameSuffixEn: sk.nameSuffixEn,
+            nameNl: sk.nameNl,
+            nameEn: sk.nameEn,
+            costPoints: Math.max(0, Math.floor(sk.costPoints || 0)),
+            requirementsNl: sk.requirementsNl,
+            requirementsEn: sk.requirementsEn,
+            descriptionNl: sk.descriptionNl,
+            descriptionEn: sk.descriptionEn,
+            categorySlug: sk.category,
+            versionId,
+            sectionRef: sk.sectionRef ?? match.sectionRef,
+            status: 'Draft',
+            sortOrder: sk.sortOrder,
+            importBatchId,
+            updatedByName: actor.name,
+            updatedAt: new Date(),
+          })
+          .where(eq(skillsTable.id, match.id));
+        skillPrereqSyncQueue.push({
+          id: match.id,
+          prereqIds: sk.prerequisiteSkillIds,
+          reqNl: sk.requirementsNl,
+        });
+        await syncEntityTags(tx, 'skill', match.id, sk.tags);
+        await recordRev('skill', match.id, sk.code, sk.nameNl, versionId, sk.version, true, match.descriptionNl, sk.descriptionNl, {
+          titleNl: match.nameNl,
+          titleEn: match.nameEn,
+          contentNl: match.descriptionNl,
+          contentEn: match.descriptionEn,
+          status: match.status,
+        });
+      }
+    }
+    for (const q of skillPrereqSyncQueue) {
+      await syncSkillPrerequisites(tx, q.id, q.prereqIds, q.reqNl);
+    }
+
+    // Apply Spell Definitions (always land as Draft)
+    for (const sd of incomingSpellDefs) {
+      const match =
+        spellDefById.get(sd.id) ?? spellDefByKey.get(codeVersionKey(sd.code, sd.version));
+      const versionId = await resolveVersionId(tx, sd.version);
+      if (!match) {
+        await tx
+          .insert(spellDefinitionsTable)
+          .values({
+            id: sd.id,
+            code: sd.code,
+            definitionGroup: sd.definitionGroup,
+            name: sd.name,
+            nameEn: sd.nameEn ?? sd.name,
+            ruleCategory: sd.ruleCategory,
+            summaryNl: sd.summaryNl,
+            summaryEn: sd.summaryEn,
+            descriptionNl: sd.descriptionNl,
+            descriptionEn: sd.descriptionEn,
+            categorySlug: sd.category,
+            versionId,
+            sectionRef: sd.sectionRef ?? null,
+            status: 'Draft',
+            sortOrder: sd.sortOrder,
+            importBatchId,
+            createdById: actor.id,
+            updatedByName: actor.name,
+          })
+          .onConflictDoNothing();
+        await syncEntityTags(tx, 'spell_definition', sd.id, sd.tags);
+        await recordRev(
+          'spell_definition',
+          sd.id,
+          sd.code,
+          sd.name,
+          versionId,
+          sd.version,
+          false,
+          null,
+          sd.descriptionNl,
+          null
+        );
+      } else if (mode === 'upsert') {
+        await tx
+          .update(spellDefinitionsTable)
+          .set({
+            code: sd.code,
+            definitionGroup: sd.definitionGroup,
+            name: sd.name,
+            nameEn: sd.nameEn ?? sd.name,
+            ruleCategory: sd.ruleCategory,
+            summaryNl: sd.summaryNl,
+            summaryEn: sd.summaryEn,
+            descriptionNl: sd.descriptionNl,
+            descriptionEn: sd.descriptionEn,
+            categorySlug: sd.category,
+            versionId,
+            sectionRef: sd.sectionRef ?? match.sectionRef,
+            status: 'Draft',
+            sortOrder: sd.sortOrder,
+            importBatchId,
+            updatedByName: actor.name,
+            updatedAt: new Date(),
+          })
+          .where(eq(spellDefinitionsTable.id, match.id));
+        await syncEntityTags(tx, 'spell_definition', match.id, sd.tags);
+        await recordRev(
+          'spell_definition',
+          match.id,
+          sd.code,
+          sd.name,
+          versionId,
+          sd.version,
+          true,
+          match.descriptionNl,
+          sd.descriptionNl,
+          {
+            titleNl: match.name,
+            titleEn: match.nameEn || match.name,
+            contentNl: match.descriptionNl,
+            contentEn: match.descriptionEn,
+            status: match.status,
+          }
+        );
+      }
+    }
+
+    // Apply Imbues (always land as Draft)
+    for (const imb of incomingImbues) {
+      const match = imbueById.get(imb.id) ?? imbueByKey.get(codeVersionKey(imb.code, imb.version));
+      const versionId = await resolveVersionId(tx, imb.version);
+      if (!match) {
+        await tx
+          .insert(imbuesTable)
+          .values({
+            id: imb.id,
+            code: imb.code,
+            name: imb.name,
+            nameEn: imb.nameEn,
+            imbueType: imb.imbueType,
+            costText: imb.costText,
+            effectNl: imb.effectNl,
+            effectEn: imb.effectEn,
+            requirementsNl: imb.requirementsNl,
+            requirementsEn: imb.requirementsEn,
+            isCustom: imb.isCustom,
+            categorySlug: imb.category,
+            versionId,
+            sectionRef: imb.sectionRef ?? null,
+            status: 'Draft',
+            sortOrder: imb.sortOrder,
+            importBatchId,
+            createdById: actor.id,
+            updatedByName: actor.name,
+          })
+          .onConflictDoNothing();
+        await syncEntityTags(tx, 'imbue', imb.id, imb.tags);
+        await recordRev('imbue', imb.id, imb.code, imb.name, versionId, imb.version, false, null, imb.effectNl, null);
+      } else if (mode === 'upsert') {
+        await tx
+          .update(imbuesTable)
+          .set({
+            code: imb.code,
+            name: imb.name,
+            nameEn: imb.nameEn,
+            imbueType: imb.imbueType,
+            costText: imb.costText,
+            effectNl: imb.effectNl,
+            effectEn: imb.effectEn,
+            requirementsNl: imb.requirementsNl,
+            requirementsEn: imb.requirementsEn,
+            isCustom: imb.isCustom,
+            categorySlug: imb.category,
+            versionId,
+            sectionRef: imb.sectionRef ?? match.sectionRef,
+            status: 'Draft',
+            sortOrder: imb.sortOrder,
+            importBatchId,
+            updatedByName: actor.name,
+            updatedAt: new Date(),
+          })
+          .where(eq(imbuesTable.id, match.id));
+        await syncEntityTags(tx, 'imbue', match.id, imb.tags);
+        await recordRev('imbue', match.id, imb.code, imb.name, versionId, imb.version, true, match.effectNl, imb.effectNl, {
+          titleNl: match.name,
+          titleEn: match.nameEn || match.name,
+          contentNl: match.effectNl,
+          contentEn: match.effectEn,
+          status: match.status,
+        });
+      }
+    }
+
+    // Apply Lands (always land as Draft)
+    for (const lnd of incomingLands) {
+      const match = landById.get(lnd.id) ?? landByKey.get(codeVersionKey(lnd.code, lnd.version));
+      const versionId = await resolveVersionId(tx, lnd.version);
+      if (!match) {
+        await tx
+          .insert(landsTable)
+          .values({
+            id: lnd.id,
+            code: lnd.code,
+            name: lnd.name,
+            realm: lnd.realm,
+            rulerTitle: lnd.rulerTitle,
+            ownerBenefit: lnd.ownerBenefit,
+            repBenefit: lnd.repBenefit,
+            armyStrength: lnd.armyStrength,
+            specialNotes: lnd.specialNotes,
+            categorySlug: lnd.category,
+            versionId,
+            sectionRef: lnd.sectionRef ?? null,
+            status: 'Draft',
+            sortOrder: lnd.sortOrder,
+            importBatchId,
+            createdById: actor.id,
+            updatedByName: actor.name,
+          })
+          .onConflictDoNothing();
+        await syncLandProduces(tx, lnd.id, lnd.produces);
+        await syncEntityTags(tx, 'land', lnd.id, lnd.tags);
+        await recordRev('land', lnd.id, lnd.code, lnd.name, versionId, lnd.version, false, null, lnd.specialNotes, null);
+      } else if (mode === 'upsert') {
+        await tx
+          .update(landsTable)
+          .set({
+            code: lnd.code,
+            name: lnd.name,
+            realm: lnd.realm,
+            rulerTitle: lnd.rulerTitle,
+            ownerBenefit: lnd.ownerBenefit,
+            repBenefit: lnd.repBenefit,
+            armyStrength: lnd.armyStrength,
+            specialNotes: lnd.specialNotes,
+            categorySlug: lnd.category,
+            versionId,
+            sectionRef: lnd.sectionRef ?? match.sectionRef,
+            status: 'Draft',
+            sortOrder: lnd.sortOrder,
+            importBatchId,
+            updatedByName: actor.name,
+            updatedAt: new Date(),
+          })
+          .where(eq(landsTable.id, match.id));
+        await syncLandProduces(tx, match.id, lnd.produces);
+        await syncEntityTags(tx, 'land', match.id, lnd.tags);
+        await recordRev('land', match.id, lnd.code, lnd.name, versionId, lnd.version, true, match.specialNotes, lnd.specialNotes, {
+          titleNl: match.name,
+          titleEn: match.name,
+          contentNl: match.specialNotes,
+          contentEn: match.specialNotes,
+          status: match.status,
+        });
+      }
+    }
+
+    // Apply Peoples (always land as Draft)
+    for (const ppl of incomingPeoples) {
+      const match = peopleById.get(ppl.id) ?? peopleByKey.get(codeVersionKey(ppl.code, ppl.version));
+      const versionId = await resolveVersionId(tx, ppl.version);
+      if (!match) {
+        await tx
+          .insert(peoplesTable)
+          .values({
+            id: ppl.id,
+            code: ppl.code,
+            name: ppl.name,
+            homeland: ppl.homeland,
+            primaryProduce: ppl.primaryProduce,
+            traits: ppl.traits,
+            categorySlug: ppl.category,
+            versionId,
+            sectionRef: ppl.sectionRef ?? null,
+            status: 'Draft',
+            sortOrder: ppl.sortOrder,
+            importBatchId,
+            createdById: actor.id,
+            updatedByName: actor.name,
+          })
+          .onConflictDoNothing();
+        await syncEntityTags(tx, 'people', ppl.id, ppl.tags);
+        await recordRev('people', ppl.id, ppl.code, ppl.name, versionId, ppl.version, false, null, ppl.traits, null);
+      } else if (mode === 'upsert') {
+        await tx
+          .update(peoplesTable)
+          .set({
+            code: ppl.code,
+            name: ppl.name,
+            homeland: ppl.homeland,
+            primaryProduce: ppl.primaryProduce,
+            traits: ppl.traits,
+            categorySlug: ppl.category,
+            versionId,
+            sectionRef: ppl.sectionRef ?? match.sectionRef,
+            status: 'Draft',
+            sortOrder: ppl.sortOrder,
+            importBatchId,
+            updatedByName: actor.name,
+            updatedAt: new Date(),
+          })
+          .where(eq(peoplesTable.id, match.id));
+        await syncEntityTags(tx, 'people', match.id, ppl.tags);
+        await recordRev('people', match.id, ppl.code, ppl.name, versionId, ppl.version, true, match.traits, ppl.traits, {
+          titleNl: match.name,
+          titleEn: match.name,
+          contentNl: match.traits,
+          contentEn: match.traits,
+          status: match.status,
+        });
       }
     }
   });

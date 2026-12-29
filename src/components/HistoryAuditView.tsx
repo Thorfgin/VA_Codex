@@ -34,6 +34,7 @@ import {
   isRefereeOnlyDraftViewer,
 } from '../types';
 import {
+  ProposalBaselineDomainData,
   computeWordDiff,
   isDeletionRevision,
   resolveProposalBaseline,
@@ -139,6 +140,7 @@ interface HistoryAuditViewProps {
   roleDefinitions?: RoleDefinition[];
   dbConfigured?: boolean;
   refreshSignal?: number;
+  domainData?: ProposalBaselineDomainData;
   onRevertRevision: (
     revisionId: string,
     reason: string,
@@ -157,6 +159,7 @@ export const HistoryAuditView: React.FC<HistoryAuditViewProps> = ({
   roleDefinitions,
   dbConfigured = false,
   refreshSignal = 0,
+  domainData,
   onRevertRevision,
   onDeleteRevision,
 }) => {
@@ -881,7 +884,12 @@ export const HistoryAuditView: React.FC<HistoryAuditViewProps> = ({
           votesAgainst: 0,
           votesAbstain: 0,
         };
-        const baseline = resolveProposalBaseline(lookupItem, relatedPool, revisions);
+        const baseline = resolveProposalBaseline(
+          lookupItem,
+          relatedPool,
+          revisions,
+          domainData
+        );
         before = baseline.beforeNl || selectedRevision.afterValue || '';
       }
       if (selectedRevision.afterValue && selectedRevision.afterValue !== before) {
@@ -905,7 +913,7 @@ export const HistoryAuditView: React.FC<HistoryAuditViewProps> = ({
       displaySummary,
       diff: before || after ? computeWordDiff(before, after) : null,
     };
-  }, [selectedRevision, activeRevDetail, itemById, items, revisions]);
+  }, [selectedRevision, activeRevDetail, itemById, items, revisions, domainData]);
 
   const activeDiff = revisionComparison?.diff ?? null;
 

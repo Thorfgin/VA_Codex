@@ -23,6 +23,7 @@ import {
   getAllowedSkillLevels,
   splitSkillName,
 } from '../data/skills';
+import type { SpellTypeEntry } from '../data/spellTypes';
 import {
   MOCK_SPELL_TECHNIQUES,
   SpellTechniqueEntry,
@@ -119,6 +120,8 @@ interface SkillsSectionProps {
   currentUser: User | null;
   canPropose: boolean;
   inspectableItems: RulesetItem[];
+  skills?: SkillEntry[];
+  spellDefinitions?: SpellTypeEntry[];
   alchemyRecipes?: AlchemyRecipe[];
   craftingMaterials?: CraftingMaterial[];
   craftingRecipes?: MundaneCraftRecipe[];
@@ -141,6 +144,8 @@ export const SkillsSection: React.FC<SkillsSectionProps> = ({
   currentUser,
   canPropose,
   inspectableItems,
+  skills = MOCK_SKILLS,
+  spellDefinitions,
   alchemyRecipes = ALCHEMY_RECIPES,
   craftingMaterials = CRAFTING_MATERIALS,
   craftingRecipes = MUNDANE_CRAFT_RECIPES,
@@ -278,7 +283,7 @@ export const SkillsSection: React.FC<SkillsSectionProps> = ({
     ? 'Foundation skills available to characters during creation and progression.'
     : 'Specialized and advanced skills requiring prerequisites or additional investment.';
 
-  const entries = MOCK_SKILLS.filter((skill) => skill.category === category);
+  const entries = skills.filter((skill) => skill.category === category);
   const proposalMap = new Map(
     entries.map((skill) => {
       const editCode = buildSkillCode(skill.nameNl, false);
@@ -355,7 +360,7 @@ export const SkillsSection: React.FC<SkillsSectionProps> = ({
 
   const prerequisiteOptions = isBasic
     ? []
-    : MOCK_SKILLS.filter((skill) =>
+    : skills.filter((skill) =>
         entries.some((entry) => entry.prerequisiteSkillIds?.includes(skill.id))
       );
 
@@ -675,7 +680,7 @@ export const SkillsSection: React.FC<SkillsSectionProps> = ({
     const inferredPrereqs = !isBasic
       ? skill.prerequisiteSkillIds && skill.prerequisiteSkillIds.length > 0
         ? skill.prerequisiteSkillIds
-        : MOCK_SKILLS.filter(
+        : skills.filter(
             (s) =>
               s.id !== skill.id &&
               skill.requirementsNl
@@ -734,7 +739,7 @@ export const SkillsSection: React.FC<SkillsSectionProps> = ({
 
   const syncReqLabelsFromPrereqs = (ids: string[]) => {
     const matched = ids
-      .map((id) => MOCK_SKILLS.find((s) => s.id === id))
+      .map((id) => skills.find((s) => s.id === id))
       .filter((s): s is SkillEntry => Boolean(s));
     setFormReqNl(matched.map((s) => s.nameNl).join(', '));
     setFormReqEn(
@@ -822,7 +827,7 @@ export const SkillsSection: React.FC<SkillsSectionProps> = ({
     );
 
     const selectedPrereqs = formPrereqIds
-      .map((id) => MOCK_SKILLS.find((s) => s.id === id))
+      .map((id) => skills.find((s) => s.id === id))
       .filter((s): s is SkillEntry => Boolean(s));
 
     if (!isBasic && selectedPrereqs.length === 0) {
@@ -1495,9 +1500,10 @@ export const SkillsSection: React.FC<SkillsSectionProps> = ({
         <SpellTechniqueDetailModal
           entry={linkedAbility}
           matchedSkill={
-            MOCK_SKILLS.find((s) => s.id === linkedAbility.skillId) ??
+            skills.find((s) => s.id === linkedAbility.skillId) ??
             selectedSkill
           }
+          spellDefinitions={spellDefinitions}
           isSecondary
           parentSkillId={selectedSkill.id}
           onClose={() => setLinkedAbilityId(null)}
@@ -1509,7 +1515,7 @@ export const SkillsSection: React.FC<SkillsSectionProps> = ({
         <RecipeDetailModal
           recipe={linkedRecipe}
           matchedSkill={
-            MOCK_SKILLS.find((s) => s.id === linkedRecipe.skillId) ??
+            skills.find((s) => s.id === linkedRecipe.skillId) ??
             selectedSkill
           }
           isSecondary
@@ -1523,7 +1529,7 @@ export const SkillsSection: React.FC<SkillsSectionProps> = ({
         <MaterialDetailModal
           material={linkedMaterial}
           matchedSkill={
-            MOCK_SKILLS.find((s) => s.id === linkedMaterial.skillId) ??
+            skills.find((s) => s.id === linkedMaterial.skillId) ??
             selectedSkill
           }
           recipes={craftingRecipes.filter(
@@ -1542,7 +1548,7 @@ export const SkillsSection: React.FC<SkillsSectionProps> = ({
         <MundaneRecipeDetailModal
           recipe={linkedMundaneRecipe}
           matchedSkill={
-            MOCK_SKILLS.find((s) => s.id === linkedMundaneRecipe.skillId) ??
+            skills.find((s) => s.id === linkedMundaneRecipe.skillId) ??
             selectedSkill
           }
           isSecondary
@@ -1944,7 +1950,7 @@ export const SkillsSection: React.FC<SkillsSectionProps> = ({
                         {formPrereqIds.length > 0 && (
                           <div className="flex flex-wrap gap-1.5">
                             {formPrereqIds.map((prereqId) => {
-                              const skill = MOCK_SKILLS.find(
+                              const skill = skills.find(
                                 (s) => s.id === prereqId
                               );
                               if (!skill) return null;
@@ -1969,7 +1975,7 @@ export const SkillsSection: React.FC<SkillsSectionProps> = ({
                         )}
 
                         {(() => {
-                          const availablePrereqs = MOCK_SKILLS.filter(
+                          const availablePrereqs = skills.filter(
                             (s) =>
                               s.id !== proposalModal.target?.id &&
                               !formPrereqIds.includes(s.id)

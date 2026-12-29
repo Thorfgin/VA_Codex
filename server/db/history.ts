@@ -12,10 +12,10 @@ import {
   RulesetChangelog,
   RulesetItem,
   User,
+  canInspectCustomImbues,
   canInspectItem,
   canRevertRevision,
   hasPermission,
-  hasRole,
   isCustomImbueItem,
   isItemOwner,
   isRefereeOnlyDraftViewer,
@@ -152,7 +152,7 @@ export async function queryPaginatedRevisions(
   const limit = Math.min(Math.max(1, requestedLimit), 250);
   const requestedPage = Number.isFinite(opts.page) ? Math.trunc(opts.page!) : 1;
 
-  const isCommittee = hasRole(currentUser, 'Committee');
+  const canViewCustomImbues = canInspectCustomImbues(currentUser, roleDefinitions);
   const canViewDrafts = hasPermission(currentUser, 'view_drafts', roleDefinitions);
   const isRefereeOnly = isRefereeOnlyDraftViewer(currentUser, roleDefinitions);
 
@@ -164,10 +164,17 @@ export async function queryPaginatedRevisions(
 
   const visibilityClauses: string[] = [];
 
-  if (!isCommittee) {
+  if (!canViewCustomImbues) {
     visibilityClauses.push(`
       NOT (
         UPPER(ir.item_code) LIKE 'VA-IMB-CUST-%'
+        OR EXISTS (
+          SELECT 1
+          FROM imbues imb
+          WHERE imb.id = ir.entity_id
+            AND ir.entity_type = 'imbue'
+            AND imb.is_custom = TRUE
+        )
         OR EXISTS (
           SELECT 1
           FROM entity_tags et
@@ -442,14 +449,14 @@ export async function loadRevisionDetail(
   ]);
 
   const itemRevisions = itemRevRows.map(mapRevisionRow);
-  const isCommittee = hasRole(currentUser, 'Committee');
+  const canViewCustomImbues = canInspectCustomImbues(currentUser, roleDefinitions);
   const isRefereeOnly = isRefereeOnlyDraftViewer(currentUser, roleDefinitions);
 
-  if (!isCommittee) {
+  if (!canViewCustomImbues) {
     if (revision.itemCode.toUpperCase().startsWith('VA-IMB-CUST-')) {
       return { status: 'forbidden' };
     }
-    if (located && isCustomImbueItem(located.item)) {
+    if (located && (located.imbueRow?.isCustom || isCustomImbueItem(located.item))) {
       return { status: 'forbidden' };
     }
   }

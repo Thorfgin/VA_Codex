@@ -8,10 +8,11 @@ import {
 } from '../../src/types.js';
 import { formatDateOnly } from './entities.js';
 
-const VALID_MEMBER_STATUSES: readonly Exclude<UserStatus, 'Pending'>[] = [
+const VALID_MEMBER_STATUSES: readonly UserStatus[] = [
   'Active',
   'Inactive',
   'Denied',
+  'Pending',
 ];
 
 const VALID_USER_SORT_KEYS: readonly AdminUserSortKey[] = [
@@ -104,7 +105,7 @@ export async function queryPaginatedAdminUsers(
 
   const status =
     opts.status && (VALID_MEMBER_STATUSES as readonly string[]).includes(opts.status)
-      ? (opts.status as Exclude<UserStatus, 'Pending'>)
+      ? (opts.status as UserStatus)
       : null;
   if (status) {
     filterClauses.push(`m.status = ${addParam(status)}`);
@@ -131,6 +132,8 @@ export async function queryPaginatedAdminUsers(
   const sortDir: 'asc' | 'desc' = opts.sortDir === 'desc' ? 'desc' : 'asc';
   const orderBySql = resolveUserOrderBySql(sortKey, sortDir);
 
+  const memberBaseWhere = status === 'Pending' ? '' : `WHERE u.status <> 'Pending'`;
+
   const membersBaseCte = `
     WITH member_users AS (
       SELECT
@@ -154,7 +157,7 @@ export async function queryPaginatedAdminUsers(
           ARRAY['Player']::text[]
         ) AS roles
       FROM users u
-      WHERE u.status <> 'Pending'
+      ${memberBaseWhere}
     ),
     filtered AS (
       SELECT

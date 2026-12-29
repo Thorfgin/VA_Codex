@@ -36,6 +36,7 @@ import {
   isRefereeOnlyDraftViewer,
 } from '../types';
 import {
+  ProposalBaselineDomainData,
   computeWordDiff,
   isDeletionProposal,
   resolveProposalBaseline,
@@ -158,6 +159,7 @@ interface CommitteeWorkbenchProps {
   refreshSignal?: number;
   focusedItemId?: string | null;
   openCreateSignal?: number;
+  domainData?: ProposalBaselineDomainData;
   onCreateItem: (draft: {
     code: string;
     titleNl: string;
@@ -216,6 +218,7 @@ export const CommitteeWorkbench: React.FC<CommitteeWorkbenchProps> = ({
   refreshSignal = 0,
   focusedItemId,
   openCreateSignal = 0,
+  domainData,
   onCreateItem,
   onUpdateItem,
   onChangeStatus,
@@ -791,9 +794,14 @@ export const CommitteeWorkbench: React.FC<CommitteeWorkbenchProps> = ({
   const selectedProposalBaseline = useMemo(
     () =>
       selectedItem
-        ? resolveProposalBaseline(selectedItem, modalItemPool, selectedRevisions)
+        ? resolveProposalBaseline(
+            selectedItem,
+            modalItemPool,
+            selectedRevisions,
+            domainData
+          )
         : null,
-    [selectedItem, modalItemPool, selectedRevisions]
+    [selectedItem, modalItemPool, selectedRevisions, domainData]
   );
 
   const selectedProposalDiff = useMemo(() => {

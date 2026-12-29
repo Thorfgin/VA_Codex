@@ -162,19 +162,67 @@ export function hasPermission(
   return getUserPermissions(user.roles, roleDefinitions).includes(permission);
 }
 
+export function getManageablePermissions(
+  actor: User | null | undefined,
+  roleDefinitions?: RoleDefinition[]
+): Set<Permission> {
+  if (!actor) return new Set();
+  if (hasRole(actor, 'Admin')) {
+    return new Set(ALL_PERMISSIONS);
+  }
+  return new Set(getUserPermissions(actor.roles, roleDefinitions));
+}
+
+export function canManageRoleDefinition(
+  actor: User | null | undefined,
+  targetRoleName: Role,
+  roleDefinitions?: RoleDefinition[]
+): boolean {
+  if (!actor || !hasPermission(actor, 'manage_users', roleDefinitions)) return false;
+  if (hasRole(actor, 'Admin')) return true;
+  if (targetRoleName === 'Admin') return false;
+  const defs = roleDefinitions ?? DEFAULT_ROLE_DEFINITIONS;
+  const targetDef = defs.find((d) => d.name === targetRoleName);
+  const targetPerms = targetDef
+    ? targetDef.permissions
+    : ROLE_PERMISSIONS[targetRoleName] ?? [];
+  const actorPerms = getManageablePermissions(actor, defs);
+  return targetPerms.every((p) => actorPerms.has(p));
+}
+
+export function canManageTargetUser(
+  actor: User | null | undefined,
+  targetUser: Pick<User, 'id' | 'roles'> | null | undefined,
+  roleDefinitions?: RoleDefinition[]
+): boolean {
+  if (!actor || !targetUser || !hasPermission(actor, 'manage_users', roleDefinitions)) {
+    return false;
+  }
+  if (hasRole(actor, 'Admin')) return true;
+  if (targetUser.roles.includes('Admin')) return false;
+  const actorPerms = getManageablePermissions(actor, roleDefinitions);
+  const targetPerms = getUserPermissions(targetUser.roles, roleDefinitions);
+  return targetPerms.every((p) => actorPerms.has(p));
+}
+
 export function isRefereeOnlyDraftViewer(
   user: User | null | undefined,
   roleDefinitions?: RoleDefinition[]
 ): boolean {
   if (!user) return false;
   if (!hasPermission(user, 'view_drafts', roleDefinitions)) return false;
-  const defs = roleDefinitions ?? DEFAULT_ROLE_DEFINITIONS;
-  const rolesWithViewDrafts = user.roles.filter((role) => {
-    const match = defs.find((d) => d.name === role);
-    const perms = match ? match.permissions : ROLE_PERMISSIONS[role] ?? [];
-    return perms.includes('view_drafts');
-  });
-  return rolesWithViewDrafts.length > 0 && rolesWithViewDrafts.every((role) => role === 'Referee');
+  const perms = getUserPermissions(user.roles, roleDefinitions);
+  const elevatedReviewOrAdminPerms: Permission[] = [
+    'edit_rules',
+    'approve_rules',
+    'publish_ruleset',
+    'vote_review',
+    'moderate_comments',
+    'undo_revisions',
+    'delete_items',
+    'manage_users',
+  ];
+  return !elevatedReviewOrAdminPerms.some((p) => perms.includes(p));
 }
 
 export function isItemOwner(
@@ -202,13 +250,26 @@ export function isCustomImbueItem(item: Pick<RulesetItem, 'code' | 'tags'>): boo
   );
 }
 
+export function canInspectCustomImbues(
+  user: User | null | undefined,
+  roleDefinitions?: RoleDefinition[]
+): boolean {
+  if (!user) return false;
+  return (
+    hasAnyRole(user, ['Committee', 'Admin']) ||
+    hasPermission(user, 'edit_rules', roleDefinitions) ||
+    hasPermission(user, 'approve_rules', roleDefinitions) ||
+    hasPermission(user, 'publish_ruleset', roleDefinitions)
+  );
+}
+
 export function canInspectItem(
   item: RulesetItem,
   user: User | null | undefined,
   roleDefinitions?: RoleDefinition[],
   revisions: ItemRevision[] = []
 ): boolean {
-  if (isCustomImbueItem(item) && !hasRole(user, 'Committee')) {
+  if (isCustomImbueItem(item) && !canInspectCustomImbues(user, roleDefinitions)) {
     return false;
   }
   if (item.status !== 'Draft' && item.status !== 'Under Review') return true;
@@ -306,6 +367,28 @@ export interface PaginatedAdminUsersResponse {
   totalPages: number;
   pendingUsers: User[];
   roleCounts: Record<string, number>;
+}
+
+export interface AdminAuditLog {
+  id: string;
+  actorId: string;
+  actorName: string;
+  action:
+    | 'user_approved'
+    | 'user_denied'
+    | 'user_deactivated'
+    | 'user_reactivated'
+    | 'user_deleted'
+    | 'user_plin_updated'
+    | 'user_roles_changed'
+    | 'role_created'
+    | 'role_updated'
+    | 'role_deleted';
+  targetType: 'user' | 'role';
+  targetId: string;
+  targetLabel: string;
+  details: string;
+  createdAt: string;
 }
 
 export type RuleStatus = 'Draft' | 'Under Review' | 'Approved' | 'Published' | 'Archived';
@@ -520,6 +603,9 @@ export interface PaginatedChangelogsResponse {
 }
 
 export interface LandInfo {
+  itemId?: string;
+  code?: string;
+  status?: RuleStatus;
   id: string;
   name: string;
   realm: string;
@@ -532,6 +618,9 @@ export interface LandInfo {
 }
 
 export interface PeopleInfo {
+  itemId?: string;
+  code?: string;
+  status?: RuleStatus;
   id: string;
   name: string;
   homeland: string;
@@ -619,6 +708,10 @@ export interface MundaneCraftRecipe {
 export type ImbueType = 'Rune' | 'Glyph' | 'Both';
 
 export interface ImbueInscription {
+  itemId?: string;
+  code?: string;
+  status?: RuleStatus;
+  isCustom?: boolean;
   name: string;
   nameEn: string;
   type: ImbueType;
@@ -750,6 +843,106 @@ export interface CraftingRecipeSnapshot {
   tags: string[];
 }
 
+export interface SkillSnapshot {
+  id: string;
+  code: string;
+  skillCategory: 'basic' | 'extra';
+  skillCategoryNl: string;
+  skillCategoryEn: string;
+  baseNameNl: string;
+  baseNameEn: string;
+  skillLevel?: 'A' | 'B' | 'C' | 'D' | null;
+  nameSuffixNl: string;
+  nameSuffixEn: string;
+  nameNl: string;
+  nameEn: string;
+  costPoints: number;
+  prerequisiteSkillIds: string[];
+  requirementsNl: string;
+  requirementsEn: string;
+  descriptionNl: string;
+  descriptionEn: string;
+  category: RuleCategory;
+  version: string;
+  sectionRef?: string;
+  status: RuleStatus;
+  sortOrder: number;
+  tags: string[];
+}
+
+export interface SpellDefinitionSnapshot {
+  id: string;
+  code: string;
+  definitionGroup: 'spell_casting' | 'spell_definition' | 'general_definition' | 'skill_definition';
+  name: string;
+  nameEn?: string;
+  ruleCategory: string;
+  summaryNl: string;
+  summaryEn: string;
+  descriptionNl: string;
+  descriptionEn: string;
+  category: RuleCategory;
+  version: string;
+  sectionRef?: string;
+  status: RuleStatus;
+  sortOrder: number;
+  tags: string[];
+}
+
+export interface ImbueSnapshot {
+  id: string;
+  code: string;
+  isCustom: boolean;
+  name: string;
+  nameEn: string;
+  imbueType: ImbueType;
+  costText: string;
+  effectNl: string;
+  effectEn: string;
+  requirementsNl: string;
+  requirementsEn: string;
+  category: RuleCategory;
+  version: string;
+  sectionRef?: string;
+  status: RuleStatus;
+  sortOrder: number;
+  tags: string[];
+}
+
+export interface LandSnapshot {
+  id: string;
+  code: string;
+  name: string;
+  realm: string;
+  rulerTitle: string;
+  ownerBenefit: string;
+  repBenefit: string;
+  produces: string[];
+  armyStrength: string;
+  specialNotes: string;
+  category: RuleCategory;
+  version: string;
+  sectionRef?: string;
+  status: RuleStatus;
+  sortOrder: number;
+  tags: string[];
+}
+
+export interface PeopleSnapshot {
+  id: string;
+  code: string;
+  name: string;
+  homeland: string;
+  primaryProduce: string;
+  traits: string;
+  category: RuleCategory;
+  version: string;
+  sectionRef?: string;
+  status: RuleStatus;
+  sortOrder: number;
+  tags: string[];
+}
+
 export interface CodexCanonSnapshot {
   schemaVersion: 1;
   exportedAt: string;
@@ -766,6 +959,11 @@ export interface CodexCanonSnapshot {
     alchemyRecipes?: AlchemyRecipeSnapshot[];
     craftingMaterials?: CraftingMaterialSnapshot[];
     craftingRecipes?: CraftingRecipeSnapshot[];
+    skills?: SkillSnapshot[];
+    spellDefinitions?: SpellDefinitionSnapshot[];
+    imbues?: ImbueSnapshot[];
+    lands?: LandSnapshot[];
+    peoples?: PeopleSnapshot[];
   };
 }
 

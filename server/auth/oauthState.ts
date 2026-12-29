@@ -1,6 +1,5 @@
 import crypto from 'node:crypto';
 import type { Request } from 'express';
-import { getDatabaseConnectionString } from '../db/client.js';
 
 export const STATE_COOKIE_NAME = 'oauth_state_nonce';
 export const SESSION_COOKIE_NAME = 'codex_session';
@@ -12,14 +11,22 @@ export const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
 const globalSecretStore = globalThis as typeof globalThis & {
   __codexFallbackSecret?: string;
+  __codexWarnedSecret?: boolean;
 };
 
 function getSigningSecret(): string {
-  const configured =
-    process.env['AUTH_SESSION_SECRET']?.trim() ||
-    process.env['GOOGLE_CLIENT_SECRET']?.trim() ||
-    getDatabaseConnectionString();
-  if (configured) return configured;
+  const dedicated = process.env['AUTH_SESSION_SECRET']?.trim();
+  if (dedicated) return dedicated;
+
+  if (!globalSecretStore.__codexWarnedSecret) {
+    globalSecretStore.__codexWarnedSecret = true;
+    console.warn(
+      'AUTH_SESSION_SECRET is not set; falling back to GOOGLE_CLIENT_SECRET or an ephemeral secret. Set AUTH_SESSION_SECRET in environment variables for stable, isolated signing.'
+    );
+  }
+
+  const oauthFallback = process.env['GOOGLE_CLIENT_SECRET']?.trim();
+  if (oauthFallback) return oauthFallback;
 
   if (!globalSecretStore.__codexFallbackSecret) {
     globalSecretStore.__codexFallbackSecret = crypto.randomBytes(32).toString('hex');

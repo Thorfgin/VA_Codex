@@ -122,24 +122,60 @@ export function inferEntityType(
   explicitKind?: string | null
 ):
   | 'rule'
+  | 'skill'
   | 'combat_call'
   | 'game_signal'
+  | 'spell_definition'
   | 'herb'
   | 'alchemy_recipe'
   | 'crafting_material'
-  | 'crafting_recipe' {
+  | 'crafting_recipe'
+  | 'imbue'
+  | 'land'
+  | 'people' {
+  if (explicitKind === 'skill') return 'skill';
   if (explicitKind === 'combat_call') return 'combat_call';
   if (explicitKind === 'game_signal') return 'game_signal';
+  if (explicitKind === 'spell_definition') return 'spell_definition';
   if (explicitKind === 'herb') return 'herb';
   if (explicitKind === 'alchemy_recipe') return 'alchemy_recipe';
   if (explicitKind === 'crafting_material') return 'crafting_material';
   if (explicitKind === 'crafting_recipe') return 'crafting_recipe';
+  if (explicitKind === 'imbue') return 'imbue';
+  if (explicitKind === 'land') return 'land';
+  if (explicitKind === 'people') return 'people';
   const upper = code.trim().toUpperCase();
+  if (upper.startsWith('VA-SKILL-') && !upper.endsWith('-DEL')) return 'skill';
   if (upper.startsWith('VA-CALL-') && !upper.endsWith('-DEL')) return 'combat_call';
   if (upper.startsWith('VA-SIG-') && !upper.endsWith('-DEL')) return 'game_signal';
+  if (
+    (upper.startsWith('VA-SPT-') ||
+      upper.startsWith('VA-DEF-') ||
+      upper.startsWith('VA-GENDEF-') ||
+      upper.startsWith('VA-SKDEF-')) &&
+    !upper.endsWith('-DEL')
+  ) {
+    return 'spell_definition';
+  }
   if (upper.startsWith('VA-HERB-') && !upper.endsWith('-DEL')) return 'herb';
   if (upper.startsWith('VA-MAT-') && !upper.endsWith('-DEL')) return 'crafting_material';
   if (upper.startsWith('VA-MCR-') && !upper.endsWith('-DEL')) return 'crafting_recipe';
+  if (upper.startsWith('VA-IMB-') && !upper.endsWith('-DEL')) return 'imbue';
+  // Keep canonical numeric land/people rules (e.g. VA-LND-01, VA-PPL-01) in rules
+  if (
+    upper.startsWith('VA-LND-') &&
+    !upper.endsWith('-DEL') &&
+    !/^VA-LND-\d+$/.test(upper)
+  ) {
+    return 'land';
+  }
+  if (
+    upper.startsWith('VA-PPL-') &&
+    !upper.endsWith('-DEL') &&
+    !/^VA-PPL-\d+$/.test(upper)
+  ) {
+    return 'people';
+  }
   // Keep canonical alchemy rule items (VA-ALC-01, VA-ALC-02, etc.) in rules
   if (
     upper.startsWith('VA-ALC-') &&

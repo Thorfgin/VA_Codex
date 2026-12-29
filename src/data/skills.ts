@@ -68,6 +68,9 @@ export const SKILL_DOMAIN_CATEGORIES: SkillDomainCategory[] = [
 ];
 
 export interface SkillEntry {
+  itemId?: string;
+  code?: string;
+  status?: 'Draft' | 'Under Review' | 'Approved' | 'Published' | 'Archived';
   id: string;
   category: SkillCategoryType;
   skillCategoryNl: string;
@@ -524,8 +527,14 @@ export const CRAFTING_SKILLS: SkillEntry[] = CRAFT_TRACK_CONFIGS.flatMap(
 MOCK_SKILLS.push(...CRAFTING_SKILLS);
 
 export function buildSkillCode(name: string, isDeletion = false): string {
-  const slug = name.replace(/[^A-Za-z0-9]/g, '').toUpperCase().slice(0, 16);
-  return `VA-SKILL-${slug}${isDeletion ? '-DEL' : ''}`;
+  const { baseName, skillLevel, suffix } = splitSkillName(name);
+  const baseSlug =
+    (baseName || name).replace(/[^A-Za-z0-9]/g, '').toUpperCase().slice(0, 14) || 'ITEM';
+  const suffixSlug = suffix.replace(/[^A-Za-z0-9]/g, '').toUpperCase().slice(0, 6);
+  const parts = ['VA-SKILL', baseSlug];
+  if (skillLevel) parts.push(skillLevel);
+  if (suffixSlug) parts.push(suffixSlug);
+  return `${parts.join('-')}${isDeletion ? '-DEL' : ''}`;
 }
 
 export function buildNewSkillCode(name: string): string {

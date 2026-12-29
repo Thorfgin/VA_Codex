@@ -1,9 +1,12 @@
 import crypto from 'node:crypto';
 import express, { NextFunction, Request, Response } from 'express';
 import cookieParser from 'cookie-parser';
-import { and, desc, eq, lte, ne } from 'drizzle-orm';
+import { and, desc, eq, inArray, lte, ne } from 'drizzle-orm';
 import {
   ALL_PERMISSIONS,
+  ALL_RULE_CATEGORIES,
+  ALL_RULE_STATUSES,
+  AdminAuditLog,
   CommitteeComment,
   DEFAULT_ROLE_DEFINITIONS,
   ItemRevision,
@@ -16,9 +19,15 @@ import {
   User,
   canAccessCommitteePage,
   canAccessHistoryPage,
+  canInspectCustomImbues,
   canInspectItem,
+  canManageRoleDefinition,
+  canManageTargetUser,
   canRevertRevision,
+  getManageablePermissions,
+  getUserPermissions,
   hasPermission,
+  isCustomImbueItem,
   isItemOwner,
 } from '../src/types.js';
 import {
@@ -27,14 +36,20 @@ import {
   CRAFTING_MATERIALS,
   GAME_SIGNALS,
   HERBS_DATA,
+  IMBUE_INSCRIPTIONS,
   INITIAL_ITEM_REVISIONS,
+  INITIAL_LANDS,
+  INITIAL_PEOPLES,
   INITIAL_RULESET_CHANGELOGS,
   INITIAL_RULES_ITEMS,
   INITIAL_VERSIONS,
   MUNDANE_CRAFT_RECIPES,
 } from '../src/data/larpData.js';
+import { MOCK_SKILLS, SKILL_DEFINITIONS } from '../src/data/skills.js';
+import { GENERAL_DEFINITIONS, SPELL_DEFINITIONS, SPELL_TYPES } from '../src/data/spellTypes.js';
 import { inferEntityType } from '../src/data/callsSignalsSeed.js';
 import {
+  adminAuditLogsTable,
   alchemyRecipesTable,
   combatCallsTable,
   committeeCommentsTable,
@@ -42,12 +57,17 @@ import {
   craftingRecipesTable,
   gameSignalsTable,
   herbsTable,
+  imbuesTable,
   itemRevisionsTable,
+  landsTable,
+  peoplesTable,
   reviewVotesTable,
   roleDefinitionsTable,
   rulesTable,
   rulesetChangelogsTable,
   rulesetVersionsTable,
+  skillsTable,
+  spellDefinitionsTable,
   userRolesTable,
   userSessionsTable,
   usersTable,
@@ -75,14 +95,21 @@ import {
   parseCallMetaFromText,
   parseCraftingRecipeMetaFromText,
   parseHerbMetaFromText,
+  parseImbueMetaFromText,
+  parseLandMetaFromText,
   parseMaterialMetaFromText,
+  parsePeopleMetaFromText,
   parseRecipeMetaFromText,
   parseSignalMetaFromText,
+  parseSkillMetaFromText,
+  parseSpellDefinitionMetaFromText,
   resolveVersionId,
   setUserRoles,
   syncCraftingRecipeMaterials,
   syncEntityTags,
+  syncLandProduces,
   syncRecipeHerbs,
+  syncSkillPrerequisites,
   updateDomainStatus,
 } from './db/entities.js';
 import {
@@ -212,15 +239,65 @@ async function resolveSessionUser(req: Request, db: CodexDatabase): Promise<User
   const user = await loadUserById(db, session.userId);
   if (!user || user.status !== 'Active') return null;
 
-  // Slide session expiry forward at most once per day so active sessions stay logged in
+  // Slide session expiry forward and refresh lastActive at most once per day
+  const todayStamp = formatDateOnly(new Date());
   if (expiresMs - Date.now() < SESSION_TTL_MS - 24 * 60 * 60 * 1000) {
     await db
       .update(userSessionsTable)
       .set({ expiresAt: new Date(Date.now() + SESSION_TTL_MS) })
       .where(eq(userSessionsTable.id, sessionId));
   }
+  if (user.lastActive !== todayStamp) {
+    await db
+      .update(usersTable)
+      .set({ lastActive: new Date() })
+      .where(eq(usersTable.id, user.id));
+    user.lastActive = todayStamp;
+  }
 
   return user;
+}
+
+async function recordAdminAudit(
+  db: CodexDatabase,
+  entry: {
+    actor: User;
+    action: AdminAuditLog['action'];
+    targetType: AdminAuditLog['targetType'];
+    targetId: string;
+    targetLabel: string;
+    details?: string;
+  }
+): Promise<void> {
+  await db.insert(adminAuditLogsTable).values({
+    id: `aud-${crypto.randomUUID().slice(0, 12)}`,
+    actorId: entry.actor.id,
+    actorName: entry.actor.name,
+    action: entry.action,
+    targetType: entry.targetType,
+    targetId: entry.targetId,
+    targetLabel: entry.targetLabel,
+    details: entry.details ?? '',
+    createdAt: new Date(),
+  });
+}
+
+async function countOtherActiveAdmins(
+  db: CodexDatabase,
+  excludeUserId: string
+): Promise<number> {
+  const adminRoleRows = await db
+    .select({ userId: userRolesTable.userId })
+    .from(userRolesTable)
+    .innerJoin(usersTable, eq(usersTable.id, userRolesTable.userId))
+    .where(
+      and(
+        eq(userRolesTable.roleName, 'Admin'),
+        eq(usersTable.status, 'Active'),
+        ne(usersTable.id, excludeUserId)
+      )
+    );
+  return adminRoleRows.length;
 }
 
 interface AuthedContext {
@@ -506,16 +583,25 @@ export function createApp() {
         });
       }
 
-      // Keep at most one active session per (user, provider) so rows don't stack up
-      await db
-        .delete(userSessionsTable)
+      // Allow up to 5 concurrent active sessions per (user, provider) so signing in
+      // on mobile doesn't log out desktop, while pruning older stale sessions.
+      const userProviderSessions = await db
+        .select({ id: userSessionsTable.id })
+        .from(userSessionsTable)
         .where(
           and(
             eq(userSessionsTable.userId, userId),
-            eq(userSessionsTable.provider, identity.provider),
-            ne(userSessionsTable.id, sessionId)
+            eq(userSessionsTable.provider, identity.provider)
           )
-        );
+        )
+        .orderBy(desc(userSessionsTable.createdAt));
+      const staleIds = userProviderSessions
+        .slice(5)
+        .map((s) => s.id)
+        .filter((id) => id !== sessionId);
+      if (staleIds.length > 0) {
+        await db.delete(userSessionsTable).where(inArray(userSessionsTable.id, staleIds));
+      }
 
       res.clearCookie(AUTH_NOTICE_COOKIE_NAME, getCookieBase(req, '/'));
       res.cookie(SESSION_COOKIE_NAME, signSessionId(sessionId), {
@@ -623,6 +709,12 @@ export function createApp() {
       const publicItems = INITIAL_RULES_ITEMS.filter((item) =>
         canInspectItem(item, null, DEFAULT_ROLE_DEFINITIONS, INITIAL_ITEM_REVISIONS)
       );
+      const fallbackSpellDefinitions = [
+        ...SPELL_TYPES.map((e) => ({ ...e, definitionGroup: 'spell_casting' as const })),
+        ...SPELL_DEFINITIONS.map((e) => ({ ...e, definitionGroup: 'spell_definition' as const })),
+        ...GENERAL_DEFINITIONS.map((e) => ({ ...e, definitionGroup: 'general_definition' as const })),
+        ...SKILL_DEFINITIONS.map((e) => ({ ...e, definitionGroup: 'skill_definition' as const })),
+      ];
       res.json({
         dbConfigured: false,
         authProviders,
@@ -632,12 +724,17 @@ export function createApp() {
         versions: INITIAL_VERSIONS,
         changelogs: INITIAL_RULESET_CHANGELOGS,
         items: publicItems,
+        skills: MOCK_SKILLS,
         combatCalls: COMBAT_CALLS,
         gameSignals: GAME_SIGNALS,
+        spellDefinitions: fallbackSpellDefinitions,
         herbs: HERBS_DATA,
         alchemyRecipes: ALCHEMY_RECIPES,
         craftingMaterials: CRAFTING_MATERIALS,
         craftingRecipes: MUNDANE_CRAFT_RECIPES,
+        imbues: IMBUE_INSCRIPTIONS,
+        lands: INITIAL_LANDS,
+        peoples: INITIAL_PEOPLES,
         comments: [],
         revisions: [],
         users: [],
@@ -687,20 +784,12 @@ export function createApp() {
         ? allComments.filter((c) => visibleItemIds.has(c.itemId))
         : [];
 
-      let visibleUsers: User[] = [];
-      if (currentUser) {
-        if (hasPermission(currentUser, 'manage_users', roleDefinitions)) {
-          visibleUsers = await loadUsersWithRoles(db);
-        } else if (canAccessCommitteePage(currentUser, roleDefinitions)) {
-          const allUsers = await loadUsersWithRoles(db);
-          visibleUsers = allUsers.map((u) => ({
-            ...u,
-            email: u.id === currentUser.id ? u.email : '',
-          }));
-        } else {
-          visibleUsers = [currentUser];
-        }
-      }
+      // Full directory stays scoped to /api/admin/users; bootstrap returns only the active caller
+      const visibleUsers: User[] = currentUser ? [currentUser] : [];
+      const allowCustomImbues = canInspectCustomImbues(currentUser, roleDefinitions);
+      const visibleImbues = allowCustomImbues
+        ? catalog.imbues
+        : catalog.imbues.filter((imb) => !imb.isCustom);
 
       res.json({
         dbConfigured: true,
@@ -728,12 +817,17 @@ export function createApp() {
           highlights: c.highlights,
         })),
         items: visibleItems,
+        skills: catalog.skills,
         combatCalls: catalog.combatCalls,
         gameSignals: catalog.gameSignals,
+        spellDefinitions: catalog.spellDefinitions,
         herbs: catalog.herbs,
         alchemyRecipes: catalog.alchemyRecipes,
         craftingMaterials: catalog.craftingMaterials,
         craftingRecipes: catalog.craftingRecipes,
+        imbues: visibleImbues,
+        lands: catalog.lands,
+        peoples: catalog.peoples,
         comments: visibleComments,
         revisions: visibleRevisions,
         users: visibleUsers,
@@ -1086,17 +1180,21 @@ export function createApp() {
       ? body.tags.filter((t): t is string => typeof t === 'string')
       : [];
 
-    if (!code || !titleNl || !category) {
-      res.status(400).json({ error: 'Missing required rule proposal fields.' });
+    if (!code || !titleNl || !category || !ALL_RULE_CATEGORIES.includes(category)) {
+      res.status(400).json({ error: 'Missing or invalid rule proposal fields.' });
       return;
     }
 
     const entityType = inferEntityType(code, body.itemKind);
     const idPrefix =
-      entityType === 'combat_call'
+      entityType === 'skill'
+        ? 'skill'
+        : entityType === 'combat_call'
         ? 'call'
         : entityType === 'game_signal'
         ? 'sig'
+        : entityType === 'spell_definition'
+        ? 'spdef'
         : entityType === 'herb'
         ? 'herb'
         : entityType === 'alchemy_recipe'
@@ -1105,6 +1203,12 @@ export function createApp() {
         ? 'mat'
         : entityType === 'crafting_recipe'
         ? 'mcr'
+        : entityType === 'imbue'
+        ? 'imb'
+        : entityType === 'land'
+        ? 'land'
+        : entityType === 'people'
+        ? 'ppl'
         : 'rule';
     const id = `${idPrefix}-${crypto.randomUUID().slice(0, 12)}`;
     const versionId = await resolveVersionId(ctx.db, versionLabel);
@@ -1113,7 +1217,40 @@ export function createApp() {
     let storedContentNl = contentNl;
     let storedContentEn = contentEn;
 
-    if (entityType === 'combat_call') {
+    if (entityType === 'skill') {
+      const parsed = parseSkillMetaFromText(titleNl, titleEn, contentNl, contentEn, tags);
+      storedContentNl = parsed.descriptionNl;
+      storedContentEn = parsed.descriptionEn;
+      await ctx.db.insert(skillsTable).values({
+        id,
+        code,
+        skillType: parsed.skillType,
+        skillCategoryNl: parsed.skillCategoryNl,
+        skillCategoryEn: parsed.skillCategoryEn,
+        baseNameNl: parsed.baseNameNl,
+        baseNameEn: parsed.baseNameEn,
+        skillLevel: parsed.skillLevel,
+        nameSuffixNl: parsed.nameSuffixNl,
+        nameSuffixEn: parsed.nameSuffixEn,
+        nameNl: parsed.nameNl,
+        nameEn: parsed.nameEn,
+        costPoints: parsed.costPoints,
+        requirementsNl: parsed.requirementsNl,
+        requirementsEn: parsed.requirementsEn,
+        descriptionNl: storedContentNl,
+        descriptionEn: storedContentEn,
+        categorySlug: category,
+        versionId,
+        sectionRef,
+        status: 'Draft',
+        sortOrder: 999,
+        createdById: ctx.user.id,
+        updatedByName: ctx.user.name,
+        createdAt: now,
+        updatedAt: now,
+      });
+      await syncSkillPrerequisites(ctx.db, id, parsed.prerequisiteSkillIds, parsed.requirementsNl);
+    } else if (entityType === 'combat_call') {
       const parsed = parseCallMetaFromText(contentNl, contentEn);
       storedContentNl = parsed.descriptionNl;
       storedContentEn = parsed.descriptionEn;
@@ -1257,6 +1394,115 @@ export function createApp() {
         updatedAt: now,
       });
       await syncCraftingRecipeMaterials(ctx.db, id, parsed.materials);
+    } else if (entityType === 'spell_definition') {
+      const parsed = parseSpellDefinitionMetaFromText(
+        code,
+        sectionRef,
+        tags,
+        titleNl,
+        titleEn,
+        contentNl,
+        contentEn
+      );
+      storedContentNl = parsed.descriptionNl;
+      storedContentEn = parsed.descriptionEn;
+      await ctx.db.insert(spellDefinitionsTable).values({
+        id,
+        code,
+        definitionGroup: parsed.definitionGroup,
+        name: parsed.name,
+        nameEn: parsed.nameEn,
+        ruleCategory: parsed.ruleCategory,
+        summaryNl: parsed.summaryNl,
+        summaryEn: parsed.summaryEn,
+        descriptionNl: storedContentNl,
+        descriptionEn: storedContentEn,
+        categorySlug: category,
+        versionId,
+        sectionRef,
+        status: 'Draft',
+        sortOrder: 999,
+        createdById: ctx.user.id,
+        updatedByName: ctx.user.name,
+        createdAt: now,
+        updatedAt: now,
+      });
+    } else if (entityType === 'imbue') {
+      const parsed = parseImbueMetaFromText(code, tags, titleNl, titleEn, contentNl, contentEn);
+      if (parsed.isCustom && !canInspectCustomImbues(ctx.user, ctx.roleDefinitions)) {
+        res.status(403).json({ error: 'Only Committee or Administrators may propose custom imbues.' });
+        return;
+      }
+      storedContentNl = parsed.effectNl;
+      storedContentEn = parsed.effectEn;
+      await ctx.db.insert(imbuesTable).values({
+        id,
+        code,
+        name: parsed.name,
+        nameEn: parsed.nameEn,
+        imbueType: parsed.imbueType,
+        costText: parsed.costText,
+        effectNl: storedContentNl,
+        effectEn: storedContentEn,
+        requirementsNl: parsed.requirementsNl,
+        requirementsEn: parsed.requirementsEn,
+        isCustom: parsed.isCustom,
+        categorySlug: category,
+        versionId,
+        sectionRef,
+        status: 'Draft',
+        sortOrder: 999,
+        createdById: ctx.user.id,
+        updatedByName: ctx.user.name,
+        createdAt: now,
+        updatedAt: now,
+      });
+    } else if (entityType === 'land') {
+      const parsed = parseLandMetaFromText(contentNl, contentEn);
+      storedContentNl = parsed.specialNotes;
+      storedContentEn = parsed.specialNotes;
+      await ctx.db.insert(landsTable).values({
+        id,
+        code,
+        name: titleNl.replace(/^(?:Nieuwe Landerij|Landerij|Land):\s*/i, '').trim() || titleNl,
+        realm: parsed.realm,
+        rulerTitle: parsed.rulerTitle,
+        ownerBenefit: parsed.ownerBenefit,
+        repBenefit: parsed.repBenefit,
+        armyStrength: parsed.armyStrength,
+        specialNotes: storedContentNl,
+        categorySlug: category,
+        versionId,
+        sectionRef,
+        status: 'Draft',
+        sortOrder: 999,
+        createdById: ctx.user.id,
+        updatedByName: ctx.user.name,
+        createdAt: now,
+        updatedAt: now,
+      });
+      await syncLandProduces(ctx.db, id, parsed.produces);
+    } else if (entityType === 'people') {
+      const parsed = parsePeopleMetaFromText(contentNl, contentEn);
+      storedContentNl = parsed.traits;
+      storedContentEn = parsed.traits;
+      await ctx.db.insert(peoplesTable).values({
+        id,
+        code,
+        name: titleNl.replace(/^(?:Nieuw Volk|Volk|People):\s*/i, '').trim() || titleNl,
+        homeland: parsed.homeland,
+        primaryProduce: parsed.primaryProduce,
+        traits: storedContentNl,
+        categorySlug: category,
+        versionId,
+        sectionRef,
+        status: 'Draft',
+        sortOrder: 999,
+        createdById: ctx.user.id,
+        updatedByName: ctx.user.name,
+        createdAt: now,
+        updatedAt: now,
+      });
     } else {
       await ctx.db.insert(rulesTable).values({
         id,
@@ -1346,6 +1592,14 @@ export function createApp() {
       return;
     }
 
+    if (
+      (located.imbueRow?.isCustom || isCustomImbueItem(located.item)) &&
+      !canInspectCustomImbues(ctx.user, ctx.roleDefinitions)
+    ) {
+      res.status(403).json({ error: 'You do not have permission to edit this custom imbue.' });
+      return;
+    }
+
     const { entityType, item: target, versionId } = located;
     if (target.status !== 'Draft') {
       res.status(400).json({ error: 'Only Draft items can be edited.' });
@@ -1393,9 +1647,53 @@ export function createApp() {
     const nextCategory = updates.category ?? target.category;
     const nextSectionRef =
       typeof updates.sourceBook === 'string' ? updates.sourceBook : target.sourceBook;
+    const nextTags = Array.isArray(updates.tags) ? updates.tags : target.tags;
     const now = new Date();
 
-    if (entityType === 'combat_call') {
+    if (entityType === 'skill') {
+      const parsed = parseSkillMetaFromText(
+        nextTitleNl,
+        nextTitleEn,
+        nextContentNl,
+        nextContentEn,
+        nextTags,
+        {
+          skillType: located.skillRow?.skillType,
+          skillCategoryNl: located.skillRow?.skillCategoryNl,
+          skillCategoryEn: located.skillRow?.skillCategoryEn,
+          skillLevel: located.skillRow?.skillLevel ?? null,
+          costPoints: located.skillRow?.costPoints,
+          requirementsNl: located.skillRow?.requirementsNl,
+          requirementsEn: located.skillRow?.requirementsEn,
+          prerequisiteSkillIds: located.prerequisiteSkillIds,
+        }
+      );
+      await ctx.db
+        .update(skillsTable)
+        .set({
+          skillType: parsed.skillType,
+          skillCategoryNl: parsed.skillCategoryNl,
+          skillCategoryEn: parsed.skillCategoryEn,
+          baseNameNl: parsed.baseNameNl,
+          baseNameEn: parsed.baseNameEn,
+          skillLevel: parsed.skillLevel,
+          nameSuffixNl: parsed.nameSuffixNl,
+          nameSuffixEn: parsed.nameSuffixEn,
+          nameNl: parsed.nameNl,
+          nameEn: parsed.nameEn,
+          costPoints: parsed.costPoints,
+          requirementsNl: parsed.requirementsNl,
+          requirementsEn: parsed.requirementsEn,
+          descriptionNl: parsed.descriptionNl,
+          descriptionEn: parsed.descriptionEn,
+          categorySlug: nextCategory,
+          sectionRef: nextSectionRef,
+          updatedAt: now,
+          updatedByName: ctx.user.name,
+        })
+        .where(eq(skillsTable.id, itemId));
+      await syncSkillPrerequisites(ctx.db, itemId, parsed.prerequisiteSkillIds, parsed.requirementsNl);
+    } else if (entityType === 'combat_call') {
       const parsed = parseCallMetaFromText(nextContentNl, nextContentEn, {
         callType: located.callRow?.callType,
         damageOrDurationNl: located.callRow?.damageOrDurationNl,
@@ -1529,6 +1827,125 @@ export function createApp() {
         })
         .where(eq(craftingRecipesTable.id, itemId));
       await syncCraftingRecipeMaterials(ctx.db, itemId, parsed.materials);
+    } else if (entityType === 'spell_definition') {
+      const parsed = parseSpellDefinitionMetaFromText(
+        target.code,
+        nextSectionRef,
+        nextTags,
+        nextTitleNl,
+        nextTitleEn,
+        nextContentNl,
+        nextContentEn,
+        {
+          definitionGroup: located.spellDefinitionRow?.definitionGroup,
+          ruleCategory: located.spellDefinitionRow?.ruleCategory,
+          summaryNl: located.spellDefinitionRow?.summaryNl,
+          summaryEn: located.spellDefinitionRow?.summaryEn,
+        }
+      );
+      await ctx.db
+        .update(spellDefinitionsTable)
+        .set({
+          definitionGroup: parsed.definitionGroup,
+          name: parsed.name,
+          nameEn: parsed.nameEn,
+          ruleCategory: parsed.ruleCategory,
+          summaryNl: parsed.summaryNl,
+          summaryEn: parsed.summaryEn,
+          descriptionNl: parsed.descriptionNl,
+          descriptionEn: parsed.descriptionEn,
+          categorySlug: nextCategory,
+          sectionRef: nextSectionRef,
+          updatedAt: now,
+          updatedByName: ctx.user.name,
+        })
+        .where(eq(spellDefinitionsTable.id, itemId));
+    } else if (entityType === 'imbue') {
+      const parsed = parseImbueMetaFromText(
+        target.code,
+        nextTags,
+        nextTitleNl,
+        nextTitleEn,
+        nextContentNl,
+        nextContentEn,
+        {
+          imbueType: located.imbueRow?.imbueType,
+          costText: located.imbueRow?.costText,
+          effectNl: located.imbueRow?.effectNl,
+          effectEn: located.imbueRow?.effectEn,
+          requirementsNl: located.imbueRow?.requirementsNl,
+          requirementsEn: located.imbueRow?.requirementsEn,
+          isCustom: located.imbueRow?.isCustom,
+        }
+      );
+      await ctx.db
+        .update(imbuesTable)
+        .set({
+          name: parsed.name,
+          nameEn: parsed.nameEn,
+          imbueType: parsed.imbueType,
+          costText: parsed.costText,
+          effectNl: parsed.effectNl,
+          effectEn: parsed.effectEn,
+          requirementsNl: parsed.requirementsNl,
+          requirementsEn: parsed.requirementsEn,
+          isCustom: parsed.isCustom,
+          categorySlug: nextCategory,
+          sectionRef: nextSectionRef,
+          updatedAt: now,
+          updatedByName: ctx.user.name,
+        })
+        .where(eq(imbuesTable.id, itemId));
+    } else if (entityType === 'land') {
+      const parsed = parseLandMetaFromText(nextContentNl, nextContentEn, {
+        realm: located.landRow?.realm,
+        rulerTitle: located.landRow?.rulerTitle,
+        ownerBenefit: located.landRow?.ownerBenefit,
+        repBenefit: located.landRow?.repBenefit,
+        produces: located.landProduces,
+        armyStrength: located.landRow?.armyStrength,
+        specialNotes: located.landRow?.specialNotes,
+      });
+      await ctx.db
+        .update(landsTable)
+        .set({
+          name:
+            nextTitleNl.replace(/^(?:Nieuwe Landerij|Landerij|Land):\s*/i, '').trim() ||
+            nextTitleNl,
+          realm: parsed.realm,
+          rulerTitle: parsed.rulerTitle,
+          ownerBenefit: parsed.ownerBenefit,
+          repBenefit: parsed.repBenefit,
+          armyStrength: parsed.armyStrength,
+          specialNotes: parsed.specialNotes,
+          categorySlug: nextCategory,
+          sectionRef: nextSectionRef,
+          updatedAt: now,
+          updatedByName: ctx.user.name,
+        })
+        .where(eq(landsTable.id, itemId));
+      await syncLandProduces(ctx.db, itemId, parsed.produces);
+    } else if (entityType === 'people') {
+      const parsed = parsePeopleMetaFromText(nextContentNl, nextContentEn, {
+        homeland: located.peopleRow?.homeland,
+        primaryProduce: located.peopleRow?.primaryProduce,
+        traits: located.peopleRow?.traits,
+      });
+      await ctx.db
+        .update(peoplesTable)
+        .set({
+          name:
+            nextTitleNl.replace(/^(?:Nieuw Volk|Volk|People):\s*/i, '').trim() ||
+            nextTitleNl,
+          homeland: parsed.homeland,
+          primaryProduce: parsed.primaryProduce,
+          traits: parsed.traits,
+          categorySlug: nextCategory,
+          sectionRef: nextSectionRef,
+          updatedAt: now,
+          updatedByName: ctx.user.name,
+        })
+        .where(eq(peoplesTable.id, itemId));
     } else {
       await ctx.db
         .update(rulesTable)
@@ -1607,8 +2024,8 @@ export function createApp() {
 
     const itemId = String(req.params['id'] || '');
     const newStatus = (req.body as { status?: RuleStatus }).status;
-    if (!newStatus) {
-      res.status(400).json({ error: 'Missing status.' });
+    if (!newStatus || !ALL_RULE_STATUSES.includes(newStatus)) {
+      res.status(400).json({ error: 'Missing or invalid status.' });
       return;
     }
 
@@ -1626,6 +2043,14 @@ export function createApp() {
       return;
     }
 
+    if (
+      (located.imbueRow?.isCustom || isCustomImbueItem(located.item)) &&
+      !canInspectCustomImbues(ctx.user, ctx.roleDefinitions)
+    ) {
+      res.status(403).json({ error: 'You do not have permission to modify this custom imbue.' });
+      return;
+    }
+
     const { entityType, item: target, versionId } = located;
     if (target.status === newStatus) {
       res.json({ ok: true });
@@ -1639,14 +2064,14 @@ export function createApp() {
         .where(eq(itemRevisionsTable.entityId, itemId))
     ).map(mapDbRevision);
 
-    const canRefereeTransition =
-      ctx.user.roles.includes('Referee') &&
+    const canProposerTransition =
+      hasPermission(ctx.user, 'propose_rules', ctx.roleDefinitions) &&
       isItemOwner(target, ctx.user, itemRevs) &&
       (target.status === 'Draft' || target.status === 'Under Review') &&
       (newStatus === 'Draft' || newStatus === 'Under Review');
 
     if (
-      !canRefereeTransition &&
+      !canProposerTransition &&
       !hasPermission(ctx.user, 'approve_rules', ctx.roleDefinitions) &&
       !hasPermission(ctx.user, 'publish_ruleset', ctx.roleDefinitions)
     ) {
@@ -1709,7 +2134,18 @@ export function createApp() {
 
     const itemId = String(req.params['id'] || '');
     const located = await findDomainEntityById(ctx.db, itemId);
-    if (!located || located.item.status !== 'Under Review') {
+    if (!located) {
+      res.status(404).json({ error: 'Rule item not found.' });
+      return;
+    }
+    if (
+      (located.imbueRow?.isCustom || isCustomImbueItem(located.item)) &&
+      !canInspectCustomImbues(ctx.user, ctx.roleDefinitions)
+    ) {
+      res.status(403).json({ error: 'You do not have permission to vote on this custom imbue.' });
+      return;
+    }
+    if (located.item.status !== 'Under Review') {
       res.status(400).json({ error: 'Voting is only permitted on Under Review items.' });
       return;
     }
@@ -1766,6 +2202,14 @@ export function createApp() {
     const located = await findDomainEntityById(ctx.db, itemId);
     if (!located) {
       res.status(404).json({ error: 'Rule item not found.' });
+      return;
+    }
+
+    if (
+      (located.imbueRow?.isCustom || isCustomImbueItem(located.item)) &&
+      !canInspectCustomImbues(ctx.user, ctx.roleDefinitions)
+    ) {
+      res.status(403).json({ error: 'You do not have permission to delete this custom imbue.' });
       return;
     }
 
@@ -1872,6 +2316,7 @@ export function createApp() {
     if (
       located.item.status === 'Published' ||
       located.item.status === 'Archived' ||
+      (located.imbueRow?.isCustom && !canInspectCustomImbues(ctx.user, ctx.roleDefinitions)) ||
       !canInspectItem(located.item, ctx.user, ctx.roleDefinitions, itemRevs)
     ) {
       res
@@ -2002,7 +2447,8 @@ export function createApp() {
 
     if (
       located &&
-      !canInspectItem(located.item, ctx.user, ctx.roleDefinitions, itemRevs)
+      ((located.imbueRow?.isCustom && !canInspectCustomImbues(ctx.user, ctx.roleDefinitions)) ||
+        !canInspectItem(located.item, ctx.user, ctx.roleDefinitions, itemRevs))
     ) {
       res.status(403).json({ error: 'You do not have permission to revert this item.' });
       return;
@@ -2025,7 +2471,20 @@ export function createApp() {
     const now = new Date();
     const entityType = targetRevRow.entityType;
 
-    if (entityType === 'combat_call') {
+    if (entityType === 'skill') {
+      await ctx.db
+        .update(skillsTable)
+        .set({
+          ...(snap.titleNl !== undefined ? { nameNl: snap.titleNl } : {}),
+          ...(snap.titleEn !== undefined ? { nameEn: snap.titleEn } : {}),
+          ...(snap.contentNl !== undefined ? { descriptionNl: snap.contentNl } : {}),
+          ...(snap.contentEn !== undefined ? { descriptionEn: snap.contentEn } : {}),
+          ...(snap.status !== undefined ? { status: snap.status } : {}),
+          updatedAt: now,
+          updatedByName: ctx.user.name,
+        })
+        .where(eq(skillsTable.id, targetRevRow.entityId));
+    } else if (entityType === 'combat_call') {
       await ctx.db
         .update(combatCallsTable)
         .set({
@@ -2097,6 +2556,54 @@ export function createApp() {
           updatedByName: ctx.user.name,
         })
         .where(eq(craftingRecipesTable.id, targetRevRow.entityId));
+    } else if (entityType === 'spell_definition') {
+      await ctx.db
+        .update(spellDefinitionsTable)
+        .set({
+          ...(snap.titleNl !== undefined ? { name: snap.titleNl } : {}),
+          ...(snap.titleEn !== undefined ? { nameEn: snap.titleEn } : {}),
+          ...(snap.contentNl !== undefined ? { descriptionNl: snap.contentNl } : {}),
+          ...(snap.contentEn !== undefined ? { descriptionEn: snap.contentEn } : {}),
+          ...(snap.status !== undefined ? { status: snap.status } : {}),
+          updatedAt: now,
+          updatedByName: ctx.user.name,
+        })
+        .where(eq(spellDefinitionsTable.id, targetRevRow.entityId));
+    } else if (entityType === 'imbue') {
+      await ctx.db
+        .update(imbuesTable)
+        .set({
+          ...(snap.titleNl !== undefined ? { name: snap.titleNl } : {}),
+          ...(snap.titleEn !== undefined ? { nameEn: snap.titleEn } : {}),
+          ...(snap.contentNl !== undefined ? { effectNl: snap.contentNl } : {}),
+          ...(snap.contentEn !== undefined ? { effectEn: snap.contentEn } : {}),
+          ...(snap.status !== undefined ? { status: snap.status } : {}),
+          updatedAt: now,
+          updatedByName: ctx.user.name,
+        })
+        .where(eq(imbuesTable.id, targetRevRow.entityId));
+    } else if (entityType === 'land') {
+      await ctx.db
+        .update(landsTable)
+        .set({
+          ...(snap.titleNl !== undefined ? { name: snap.titleNl } : {}),
+          ...(snap.contentNl !== undefined ? { specialNotes: snap.contentNl } : {}),
+          ...(snap.status !== undefined ? { status: snap.status } : {}),
+          updatedAt: now,
+          updatedByName: ctx.user.name,
+        })
+        .where(eq(landsTable.id, targetRevRow.entityId));
+    } else if (entityType === 'people') {
+      await ctx.db
+        .update(peoplesTable)
+        .set({
+          ...(snap.titleNl !== undefined ? { name: snap.titleNl } : {}),
+          ...(snap.contentNl !== undefined ? { traits: snap.contentNl } : {}),
+          ...(snap.status !== undefined ? { status: snap.status } : {}),
+          updatedAt: now,
+          updatedByName: ctx.user.name,
+        })
+        .where(eq(peoplesTable.id, targetRevRow.entityId));
     } else {
       await ctx.db
         .update(rulesTable)
@@ -2255,19 +2762,151 @@ export function createApp() {
 
     const targetId = String(req.params['id'] || '');
     const status = (req.body as { status?: User['status'] }).status;
-    if (status !== 'Active' && status !== 'Pending' && status !== 'Denied' && status !== 'Inactive') {
-      res.status(400).json({ error: 'Invalid status.' });
+    if (status !== 'Active' && status !== 'Denied' && status !== 'Inactive') {
+      res.status(400).json({ error: 'Invalid status transition.' });
       return;
     }
-    if (targetId === ctx.user.id && status !== 'Active') {
-      res.status(400).json({ error: 'You cannot deactivate your own Admin account.' });
+
+    const targetUser = await loadUserById(ctx.db, targetId);
+    if (!targetUser) {
+      res.status(404).json({ error: 'User not found.' });
       return;
+    }
+
+    if (!canManageTargetUser(ctx.user, targetUser, ctx.roleDefinitions)) {
+      res.status(403).json({
+        error: 'You do not have permission to change the status of an account with higher privileges.',
+      });
+      return;
+    }
+
+    if (targetId === ctx.user.id && status !== 'Active') {
+      res.status(400).json({ error: 'You cannot deactivate your own account.' });
+      return;
+    }
+
+    if (targetUser.roles.includes('Admin') && status !== 'Active') {
+      const otherAdmins = await countOtherActiveAdmins(ctx.db, targetId);
+      if (otherAdmins === 0) {
+        res.status(400).json({ error: 'At least one Active Admin account must remain.' });
+        return;
+      }
     }
 
     await ctx.db.update(usersTable).set({ status }).where(eq(usersTable.id, targetId));
     if (status !== 'Active') {
       await ctx.db.delete(userSessionsTable).where(eq(userSessionsTable.userId, targetId));
     }
+
+    const auditAction: AdminAuditLog['action'] =
+      status === 'Active'
+        ? targetUser.status === 'Pending'
+          ? 'user_approved'
+          : 'user_reactivated'
+        : status === 'Denied'
+        ? 'user_denied'
+        : 'user_deactivated';
+    await recordAdminAudit(ctx.db, {
+      actor: ctx.user,
+      action: auditAction,
+      targetType: 'user',
+      targetId: targetUser.id,
+      targetLabel: targetUser.name,
+      details: `${targetUser.email}: ${targetUser.status} -> ${status}`,
+    });
+
+    res.json({ ok: true });
+  });
+
+  app.patch('/api/admin/users/:id/plin', async (req, res) => {
+    const ctx = await requireAuthedContext(req, res);
+    if (!ctx) return;
+
+    if (!hasPermission(ctx.user, 'manage_users', ctx.roleDefinitions)) {
+      res.status(403).json({ error: 'Missing manage_users permission.' });
+      return;
+    }
+
+    const targetId = String(req.params['id'] || '');
+    const targetUser = await loadUserById(ctx.db, targetId);
+    if (!targetUser) {
+      res.status(404).json({ error: 'User not found.' });
+      return;
+    }
+
+    if (!canManageTargetUser(ctx.user, targetUser, ctx.roleDefinitions)) {
+      res.status(403).json({
+        error: 'You do not have permission to edit an account with higher privileges.',
+      });
+      return;
+    }
+
+    const rawPlin = (req.body as { plin?: string | null }).plin;
+    const trimmed = typeof rawPlin === 'string' ? rawPlin.trim() : '';
+    if (trimmed.length > 32 || (trimmed && !/^[A-Za-z0-9\-_.\s]+$/.test(trimmed))) {
+      res.status(400).json({ error: 'PLIN must be 1–32 alphanumeric characters (or blank to clear).' });
+      return;
+    }
+
+    const nextPlin = trimmed || null;
+    await ctx.db.update(usersTable).set({ plin: nextPlin }).where(eq(usersTable.id, targetId));
+
+    await recordAdminAudit(ctx.db, {
+      actor: ctx.user,
+      action: 'user_plin_updated',
+      targetType: 'user',
+      targetId: targetUser.id,
+      targetLabel: targetUser.name,
+      details: `PLIN: ${targetUser.plin ?? 'none'} -> ${nextPlin ?? 'none'}`,
+    });
+
+    res.json({ ok: true, plin: nextPlin });
+  });
+
+  app.delete('/api/admin/users/:id', async (req, res) => {
+    const ctx = await requireAuthedContext(req, res);
+    if (!ctx) return;
+
+    if (!hasPermission(ctx.user, 'manage_users', ctx.roleDefinitions)) {
+      res.status(403).json({ error: 'Missing manage_users permission.' });
+      return;
+    }
+
+    const targetId = String(req.params['id'] || '');
+    if (targetId === ctx.user.id) {
+      res.status(400).json({ error: 'You cannot delete your own account.' });
+      return;
+    }
+
+    const targetUser = await loadUserById(ctx.db, targetId);
+    if (!targetUser) {
+      res.status(404).json({ error: 'User not found.' });
+      return;
+    }
+
+    if (!canManageTargetUser(ctx.user, targetUser, ctx.roleDefinitions)) {
+      res.status(403).json({
+        error: 'You do not have permission to delete an account with higher privileges.',
+      });
+      return;
+    }
+
+    if (targetUser.status === 'Active') {
+      res.status(400).json({ error: 'Deactivate an active account before deleting it.' });
+      return;
+    }
+
+    await ctx.db.delete(usersTable).where(eq(usersTable.id, targetId));
+
+    await recordAdminAudit(ctx.db, {
+      actor: ctx.user,
+      action: 'user_deleted',
+      targetType: 'user',
+      targetId: targetUser.id,
+      targetLabel: targetUser.name,
+      details: `Deleted ${targetUser.status} account (${targetUser.email})`,
+    });
+
     res.json({ ok: true });
   });
 
@@ -2296,16 +2935,48 @@ export function createApp() {
       return;
     }
 
+    if (!ctx.roleDefinitions.some((d) => d.name === role)) {
+      res.status(404).json({ error: 'Role not found.' });
+      return;
+    }
+
+    if (
+      !canManageTargetUser(ctx.user, targetUser, ctx.roleDefinitions) ||
+      !canManageRoleDefinition(ctx.user, role, ctx.roleDefinitions)
+    ) {
+      res.status(403).json({
+        error: 'You cannot assign or remove roles containing permissions above your own role.',
+      });
+      return;
+    }
+
     if (targetId === ctx.user.id && role === 'Admin' && targetUser.roles.includes('Admin')) {
       res.status(400).json({ error: 'You cannot remove your own Admin role.' });
       return;
     }
 
     const exists = targetUser.roles.includes(role);
+    if (exists && role === 'Admin' && targetUser.status === 'Active') {
+      const otherAdmins = await countOtherActiveAdmins(ctx.db, targetId);
+      if (otherAdmins === 0) {
+        res.status(400).json({ error: 'At least one Active Admin account must remain.' });
+        return;
+      }
+    }
+
     const nextCandidate: Role[] = exists
       ? targetUser.roles.filter((r) => r !== role)
       : [...targetUser.roles, role];
     const nextRoles = await setUserRoles(ctx.db, targetId, nextCandidate);
+
+    await recordAdminAudit(ctx.db, {
+      actor: ctx.user,
+      action: 'user_roles_changed',
+      targetType: 'user',
+      targetId: targetUser.id,
+      targetLabel: targetUser.name,
+      details: `${exists ? 'Removed' : 'Added'} ${role} (${nextRoles.join(', ')})`,
+    });
 
     res.json({ ok: true, roles: nextRoles });
   });
@@ -2325,8 +2996,8 @@ export function createApp() {
       permissions?: Permission[];
     };
     const trimmedName = typeof body.name === 'string' ? body.name.trim() : '';
-    if (!trimmedName) {
-      res.status(400).json({ error: 'Please enter a role name.' });
+    if (trimmedName.length < 2 || trimmedName.length > 60) {
+      res.status(400).json({ error: 'Role name must be between 2 and 60 characters.' });
       return;
     }
     const duplicate = ctx.roleDefinitions.some(
@@ -2337,23 +3008,40 @@ export function createApp() {
       return;
     }
 
-    const perms = Array.isArray(body.permissions)
+    const requestedPerms = Array.isArray(body.permissions)
       ? body.permissions.filter((p): p is Permission => ALL_PERMISSIONS.includes(p))
       : [];
+    const allowedPerms = getManageablePermissions(ctx.user, ctx.roleDefinitions);
+    const disallowed = requestedPerms.filter((p) => !allowedPerms.has(p));
+    if (disallowed.length > 0) {
+      res.status(403).json({
+        error: 'You cannot grant permissions that your own roles do not hold.',
+      });
+      return;
+    }
 
     const newRole: RoleDefinition = {
       name: trimmedName,
       description:
         typeof body.description === 'string' && body.description.trim()
-          ? body.description.trim()
+          ? body.description.trim().slice(0, 300)
           : 'Custom role configured in the Admin Panel.',
-      permissions: perms,
+      permissions: Array.from(new Set(requestedPerms)),
       isSystem: false,
     };
 
     await ctx.db.insert(roleDefinitionsTable).values({
       ...newRole,
       isSystem: false,
+    });
+
+    await recordAdminAudit(ctx.db, {
+      actor: ctx.user,
+      action: 'role_created',
+      targetType: 'role',
+      targetId: newRole.name,
+      targetLabel: newRole.name,
+      details: `${newRole.permissions.length} permissions: ${newRole.permissions.join(', ') || 'none'}`,
     });
 
     res.status(201).json({ ok: true, role: newRole });
@@ -2378,6 +3066,13 @@ export function createApp() {
       return;
     }
 
+    if (!canManageRoleDefinition(ctx.user, roleName, ctx.roleDefinitions)) {
+      res.status(403).json({
+        error: 'You cannot modify roles containing permissions above your own role.',
+      });
+      return;
+    }
+
     const body = req.body as {
       description?: string;
       togglePermission?: Permission;
@@ -2385,23 +3080,50 @@ export function createApp() {
 
     let nextDescription = roleRow.description;
     if (typeof body.description === 'string') {
-      nextDescription = body.description;
+      nextDescription = body.description.trim().slice(0, 300);
     }
 
     let nextPermissions = roleRow.permissions;
+    const changeDetails: string[] = [];
     if (body.togglePermission && ALL_PERMISSIONS.includes(body.togglePermission)) {
-      if (!(roleName === 'Admin' && body.togglePermission === 'manage_users')) {
-        const hasPerm = nextPermissions.includes(body.togglePermission);
-        nextPermissions = hasPerm
-          ? nextPermissions.filter((p) => p !== body.togglePermission)
-          : [...nextPermissions, body.togglePermission];
+      const allowedPerms = getManageablePermissions(ctx.user, ctx.roleDefinitions);
+      if (!allowedPerms.has(body.togglePermission)) {
+        res.status(403).json({
+          error: 'You cannot grant or revoke permissions that your own roles do not hold.',
+        });
+        return;
       }
+      if (roleName === 'Admin' && body.togglePermission === 'manage_users') {
+        res.status(400).json({ error: 'manage_users cannot be removed from the Admin role.' });
+        return;
+      }
+      const hasPerm = nextPermissions.includes(body.togglePermission);
+      nextPermissions = hasPerm
+        ? nextPermissions.filter((p) => p !== body.togglePermission)
+        : [...nextPermissions, body.togglePermission];
+      changeDetails.push(
+        `${hasPerm ? 'Revoked' : 'Granted'} ${body.togglePermission}`
+      );
+    }
+    if (typeof body.description === 'string' && nextDescription !== roleRow.description) {
+      changeDetails.push('Updated description');
     }
 
     await ctx.db
       .update(roleDefinitionsTable)
       .set({ description: nextDescription, permissions: nextPermissions })
       .where(eq(roleDefinitionsTable.name, roleName));
+
+    if (changeDetails.length > 0) {
+      await recordAdminAudit(ctx.db, {
+        actor: ctx.user,
+        action: 'role_updated',
+        targetType: 'role',
+        targetId: roleName,
+        targetLabel: roleName,
+        details: changeDetails.join('; '),
+      });
+    }
 
     res.json({ ok: true });
   });
@@ -2425,20 +3147,89 @@ export function createApp() {
       return;
     }
 
-    await ctx.db.delete(roleDefinitionsTable).where(eq(roleDefinitionsTable.name, roleName));
-
-    // Ensure no user is left without a role after cascade delete
-    const allUsers = await loadUsersWithRoles(ctx.db);
-    for (const u of allUsers) {
-      if (u.roles.length === 1 && u.roles[0] === 'Player') {
-        await ctx.db
-          .insert(userRolesTable)
-          .values({ userId: u.id, roleName: 'Player' })
-          .onConflictDoNothing();
-      }
+    if (!canManageRoleDefinition(ctx.user, roleName, ctx.roleDefinitions)) {
+      res.status(403).json({
+        error: 'You cannot delete roles containing permissions above your own role.',
+      });
+      return;
     }
 
+    await ctx.db.delete(roleDefinitionsTable).where(eq(roleDefinitionsTable.name, roleName));
+
+    // Ensure no user is left without a role after cascade delete (1 batch lookup)
+    const [allUserRows, remainingRoles] = await Promise.all([
+      ctx.db.select({ id: usersTable.id }).from(usersTable),
+      ctx.db.select({ userId: userRolesTable.userId }).from(userRolesTable),
+    ]);
+    const hasAnyRoleSet = new Set(remainingRoles.map((r) => r.userId));
+    const orphanedUserIds = allUserRows.map((u) => u.id).filter((id) => !hasAnyRoleSet.has(id));
+    if (orphanedUserIds.length > 0) {
+      await ctx.db
+        .insert(userRolesTable)
+        .values(orphanedUserIds.map((userId) => ({ userId, roleName: 'Player' })))
+        .onConflictDoNothing();
+    }
+
+    await recordAdminAudit(ctx.db, {
+      actor: ctx.user,
+      action: 'role_deleted',
+      targetType: 'role',
+      targetId: roleName,
+      targetLabel: roleName,
+      details: `Deleted custom role "${roleName}"`,
+    });
+
     res.json({ ok: true });
+  });
+
+  app.get('/api/admin/audit', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const db = getDb();
+    if (!db) {
+      res.status(503).json({ error: 'Database (DATABASE_URL) is not configured yet.' });
+      return;
+    }
+
+    try {
+      await ensureSchemaAndSeed(db);
+      const [currentUser, roleRows] = await Promise.all([
+        resolveSessionUser(req, db),
+        db.select().from(roleDefinitionsTable),
+      ]);
+      if (!currentUser) {
+        res.status(401).json({ error: 'Sign in with an approved account to view audit logs.' });
+        return;
+      }
+
+      const roleDefinitions = roleRows.map(mapDbRoleDef);
+      if (!hasPermission(currentUser, 'manage_users', roleDefinitions)) {
+        res.status(403).json({ error: 'Missing manage_users permission.' });
+        return;
+      }
+
+      const rows = await db
+        .select()
+        .from(adminAuditLogsTable)
+        .orderBy(desc(adminAuditLogsTable.createdAt), desc(adminAuditLogsTable.id))
+        .limit(100);
+
+      const logs: AdminAuditLog[] = rows.map((row) => ({
+        id: row.id,
+        actorId: row.actorId ?? 'system',
+        actorName: row.actorName,
+        action: row.action as AdminAuditLog['action'],
+        targetType: row.targetType as AdminAuditLog['targetType'],
+        targetId: row.targetId,
+        targetLabel: row.targetLabel,
+        details: row.details,
+        createdAt: formatDateTimeStamp(row.createdAt),
+      }));
+
+      res.json({ logs });
+    } catch (err) {
+      console.error('Admin audit log error:', err);
+      res.status(500).json({ error: 'Failed to load admin audit log.' });
+    }
   });
 
   // ------------------------------------------------------------------

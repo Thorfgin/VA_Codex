@@ -14,6 +14,7 @@ import type {
   CombatCall,
   CraftingMaterial,
   HerbInfo,
+  ImbueInscription,
   Permission,
   RevisionChangeType,
   RuleStatus,
@@ -21,6 +22,8 @@ import type {
   RulesetItem,
   UserStatus,
 } from '../types.js';
+import type { SkillCategoryType, SkillLevel } from '../data/skills.js';
+import type { SpellDefinitionGroup } from '../data/spellTypes.js';
 
 // ---------------------------------------------------------------------------
 // 1. Reference & Edition Tables
@@ -357,18 +360,209 @@ export const craftingRecipeMaterialsTable = pgTable(
   (table) => [primaryKey({ columns: [table.recipeId, table.materialName] })]
 );
 
+export const skillsTable = pgTable('skills', {
+  id: text('id').primaryKey(),
+  code: text('code').notNull(),
+  skillType: text('skill_type').$type<SkillCategoryType>().notNull().default('basic'),
+  skillCategoryNl: text('skill_category_nl').notNull().default('Kennis & Algemeen'),
+  skillCategoryEn: text('skill_category_en').notNull().default('Knowledge & General'),
+  baseNameNl: text('base_name_nl').notNull().default(''),
+  baseNameEn: text('base_name_en').notNull().default(''),
+  skillLevel: text('skill_level').$type<SkillLevel | null>(),
+  nameSuffixNl: text('name_suffix_nl').notNull().default(''),
+  nameSuffixEn: text('name_suffix_en').notNull().default(''),
+  nameNl: text('name_nl').notNull(),
+  nameEn: text('name_en').notNull(),
+  costPoints: integer('cost_points').notNull().default(1),
+  requirementsNl: text('requirements_nl').notNull().default(''),
+  requirementsEn: text('requirements_en').notNull().default(''),
+  descriptionNl: text('description_nl').notNull().default(''),
+  descriptionEn: text('description_en').notNull().default(''),
+  categorySlug: text('category_slug')
+    .notNull()
+    .references(() => ruleCategoriesTable.slug, { onDelete: 'restrict' }),
+  versionId: text('version_id')
+    .notNull()
+    .references(() => rulesetVersionsTable.id, { onDelete: 'restrict' }),
+  sectionRef: text('section_ref'),
+  status: text('status').$type<RuleStatus>().notNull().default('Draft'),
+  sortOrder: integer('sort_order').notNull().default(0),
+  importBatchId: text('import_batch_id').references(() => importBatchesTable.id, {
+    onDelete: 'set null',
+  }),
+  createdById: text('created_by_id').references(() => usersTable.id, {
+    onDelete: 'set null',
+  }),
+  updatedByName: text('updated_by_name').notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const skillPrerequisitesTable = pgTable(
+  'skill_prerequisites',
+  {
+    skillId: text('skill_id')
+      .notNull()
+      .references(() => skillsTable.id, { onDelete: 'cascade' }),
+    prerequisiteSkillId: text('prerequisite_skill_id')
+      .notNull()
+      .references(() => skillsTable.id, { onDelete: 'cascade' }),
+  },
+  (table) => [primaryKey({ columns: [table.skillId, table.prerequisiteSkillId] })]
+);
+
+export const spellDefinitionsTable = pgTable('spell_definitions', {
+  id: text('id').primaryKey(),
+  code: text('code').notNull(),
+  definitionGroup: text('definition_group')
+    .$type<SpellDefinitionGroup>()
+    .notNull()
+    .default('spell_definition'),
+  name: text('name').notNull(),
+  nameEn: text('name_en').notNull().default(''),
+  ruleCategory: text('rule_category').notNull().default('General'),
+  summaryNl: text('summary_nl').notNull().default(''),
+  summaryEn: text('summary_en').notNull().default(''),
+  descriptionNl: text('description_nl').notNull().default(''),
+  descriptionEn: text('description_en').notNull().default(''),
+  categorySlug: text('category_slug')
+    .notNull()
+    .references(() => ruleCategoriesTable.slug, { onDelete: 'restrict' }),
+  versionId: text('version_id')
+    .notNull()
+    .references(() => rulesetVersionsTable.id, { onDelete: 'restrict' }),
+  sectionRef: text('section_ref'),
+  status: text('status').$type<RuleStatus>().notNull().default('Draft'),
+  sortOrder: integer('sort_order').notNull().default(0),
+  importBatchId: text('import_batch_id').references(() => importBatchesTable.id, {
+    onDelete: 'set null',
+  }),
+  createdById: text('created_by_id').references(() => usersTable.id, {
+    onDelete: 'set null',
+  }),
+  updatedByName: text('updated_by_name').notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const imbuesTable = pgTable('imbues', {
+  id: text('id').primaryKey(),
+  code: text('code').notNull(),
+  name: text('name').notNull(),
+  nameEn: text('name_en').notNull().default(''),
+  imbueType: text('imbue_type').$type<ImbueInscription['type']>().notNull().default('Both'),
+  costText: text('cost_text').notNull().default(''),
+  effectNl: text('effect_nl').notNull().default(''),
+  effectEn: text('effect_en').notNull().default(''),
+  requirementsNl: text('requirements_nl').notNull().default(''),
+  requirementsEn: text('requirements_en').notNull().default(''),
+  isCustom: boolean('is_custom').notNull().default(false),
+  categorySlug: text('category_slug')
+    .notNull()
+    .references(() => ruleCategoriesTable.slug, { onDelete: 'restrict' }),
+  versionId: text('version_id')
+    .notNull()
+    .references(() => rulesetVersionsTable.id, { onDelete: 'restrict' }),
+  sectionRef: text('section_ref'),
+  status: text('status').$type<RuleStatus>().notNull().default('Draft'),
+  sortOrder: integer('sort_order').notNull().default(0),
+  importBatchId: text('import_batch_id').references(() => importBatchesTable.id, {
+    onDelete: 'set null',
+  }),
+  createdById: text('created_by_id').references(() => usersTable.id, {
+    onDelete: 'set null',
+  }),
+  updatedByName: text('updated_by_name').notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const landsTable = pgTable('lands', {
+  id: text('id').primaryKey(),
+  code: text('code').notNull(),
+  name: text('name').notNull(),
+  realm: text('realm').notNull().default(''),
+  rulerTitle: text('ruler_title').notNull().default(''),
+  ownerBenefit: text('owner_benefit').notNull().default(''),
+  repBenefit: text('rep_benefit').notNull().default(''),
+  armyStrength: text('army_strength').notNull().default(''),
+  specialNotes: text('special_notes').notNull().default(''),
+  categorySlug: text('category_slug')
+    .notNull()
+    .references(() => ruleCategoriesTable.slug, { onDelete: 'restrict' }),
+  versionId: text('version_id')
+    .notNull()
+    .references(() => rulesetVersionsTable.id, { onDelete: 'restrict' }),
+  sectionRef: text('section_ref'),
+  status: text('status').$type<RuleStatus>().notNull().default('Draft'),
+  sortOrder: integer('sort_order').notNull().default(0),
+  importBatchId: text('import_batch_id').references(() => importBatchesTable.id, {
+    onDelete: 'set null',
+  }),
+  createdById: text('created_by_id').references(() => usersTable.id, {
+    onDelete: 'set null',
+  }),
+  updatedByName: text('updated_by_name').notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const landProducesTable = pgTable(
+  'land_produces',
+  {
+    landId: text('land_id')
+      .notNull()
+      .references(() => landsTable.id, { onDelete: 'cascade' }),
+    resourceName: text('resource_name').notNull(),
+    sortOrder: integer('sort_order').notNull().default(0),
+  },
+  (table) => [primaryKey({ columns: [table.landId, table.resourceName] })]
+);
+
+export const peoplesTable = pgTable('peoples', {
+  id: text('id').primaryKey(),
+  code: text('code').notNull(),
+  name: text('name').notNull(),
+  homeland: text('homeland').notNull().default(''),
+  primaryProduce: text('primary_produce').notNull().default(''),
+  traits: text('traits').notNull().default(''),
+  categorySlug: text('category_slug')
+    .notNull()
+    .references(() => ruleCategoriesTable.slug, { onDelete: 'restrict' }),
+  versionId: text('version_id')
+    .notNull()
+    .references(() => rulesetVersionsTable.id, { onDelete: 'restrict' }),
+  sectionRef: text('section_ref'),
+  status: text('status').$type<RuleStatus>().notNull().default('Draft'),
+  sortOrder: integer('sort_order').notNull().default(0),
+  importBatchId: text('import_batch_id').references(() => importBatchesTable.id, {
+    onDelete: 'set null',
+  }),
+  createdById: text('created_by_id').references(() => usersTable.id, {
+    onDelete: 'set null',
+  }),
+  updatedByName: text('updated_by_name').notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
 // ---------------------------------------------------------------------------
 // 5. Normalized Tagging
 // ---------------------------------------------------------------------------
 
 export type DomainEntityType =
   | 'rule'
+  | 'skill'
   | 'combat_call'
   | 'game_signal'
+  | 'spell_definition'
   | 'herb'
   | 'alchemy_recipe'
   | 'crafting_material'
-  | 'crafting_recipe';
+  | 'crafting_recipe'
+  | 'imbue'
+  | 'land'
+  | 'people';
 
 export const tagsTable = pgTable('tags', {
   id: text('id').primaryKey(),
@@ -444,5 +638,17 @@ export const itemRevisionsTable = pgTable('item_revisions', {
   reverted: boolean('reverted').notNull().default(false),
   revertedBy: text('reverted_by'),
   revertReason: text('revert_reason'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const adminAuditLogsTable = pgTable('admin_audit_logs', {
+  id: text('id').primaryKey(),
+  actorId: text('actor_id').references(() => usersTable.id, { onDelete: 'set null' }),
+  actorName: text('actor_name').notNull(),
+  action: text('action').notNull(),
+  targetType: text('target_type').notNull(),
+  targetId: text('target_id').notNull(),
+  targetLabel: text('target_label').notNull(),
+  details: text('details').notNull().default(''),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 });

@@ -1,4 +1,14 @@
+export type SpellDefinitionGroup =
+  | 'spell_casting'
+  | 'spell_definition'
+  | 'general_definition'
+  | 'skill_definition';
+
 export interface SpellTypeEntry {
+  itemId?: string;
+  code?: string;
+  status?: 'Draft' | 'Under Review' | 'Approved' | 'Published' | 'Archived';
+  definitionGroup?: SpellDefinitionGroup;
   id: string;
   name: string;
   nameEn?: string;

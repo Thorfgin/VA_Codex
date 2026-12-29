@@ -7,8 +7,11 @@ import {
   DEFAULT_ROLE_DEFINITIONS,
   GameSignal,
   HerbInfo,
+  ImbueInscription,
   ItemRevision,
+  LandInfo,
   MundaneCraftRecipe,
+  PeopleInfo,
   Permission,
   Role,
   RoleDefinition,
@@ -23,7 +26,6 @@ import {
   canInspectItem,
   canRevertRevision,
   hasPermission,
-  hasRole,
   isItemOwner,
 } from './types';
 import {
@@ -32,12 +34,18 @@ import {
   CRAFTING_MATERIALS,
   GAME_SIGNALS,
   HERBS_DATA,
+  IMBUE_INSCRIPTIONS,
   INITIAL_ITEM_REVISIONS,
+  INITIAL_LANDS,
+  INITIAL_PEOPLES,
   INITIAL_RULESET_CHANGELOGS,
   INITIAL_RULES_ITEMS,
   INITIAL_VERSIONS,
   MUNDANE_CRAFT_RECIPES,
 } from './data/larpData';
+import { MOCK_SKILLS, SkillEntry } from './data/skills';
+import { buildSpellDefinitionSeeds } from './data/spellDefinitionsSeed';
+import type { SpellTypeEntry } from './data/spellTypes';
 import { NavTab, Navbar } from './components/Navbar';
 import { DashboardView } from './components/DashboardView';
 import { RulesKnowledgeBase, RulesSubTab } from './components/RulesKnowledgeBase';
@@ -77,10 +85,29 @@ interface AppState {
   alchemyRecipes: AlchemyRecipe[];
   craftingMaterials: CraftingMaterial[];
   craftingRecipes: MundaneCraftRecipe[];
+  skills: SkillEntry[];
+  spellDefinitions: SpellTypeEntry[];
+  imbues: ImbueInscription[];
+  lands: LandInfo[];
+  peoples: PeopleInfo[];
   comments: CommitteeComment[];
   revisions: ItemRevision[];
   roleDefinitions: RoleDefinition[];
 }
+
+const DEFAULT_SPELL_DEFINITION_ENTRIES: SpellTypeEntry[] =
+  buildSpellDefinitionSeeds().map((row) => ({
+    id: row.id,
+    definitionGroup: row.definitionGroup,
+    name: row.name,
+    nameEn: row.nameEn,
+    ruleCategory: row.ruleCategory,
+    summaryNl: row.summaryNl,
+    summaryEn: row.summaryEn,
+    descriptionNl: row.descriptionNl,
+    descriptionEn: row.descriptionEn,
+    code: row.code,
+  }));
 
 function nowStamp(): string {
   const d = new Date();
@@ -106,6 +133,11 @@ function createInitialState(): AppState {
     alchemyRecipes: ALCHEMY_RECIPES,
     craftingMaterials: CRAFTING_MATERIALS,
     craftingRecipes: MUNDANE_CRAFT_RECIPES,
+    skills: MOCK_SKILLS,
+    spellDefinitions: DEFAULT_SPELL_DEFINITION_ENTRIES,
+    imbues: IMBUE_INSCRIPTIONS,
+    lands: INITIAL_LANDS,
+    peoples: INITIAL_PEOPLES,
     comments: [],
     revisions: [],
     roleDefinitions: DEFAULT_ROLE_DEFINITIONS,
@@ -269,6 +301,13 @@ export default function App() {
         craftingRecipes: Array.isArray(data.craftingRecipes)
           ? data.craftingRecipes
           : MUNDANE_CRAFT_RECIPES,
+        skills: Array.isArray(data.skills) ? data.skills : MOCK_SKILLS,
+        spellDefinitions: Array.isArray(data.spellDefinitions)
+          ? data.spellDefinitions
+          : DEFAULT_SPELL_DEFINITION_ENTRIES,
+        imbues: Array.isArray(data.imbues) ? data.imbues : IMBUE_INSCRIPTIONS,
+        lands: Array.isArray(data.lands) ? data.lands : INITIAL_LANDS,
+        peoples: Array.isArray(data.peoples) ? data.peoples : INITIAL_PEOPLES,
         comments: Array.isArray(data.comments) ? data.comments : [],
         revisions: Array.isArray(data.revisions) ? data.revisions : [],
         roleDefinitions:
@@ -343,7 +382,7 @@ export default function App() {
         const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
         if (!res.ok) {
           notify(typeof data.error === 'string' ? data.error : 'Request failed.');
-          if (!options?.skipBootstrapRefresh) {
+          if (res.status === 401 || !options?.skipBootstrapRefresh) {
             await refreshBootstrap();
           }
           setWorkbenchRefreshSignal((n) => n + 1);
@@ -429,10 +468,10 @@ export default function App() {
     );
   };
 
-  const handleDeactivateUser = (userId: string) => {
+  const handleDeactivateUser = (userId: string, userName?: string) => {
     if (!currentUser || !hasPermission(currentUser, 'manage_users', state.roleDefinitions)) return;
     if (userId === currentUser.id) return;
-    const target = state.users.find((u) => u.id === userId);
+    const resolvedName = userName ?? state.users.find((u) => u.id === userId)?.name;
     setState((prev) => ({
       ...prev,
       users: prev.users.map((u) => (u.id === userId ? { ...u, status: 'Inactive' } : u)),
@@ -441,14 +480,14 @@ export default function App() {
       `/api/admin/users/${encodeURIComponent(userId)}/status`,
       'PATCH',
       { status: 'Inactive' },
-      target ? `${target.name} has been deactivated.` : 'User deactivated.',
+      resolvedName ? `${resolvedName} has been deactivated.` : 'User deactivated.',
       { skipBootstrapRefresh: state.dbConfigured }
     );
   };
 
-  const handleReactivateUser = (userId: string) => {
+  const handleReactivateUser = (userId: string, userName?: string) => {
     if (!currentUser || !hasPermission(currentUser, 'manage_users', state.roleDefinitions)) return;
-    const target = state.users.find((u) => u.id === userId);
+    const resolvedName = userName ?? state.users.find((u) => u.id === userId)?.name;
     setState((prev) => ({
       ...prev,
       users: prev.users.map((u) => (u.id === userId ? { ...u, status: 'Active' } : u)),
@@ -457,9 +496,64 @@ export default function App() {
       `/api/admin/users/${encodeURIComponent(userId)}/status`,
       'PATCH',
       { status: 'Active' },
-      target ? `${target.name} has been reactivated.` : 'User reactivated.',
+      resolvedName ? `${resolvedName} has been reactivated.` : 'User reactivated.',
       { skipBootstrapRefresh: state.dbConfigured }
     );
+  };
+
+  const handleUpdateUserPlin = async (
+    userId: string,
+    plin: string
+  ): Promise<boolean> => {
+    if (!currentUser || !hasPermission(currentUser, 'manage_users', state.roleDefinitions)) {
+      return false;
+    }
+    const trimmed = plin.trim();
+    if (!state.dbConfigured) {
+      setState((prev) => ({
+        ...prev,
+        users: prev.users.map((u) =>
+          u.id === userId ? { ...u, plin: trimmed || undefined } : u
+        ),
+      }));
+      notify(trimmed ? 'PLIN updated.' : 'PLIN cleared.');
+      return true;
+    }
+    const result = await runMutation(
+      `/api/admin/users/${encodeURIComponent(userId)}/plin`,
+      'PATCH',
+      { plin: trimmed },
+      trimmed ? 'PLIN updated.' : 'PLIN cleared.',
+      { skipBootstrapRefresh: userId !== currentUser.id }
+    );
+    return Boolean(result);
+  };
+
+  const handleDeleteUser = async (
+    userId: string,
+    userName?: string
+  ): Promise<boolean> => {
+    if (!currentUser || !hasPermission(currentUser, 'manage_users', state.roleDefinitions)) {
+      return false;
+    }
+    if (userId === currentUser.id) return false;
+    const resolvedName = userName ?? state.users.find((u) => u.id === userId)?.name;
+    if (!state.dbConfigured) {
+      setState((prev) => ({
+        ...prev,
+        users: prev.users.filter((u) => u.id !== userId),
+      }));
+      notify(resolvedName ? `Deleted account for ${resolvedName}.` : 'Account deleted.');
+      return true;
+    }
+    const result = await runMutation(
+      `/api/admin/users/${encodeURIComponent(userId)}`,
+      'DELETE',
+      undefined,
+      resolvedName ? `Deleted account for ${resolvedName}.` : 'Account deleted.',
+      { skipBootstrapRefresh: true }
+    );
+    return Boolean(result);
   };
 
   const handleToggleUserRole = (userId: string, role: Role) => {
@@ -503,17 +597,17 @@ export default function App() {
     });
   };
 
-  const handleCreateRole = (
+  const handleCreateRole = async (
     name: string,
     description: string,
     permissions: Permission[]
-  ): { ok: boolean; message?: string } => {
+  ): Promise<{ ok: boolean; message?: string }> => {
     if (!currentUser || !hasPermission(currentUser, 'manage_users', state.roleDefinitions)) {
       return { ok: false, message: 'You do not have permission to create roles.' };
     }
     const trimmedName = name.trim();
-    if (!trimmedName) {
-      return { ok: false, message: 'Please enter a role name.' };
+    if (trimmedName.length < 2) {
+      return { ok: false, message: 'Role name must be at least 2 characters.' };
     }
     const duplicate = state.roleDefinitions.some(
       (def) => def.name.toLowerCase() === trimmedName.toLowerCase()
@@ -527,17 +621,44 @@ export default function App() {
       permissions,
       isSystem: false,
     };
-    setState((prev) => ({
-      ...prev,
-      roleDefinitions: [...prev.roleDefinitions, newRole],
-    }));
-    void runMutation(
-      '/api/admin/roles',
-      'POST',
-      { name: trimmedName, description: newRole.description, permissions },
-      `Created role "${trimmedName}".`
-    );
-    return { ok: true };
+
+    if (!state.dbConfigured) {
+      setState((prev) => ({
+        ...prev,
+        roleDefinitions: [...prev.roleDefinitions, newRole],
+      }));
+      notify(`Created role "${trimmedName}".`);
+      return { ok: true };
+    }
+
+    try {
+      const res = await fetch('/api/admin/roles', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: trimmedName,
+          description: newRole.description,
+          permissions,
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok) {
+        if (res.status === 401) {
+          await refreshBootstrap();
+        }
+        return {
+          ok: false,
+          message: typeof data.error === 'string' ? data.error : 'Failed to create role.',
+        };
+      }
+      await refreshBootstrap();
+      setAdminRefreshSignal((n) => n + 1);
+      notify(`Created role "${trimmedName}".`);
+      return { ok: true };
+    } catch {
+      return { ok: false, message: 'Network error while creating role.' };
+    }
   };
 
   const handleUpdateRoleDescription = (roleName: string, description: string) => {
@@ -614,7 +735,11 @@ export default function App() {
     };
     const isDel = isDeletionProposal(newItem);
     const baseline = isDel
-      ? resolveProposalBaseline(newItem, state.items, state.revisions)
+      ? resolveProposalBaseline(newItem, state.items, state.revisions, {
+          skills: state.skills,
+          spellDefinitions: state.spellDefinitions,
+          imbues: state.imbues,
+        })
       : null;
     const rev: ItemRevision = {
       id: `rev-${Date.now()}`,
@@ -768,14 +893,14 @@ export default function App() {
     const target = state.items.find((i) => i.id === itemId) ?? targetItem;
     if (!target || target.status === newStatus) return;
 
-    const canRefereeTransitionDraftReview =
-      currentUser.roles.includes('Referee') &&
+    const canProposerTransitionDraftReview =
+      hasPermission(currentUser, 'propose_rules', state.roleDefinitions) &&
       isItemOwner(target, currentUser, state.revisions) &&
       (target.status === 'Draft' || target.status === 'Under Review') &&
       (newStatus === 'Draft' || newStatus === 'Under Review');
 
     if (
-      !canRefereeTransitionDraftReview &&
+      !canProposerTransitionDraftReview &&
       !hasPermission(currentUser, 'approve_rules', state.roleDefinitions) &&
       !hasPermission(currentUser, 'publish_ruleset', state.roleDefinitions)
     ) {
@@ -1173,7 +1298,6 @@ export default function App() {
         onOpenPdfModal={() => {
           if (
             currentUser &&
-            hasRole(currentUser, 'Admin') &&
             hasPermission(currentUser, 'export_pdf', state.roleDefinitions)
           ) {
             setIsPdfOpen(true);
@@ -1221,6 +1345,11 @@ export default function App() {
                 alchemyRecipes={state.alchemyRecipes}
                 craftingMaterials={state.craftingMaterials}
                 craftingRecipes={state.craftingRecipes}
+                skills={state.skills}
+                spellDefinitions={state.spellDefinitions}
+                imbues={state.imbues}
+                lands={state.lands}
+                peoples={state.peoples}
                 revisions={state.revisions}
                 currentUser={currentUser}
                 roleDefinitions={state.roleDefinitions}
@@ -1246,6 +1375,11 @@ export default function App() {
                   refreshSignal={workbenchRefreshSignal}
                   focusedItemId={focusedItemId}
                   openCreateSignal={openCreateSignal}
+                  domainData={{
+                    skills: state.skills,
+                    spellDefinitions: state.spellDefinitions,
+                    imbues: state.imbues,
+                  }}
                   onCreateItem={handleCreateItem}
                   onUpdateItem={handleUpdateItem}
                   onChangeStatus={handleChangeStatus}
@@ -1269,6 +1403,11 @@ export default function App() {
                   roleDefinitions={state.roleDefinitions}
                   dbConfigured={state.dbConfigured}
                   refreshSignal={historyRefreshSignal}
+                  domainData={{
+                    skills: state.skills,
+                    spellDefinitions: state.spellDefinitions,
+                    imbues: state.imbues,
+                  }}
                   onRevertRevision={handleRevertRevision}
                   onDeleteRevision={handleDeleteRevision}
                 />
@@ -1289,6 +1428,8 @@ export default function App() {
                   onDenyUser={handleDenyUser}
                   onDeactivateUser={handleDeactivateUser}
                   onReactivateUser={handleReactivateUser}
+                  onUpdateUserPlin={handleUpdateUserPlin}
+                  onDeleteUser={handleDeleteUser}
                   onToggleUserRole={handleToggleUserRole}
                   onToggleRolePermission={handleToggleRolePermission}
                   onCreateRole={handleCreateRole}
@@ -1376,7 +1517,6 @@ export default function App() {
 
       {/* Configurable PDF Export Modal */}
       {currentUser &&
-        hasRole(currentUser, 'Admin') &&
         hasPermission(currentUser, 'export_pdf', state.roleDefinitions) && (
           <PublishPdfModal
             isOpen={isPdfOpen}

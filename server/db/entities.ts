@@ -5,7 +5,10 @@ import type {
   CraftingMaterial,
   GameSignal,
   HerbInfo,
+  ImbueInscription,
+  LandInfo,
   MundaneCraftRecipe,
+  PeopleInfo,
   RuleCategory,
   RuleStatus,
   RulesetItem,
@@ -22,10 +25,17 @@ import {
   entityTagsTable,
   gameSignalsTable,
   herbsTable,
+  imbuesTable,
+  landProducesTable,
+  landsTable,
+  peoplesTable,
   reviewVotesTable,
   roleDefinitionsTable,
   rulesTable,
   rulesetVersionsTable,
+  skillPrerequisitesTable,
+  skillsTable,
+  spellDefinitionsTable,
   tagsTable,
   userRolesTable,
   usersTable,
@@ -41,7 +51,16 @@ import {
   RecipeMaterialRequirement,
   parseCostMaterialRequirements,
 } from '../../src/data/craftingRecipesSeed.js';
-import { getAlchemySkillId, getCraftingSkillId } from '../../src/data/skills.js';
+import {
+  SkillCategoryType,
+  SkillEntry,
+  SkillLevel,
+  getAlchemySkillId,
+  getCraftingSkillId,
+  splitSkillName,
+} from '../../src/data/skills.js';
+import type { SpellDefinitionGroup, SpellTypeEntry } from '../../src/data/spellTypes.js';
+import { inferSpellDefinitionGroup } from '../../src/data/spellDefinitionsSeed.js';
 import type { CodexDatabase } from './client.js';
 
 type DbExecutor = Pick<
@@ -468,6 +487,411 @@ export async function syncRecipeHerbs(
     .onConflictDoNothing();
 }
 
+export function parseSkillMetaFromText(
+  titleNl: string,
+  titleEn: string,
+  contentNl: string,
+  contentEn: string,
+  tags: string[] = [],
+  fallback?: Partial<{
+    skillType: SkillCategoryType;
+    skillCategoryNl: string;
+    skillCategoryEn: string;
+    skillLevel: SkillLevel | null;
+    costPoints: number;
+    requirementsNl: string;
+    requirementsEn: string;
+    prerequisiteSkillIds: string[];
+  }>
+): {
+  skillType: SkillCategoryType;
+  skillCategoryNl: string;
+  skillCategoryEn: string;
+  baseNameNl: string;
+  baseNameEn: string;
+  skillLevel: SkillLevel | null;
+  nameSuffixNl: string;
+  nameSuffixEn: string;
+  nameNl: string;
+  nameEn: string;
+  costPoints: number;
+  requirementsNl: string;
+  requirementsEn: string;
+  descriptionNl: string;
+  descriptionEn: string;
+  prerequisiteSkillIds: string[];
+} {
+  const cleanTitleNl = titleNl.replace(/^(?:Nieuwe Vaardigheid|Vaardigheid|Verwijder(?:ing)?):\s*/i, '').trim();
+  const cleanTitleEn = (titleEn || cleanTitleNl)
+    .replace(/^(?:New Skill|Skill|Deletion):\s*/i, '')
+    .trim();
+
+  const nameNlMatch = contentNl.match(/^Naam:\s*(.+?)(?:\s*\(\d+\s*(?:pt|punt|punten)?\))?\s*$/im);
+  const nameEnMatch = contentEn.match(/^Name:\s*(.+?)(?:\s*\(\d+\s*(?:pt|point|points)?\))?\s*$/im);
+  const levelMatch = contentNl.match(/^(?:Niveau|Level):\s*(A|B|C|D|Geen|None)\s*$/im);
+  const catNlMatch = contentNl.match(/^(?:Categorie|Category):\s*(.+)$/im);
+  const catEnMatch = contentEn.match(/^(?:Category|Categorie):\s*(.+)$/im);
+  const costMatch =
+    contentNl.match(/^(?:Kosten|Cost):\s*(\d+)/im) ??
+    contentEn.match(/^(?:Cost|Kosten):\s*(\d+)/im);
+  const reqNlMatch = contentNl.match(/^(?:Vereisten|Requirements):\s*(.+)$/im);
+  const reqEnMatch = contentEn.match(/^(?:Requirements|Vereisten):\s*(.+)$/im);
+  const descNlMatch = contentNl.match(/(?:^|\n)(?:Omschrijving|Description):\s*([\s\S]*)$/i);
+  const descEnMatch = contentEn.match(/(?:^|\n)(?:Description|Omschrijving):\s*([\s\S]*)$/i);
+
+  const nameNl = nameNlMatch?.[1]?.trim() || cleanTitleNl || 'Unnamed Skill';
+  const nameEn = nameEnMatch?.[1]?.trim() || cleanTitleEn || nameNl;
+  const splitNl = splitSkillName(nameNl);
+  const splitEn = splitSkillName(nameEn);
+
+  const rawLevel = levelMatch?.[1]?.trim().toUpperCase();
+  const parsedLevel: SkillLevel | null =
+    rawLevel === 'A' || rawLevel === 'B' || rawLevel === 'C' || rawLevel === 'D'
+      ? rawLevel
+      : (fallback?.skillLevel ?? splitNl.skillLevel ?? splitEn.skillLevel ?? null);
+
+  const tagsLower = tags.map((t) => t.trim().toLowerCase());
+  const skillType: SkillCategoryType = tagsLower.includes('extra skills')
+    ? 'extra'
+    : tagsLower.includes('basic skills')
+    ? 'basic'
+    : parsedLevel === 'C' || parsedLevel === 'D'
+    ? 'extra'
+    : (fallback?.skillType ?? 'basic');
+
+  const costPoints = costMatch
+    ? Math.max(0, Number(costMatch[1]) || 0)
+    : (fallback?.costPoints ?? 1);
+
+  const stripSkillMeta = (text: string) =>
+    text
+      .replace(/^(?:Naam|Name):\s*.*\n?/gim, '')
+      .replace(/^(?:Niveau|Level):\s*.*\n?/gim, '')
+      .replace(/^(?:Categorie|Category):\s*.*\n?/gim, '')
+      .replace(/^(?:Kosten|Cost):\s*.*\n?/gim, '')
+      .replace(/^(?:Vereisten|Requirements):\s*.*\n?/gim, '')
+      .replace(/^(?:Omschrijving|Description):\s*/gim, '')
+      .trim();
+
+  const descriptionNl = descNlMatch?.[1]?.trim() ?? (nameNlMatch || costMatch ? stripSkillMeta(contentNl) : contentNl.trim());
+  const descriptionEn =
+    descEnMatch?.[1]?.trim() ??
+    (nameEnMatch || /^(?:Cost|Requirements|Description):/im.test(contentEn)
+      ? stripSkillMeta(contentEn)
+      : contentEn.trim() || descriptionNl);
+
+  return {
+    skillType,
+    skillCategoryNl: catNlMatch?.[1]?.trim() ?? fallback?.skillCategoryNl ?? 'Kennis & Algemeen',
+    skillCategoryEn: catEnMatch?.[1]?.trim() ?? fallback?.skillCategoryEn ?? 'Knowledge & General',
+    baseNameNl: splitNl.baseName || nameNl,
+    baseNameEn: splitEn.baseName || nameEn,
+    skillLevel: parsedLevel,
+    nameSuffixNl: splitNl.suffix,
+    nameSuffixEn: splitEn.suffix,
+    nameNl,
+    nameEn,
+    costPoints,
+    requirementsNl: reqNlMatch?.[1]?.trim() ?? fallback?.requirementsNl ?? 'Geen vereisten',
+    requirementsEn: reqEnMatch?.[1]?.trim() ?? fallback?.requirementsEn ?? 'No requirements',
+    descriptionNl,
+    descriptionEn,
+    prerequisiteSkillIds: fallback?.prerequisiteSkillIds ?? [],
+  };
+}
+
+export async function syncSkillPrerequisites(
+  db: DbExecutor,
+  skillId: string,
+  prerequisiteSkillIds: string[],
+  requirementsText?: string
+): Promise<void> {
+  await db
+    .delete(skillPrerequisitesTable)
+    .where(eq(skillPrerequisitesTable.skillId, skillId));
+
+  const existingSkills = await db
+    .select({ id: skillsTable.id, nameNl: skillsTable.nameNl, nameEn: skillsTable.nameEn })
+    .from(skillsTable);
+  const validIds = new Set(existingSkills.map((s) => s.id));
+  const resolved = new Set<string>();
+
+  for (const pid of prerequisiteSkillIds) {
+    const clean = pid.trim();
+    if (clean && clean !== skillId && validIds.has(clean)) {
+      resolved.add(clean);
+    }
+  }
+
+  if (resolved.size === 0 && requirementsText && !/^(?:geen|no requirements|none|-|—)/i.test(requirementsText.trim())) {
+    const reqLower = requirementsText.toLowerCase();
+    for (const s of existingSkills) {
+      if (s.id === skillId) continue;
+      if (
+        (s.nameNl && reqLower.includes(s.nameNl.toLowerCase())) ||
+        (s.nameEn && reqLower.includes(s.nameEn.toLowerCase()))
+      ) {
+        resolved.add(s.id);
+      }
+    }
+  }
+
+  if (resolved.size === 0) return;
+
+  await db
+    .insert(skillPrerequisitesTable)
+    .values(
+      Array.from(resolved).map((prerequisiteSkillId) => ({
+        skillId,
+        prerequisiteSkillId,
+      }))
+    )
+    .onConflictDoNothing();
+}
+
+export function parseSpellDefinitionMetaFromText(
+  code: string,
+  sourceBook: string | undefined,
+  tags: string[] = [],
+  titleNl: string,
+  titleEn: string,
+  contentNl: string,
+  contentEn: string,
+  fallback?: Partial<{
+    definitionGroup: SpellDefinitionGroup;
+    ruleCategory: string;
+    summaryNl: string;
+    summaryEn: string;
+  }>
+): {
+  definitionGroup: SpellDefinitionGroup;
+  name: string;
+  nameEn: string;
+  ruleCategory: string;
+  summaryNl: string;
+  summaryEn: string;
+  descriptionNl: string;
+  descriptionEn: string;
+} {
+  const definitionGroup =
+    fallback?.definitionGroup ?? inferSpellDefinitionGroup(code, sourceBook);
+
+  const catMatch = contentNl.match(/^(?:Categorie|Category|Rule Category):\s*(.+)$/im);
+  const sumNlMatch = contentNl.match(/^(?:Samenvatting|Summary):\s*(.+)$/im);
+  const sumEnMatch = contentEn.match(/^(?:Summary|Samenvatting):\s*(.+)$/im);
+
+  let ruleCategory = fallback?.ruleCategory || catMatch?.[1]?.trim() || '';
+  if (!ruleCategory) {
+    const knownCatTag = tags.find((t) =>
+      ['Spell Type', 'Spell Range', 'Spell Duration', 'General'].includes(t.trim())
+    );
+    if (knownCatTag) ruleCategory = knownCatTag.trim();
+    else if (sourceBook?.includes('Spell Type')) ruleCategory = 'Spell Type';
+    else if (sourceBook?.includes('Spell Range')) ruleCategory = 'Spell Range';
+    else if (sourceBook?.includes('Spell Duration')) ruleCategory = 'Spell Duration';
+    else ruleCategory = 'General';
+  }
+
+  const stripMeta = (text: string) =>
+    text
+      .replace(/^(?:Categorie|Category|Rule Category):\s*.*\n?/gim, '')
+      .replace(/^(?:Samenvatting|Summary):\s*.*\n?/gim, '')
+      .trim();
+
+  const descriptionNl = catMatch || sumNlMatch ? stripMeta(contentNl) : contentNl.trim();
+  const descriptionEn =
+    /^(?:Category|Rule Category|Summary):/im.test(contentEn)
+      ? stripMeta(contentEn)
+      : contentEn.trim() || descriptionNl;
+
+  const firstSentence = (txt: string) =>
+    txt.split(/\n+/)[0]?.trim().slice(0, 180) ?? '';
+
+  return {
+    definitionGroup,
+    name: titleNl.trim() || 'Definition',
+    nameEn: (titleEn || titleNl).trim() || 'Definition',
+    ruleCategory,
+    summaryNl: sumNlMatch?.[1]?.trim() || fallback?.summaryNl || firstSentence(descriptionNl),
+    summaryEn:
+      sumEnMatch?.[1]?.trim() ||
+      fallback?.summaryEn ||
+      firstSentence(descriptionEn) ||
+      sumNlMatch?.[1]?.trim() ||
+      '',
+    descriptionNl,
+    descriptionEn,
+  };
+}
+
+export function parseImbueMetaFromText(
+  code: string,
+  tags: string[] = [],
+  titleNl: string,
+  titleEn: string,
+  contentNl: string,
+  contentEn: string,
+  fallback?: Partial<{
+    imbueType: ImbueInscription['type'];
+    costText: string;
+    effectNl: string;
+    effectEn: string;
+    requirementsNl: string;
+    requirementsEn: string;
+    isCustom: boolean;
+  }>
+): {
+  name: string;
+  nameEn: string;
+  imbueType: ImbueInscription['type'];
+  costText: string;
+  effectNl: string;
+  effectEn: string;
+  requirementsNl: string;
+  requirementsEn: string;
+  isCustom: boolean;
+} {
+  const upperCode = code.trim().toUpperCase();
+  const isCustom =
+    fallback?.isCustom ??
+    (upperCode.startsWith('VA-IMB-CUST-') ||
+      tags.some((t) => t.trim().toLowerCase().includes('custom imbue')));
+
+  const nameNlMatch = contentNl.match(/^(?:Custom Inscriptie|Inscriptie|Custom Inscription|Inscription):\s*(.+)$/im);
+  const nameEnMatch = contentEn.match(/^(?:Custom Inscription|Inscription|Custom Inscriptie|Inscriptie):\s*(.+)$/im);
+  const typeMatch = contentNl.match(/^Type:\s*(Rune|Glyph|Both)\s*$/im);
+  const costMatch =
+    contentNl.match(/^(?:Imbue-kosten|Imbue cost):\s*(.+)$/im) ??
+    contentEn.match(/^(?:Imbue cost|Imbue-kosten):\s*(.+)$/im);
+
+  const effectNlMatch = contentNl.match(/(?:^|\n)Effect:\s*\n?([\s\S]*?)(?:\n{1,2}(?:Vereisten|Requirements):|$)/i);
+  const effectEnMatch = contentEn.match(/(?:^|\n)Effect:\s*\n?([\s\S]*?)(?:\n{1,2}(?:Requirements|Vereisten):|$)/i);
+  const reqNlMatch = contentNl.match(/(?:^|\n)(?:Vereisten|Requirements):\s*\n?([\s\S]*)$/i);
+  const reqEnMatch = contentEn.match(/(?:^|\n)(?:Requirements|Vereisten):\s*\n?([\s\S]*)$/i);
+
+  const cleanTitleNl = titleNl.replace(/^(?:Nieuwe Imbue|Imbue|Custom Imbue):\s*/i, '').trim();
+  const cleanTitleEn = (titleEn || cleanTitleNl).replace(/^(?:New Imbue|Imbue|Custom Imbue):\s*/i, '').trim();
+
+  const effectNl = effectNlMatch?.[1]?.trim() || fallback?.effectNl || contentNl.trim();
+  const effectEn = effectEnMatch?.[1]?.trim() || fallback?.effectEn || contentEn.trim() || effectNl;
+
+  return {
+    name: nameNlMatch?.[1]?.trim() || cleanTitleNl || 'Imbue',
+    nameEn: nameEnMatch?.[1]?.trim() || cleanTitleEn || nameNlMatch?.[1]?.trim() || cleanTitleNl || 'Imbue',
+    imbueType: (typeMatch?.[1] as ImbueInscription['type'] | undefined) ?? fallback?.imbueType ?? 'Both',
+    costText: costMatch?.[1]?.trim() ?? fallback?.costText ?? '0',
+    effectNl,
+    effectEn,
+    requirementsNl: reqNlMatch?.[1]?.trim() ?? fallback?.requirementsNl ?? '',
+    requirementsEn: reqEnMatch?.[1]?.trim() ?? fallback?.requirementsEn ?? reqNlMatch?.[1]?.trim() ?? '',
+    isCustom,
+  };
+}
+
+export function parseLandMetaFromText(
+  contentNl: string,
+  contentEn: string,
+  fallback?: Partial<{
+    realm: string;
+    rulerTitle: string;
+    ownerBenefit: string;
+    repBenefit: string;
+    produces: string[];
+    armyStrength: string;
+    specialNotes: string;
+  }>
+): {
+  realm: string;
+  rulerTitle: string;
+  ownerBenefit: string;
+  repBenefit: string;
+  produces: string[];
+  armyStrength: string;
+  specialNotes: string;
+} {
+  const txt = `${contentNl}\n${contentEn}`;
+  const realmMatch = txt.match(/^(?:Realm|Rijk):\s*(.+)$/im);
+  const rulerMatch = txt.match(/^(?:Ruler|Heerser):\s*(.+)$/im);
+  const ownerMatch = txt.match(/^(?:Owner benefit|Landbezitter):\s*(.+)$/im);
+  const repMatch = txt.match(/^(?:Representative|Rep benefit|Vertegenwoordiger):\s*(.+)$/im);
+  const armyMatch = txt.match(/^(?:Army strength|Leger|Legers):\s*(.+)$/im);
+  const prodMatch = txt.match(/^(?:Produces|Productie|Grondstoffen):\s*(.+)$/im);
+  const notesMatch = txt.match(/(?:^|\n)(?:Special notes|Notes|Opmerkingen):\s*([\s\S]*)$/i);
+
+  const produces = prodMatch?.[1]
+    ? prodMatch[1]
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean)
+    : (fallback?.produces ?? []);
+
+  return {
+    realm: realmMatch?.[1]?.trim() ?? fallback?.realm ?? '',
+    rulerTitle: rulerMatch?.[1]?.trim() ?? fallback?.rulerTitle ?? '',
+    ownerBenefit: ownerMatch?.[1]?.trim() ?? fallback?.ownerBenefit ?? '',
+    repBenefit: repMatch?.[1]?.trim() ?? fallback?.repBenefit ?? '',
+    produces,
+    armyStrength: armyMatch?.[1]?.trim() ?? fallback?.armyStrength ?? '',
+    specialNotes: notesMatch?.[1]?.trim() ?? fallback?.specialNotes ?? (realmMatch || rulerMatch ? '' : contentNl.trim()),
+  };
+}
+
+export async function syncLandProduces(
+  db: DbExecutor,
+  landId: string,
+  produces: string[]
+): Promise<void> {
+  await db
+    .delete(landProducesTable)
+    .where(eq(landProducesTable.landId, landId));
+
+  const cleaned = Array.from(
+    new Map(
+      produces
+        .map((p) => p.trim())
+        .filter(Boolean)
+        .map((p) => [p.toLowerCase(), p])
+    ).values()
+  );
+  if (cleaned.length === 0) return;
+
+  await db
+    .insert(landProducesTable)
+    .values(
+      cleaned.map((resourceName, idx) => ({
+        landId,
+        resourceName,
+        sortOrder: idx + 1,
+      }))
+    )
+    .onConflictDoNothing();
+}
+
+export function parsePeopleMetaFromText(
+  contentNl: string,
+  contentEn: string,
+  fallback?: Partial<{
+    homeland: string;
+    primaryProduce: string;
+    traits: string;
+  }>
+): {
+  homeland: string;
+  primaryProduce: string;
+  traits: string;
+} {
+  const txt = `${contentNl}\n${contentEn}`;
+  const homeMatch = txt.match(/^(?:Homeland|Thuisland):\s*(.+)$/im);
+  const prodMatch = txt.match(/^(?:Primary produce|Produce|Productie):\s*(.+)$/im);
+  const traitsMatch = txt.match(/(?:^|\n)(?:Traits|Eigenschappen):\s*([\s\S]*)$/i);
+
+  return {
+    homeland: homeMatch?.[1]?.trim() ?? fallback?.homeland ?? '',
+    primaryProduce: prodMatch?.[1]?.trim() ?? fallback?.primaryProduce ?? '',
+    traits: traitsMatch?.[1]?.trim() ?? fallback?.traits ?? (homeMatch || prodMatch ? '' : contentNl.trim()),
+  };
+}
+
 export async function syncEntityTags(
   db: DbExecutor,
   entityType: DomainEntityType,
@@ -617,21 +1041,33 @@ export async function setUserRoles(
 
 export interface LoadedDomainCatalog {
   items: RulesetItem[];
+  skills: SkillEntry[];
   combatCalls: CombatCall[];
   gameSignals: GameSignal[];
+  spellDefinitions: SpellTypeEntry[];
   herbs: HerbInfo[];
   alchemyRecipes: AlchemyRecipe[];
   craftingMaterials: CraftingMaterial[];
   craftingRecipes: MundaneCraftRecipe[];
+  imbues: ImbueInscription[];
+  lands: LandInfo[];
+  peoples: PeopleInfo[];
   entityTypeById: Map<string, DomainEntityType>;
   versionLabelById: Map<string, string>;
   rawRules: (typeof rulesTable.$inferSelect)[];
+  rawSkills: (typeof skillsTable.$inferSelect)[];
+  skillPrereqsById: Map<string, string[]>;
   rawCalls: (typeof combatCallsTable.$inferSelect)[];
   rawSignals: (typeof gameSignalsTable.$inferSelect)[];
+  rawSpellDefinitions: (typeof spellDefinitionsTable.$inferSelect)[];
   rawHerbs: (typeof herbsTable.$inferSelect)[];
   rawRecipes: (typeof alchemyRecipesTable.$inferSelect)[];
   rawMaterials: (typeof craftingMaterialsTable.$inferSelect)[];
   rawCraftingRecipes: (typeof craftingRecipesTable.$inferSelect)[];
+  rawImbues: (typeof imbuesTable.$inferSelect)[];
+  rawLands: (typeof landsTable.$inferSelect)[];
+  landProducesById: Map<string, string[]>;
+  rawPeoples: (typeof peoplesTable.$inferSelect)[];
   recipeHerbsById: Map<string, RecipeHerbIngredient[]>;
   craftingRecipeMaterialsById: Map<string, RecipeMaterialRequirement[]>;
   tagsByEntity: Map<string, string[]>;
@@ -641,28 +1077,42 @@ export async function loadDomainCatalog(db: CodexDatabase): Promise<LoadedDomain
   const [
     versionRows,
     ruleRows,
+    skillRows,
+    skillPrereqRows,
     callRows,
     signalRows,
+    spellDefRows,
     herbRows,
     recipeRows,
     recipeHerbRows,
     materialRows,
     craftingRecipeRows,
     craftingRecipeMaterialRows,
+    imbueRows,
+    landRows,
+    landProduceRows,
+    peopleRows,
     tagRows,
     entityTagRows,
     voteRows,
   ] = await Promise.all([
     db.select().from(rulesetVersionsTable),
     db.select().from(rulesTable),
+    db.select().from(skillsTable),
+    db.select().from(skillPrerequisitesTable),
     db.select().from(combatCallsTable),
     db.select().from(gameSignalsTable),
+    db.select().from(spellDefinitionsTable),
     db.select().from(herbsTable),
     db.select().from(alchemyRecipesTable),
     db.select().from(alchemyRecipeHerbsTable),
     db.select().from(craftingMaterialsTable),
     db.select().from(craftingRecipesTable),
     db.select().from(craftingRecipeMaterialsTable),
+    db.select().from(imbuesTable),
+    db.select().from(landsTable),
+    db.select().from(landProducesTable),
+    db.select().from(peoplesTable),
     db.select().from(tagsTable),
     db.select().from(entityTagsTable),
     db.select().from(reviewVotesTable),
@@ -1047,31 +1497,314 @@ export async function loadDomainCatalog(db: CodexDatabase): Promise<LoadedDomain
       effectEn: row.effectEn,
     }));
 
+  const skillPrereqsById = new Map<string, string[]>();
+  for (const sp of skillPrereqRows) {
+    const list = skillPrereqsById.get(sp.skillId) ?? [];
+    list.push(sp.prerequisiteSkillId);
+    skillPrereqsById.set(sp.skillId, list);
+  }
+
+  const sortedSkills = skillRows
+    .slice()
+    .sort((a, b) => a.sortOrder - b.sortOrder || a.nameNl.localeCompare(b.nameNl));
+
+  const skillItems: RulesetItem[] = sortedSkills.map((row) => {
+    entityTypeById.set(row.id, 'skill');
+    const k = entityKey('skill', row.id);
+    const votes = votesByEntity.get(k);
+    return {
+      id: row.id,
+      code: row.code,
+      titleNl: row.nameNl,
+      titleEn: row.nameEn,
+      category: row.categorySlug as RuleCategory,
+      itemKind: 'skill',
+      sourceBook: row.sectionRef || 'Vaardigheden Referentie V06',
+      importBatchId: row.importBatchId ?? undefined,
+      version: versionLabelById.get(row.versionId) ?? row.versionId,
+      status: row.status,
+      contentNl: row.descriptionNl,
+      contentEn: row.descriptionEn,
+      tags: tagsByEntity.get(k) ?? [],
+      updatedAt: formatDateOnly(row.updatedAt),
+      updatedBy: row.updatedByName,
+      createdById: row.createdById ?? undefined,
+      votesFor: votes?.votesFor ?? 0,
+      votesAgainst: votes?.votesAgainst ?? 0,
+      votesAbstain: votes?.votesAbstain ?? 0,
+      votedBy: votes?.votedBy ?? {},
+    };
+  });
+
+  const sortedSpellDefs = spellDefRows
+    .slice()
+    .sort((a, b) => a.sortOrder - b.sortOrder || a.name.localeCompare(b.name));
+
+  const spellDefinitionItems: RulesetItem[] = sortedSpellDefs.map((row) => {
+    entityTypeById.set(row.id, 'spell_definition');
+    const k = entityKey('spell_definition', row.id);
+    const votes = votesByEntity.get(k);
+    return {
+      id: row.id,
+      code: row.code,
+      titleNl: row.name,
+      titleEn: row.nameEn || row.name,
+      category: row.categorySlug as RuleCategory,
+      itemKind: 'spell_definition',
+      sourceBook: row.sectionRef || 'Spreuken & Definities Referentie V06',
+      importBatchId: row.importBatchId ?? undefined,
+      version: versionLabelById.get(row.versionId) ?? row.versionId,
+      status: row.status,
+      contentNl: row.descriptionNl,
+      contentEn: row.descriptionEn,
+      tags: tagsByEntity.get(k) ?? [],
+      updatedAt: formatDateOnly(row.updatedAt),
+      updatedBy: row.updatedByName,
+      createdById: row.createdById ?? undefined,
+      votesFor: votes?.votesFor ?? 0,
+      votesAgainst: votes?.votesAgainst ?? 0,
+      votesAbstain: votes?.votesAbstain ?? 0,
+      votedBy: votes?.votedBy ?? {},
+    };
+  });
+
+  const sortedImbues = imbueRows
+    .slice()
+    .sort((a, b) => a.sortOrder - b.sortOrder || a.name.localeCompare(b.name));
+
+  const imbueItems: RulesetItem[] = sortedImbues.map((row) => {
+    entityTypeById.set(row.id, 'imbue');
+    const k = entityKey('imbue', row.id);
+    const votes = votesByEntity.get(k);
+    return {
+      id: row.id,
+      code: row.code,
+      titleNl: row.name,
+      titleEn: row.nameEn || row.name,
+      category: row.categorySlug as RuleCategory,
+      itemKind: 'imbue',
+      sourceBook: row.sectionRef || (row.isCustom ? 'Custom Imbue Inscriptions' : 'Imbues & Inscripties V06'),
+      importBatchId: row.importBatchId ?? undefined,
+      version: versionLabelById.get(row.versionId) ?? row.versionId,
+      status: row.status,
+      contentNl: row.effectNl,
+      contentEn: row.effectEn,
+      tags: tagsByEntity.get(k) ?? [],
+      updatedAt: formatDateOnly(row.updatedAt),
+      updatedBy: row.updatedByName,
+      createdById: row.createdById ?? undefined,
+      votesFor: votes?.votesFor ?? 0,
+      votesAgainst: votes?.votesAgainst ?? 0,
+      votesAbstain: votes?.votesAbstain ?? 0,
+      votedBy: votes?.votedBy ?? {},
+    };
+  });
+
+  const landProducesById = new Map<string, string[]>();
+  const sortedProduces = landProduceRows
+    .slice()
+    .sort((a, b) => a.sortOrder - b.sortOrder || a.resourceName.localeCompare(b.resourceName));
+  for (const lp of sortedProduces) {
+    const list = landProducesById.get(lp.landId) ?? [];
+    list.push(lp.resourceName);
+    landProducesById.set(lp.landId, list);
+  }
+
+  const sortedLands = landRows
+    .slice()
+    .sort((a, b) => a.sortOrder - b.sortOrder || a.name.localeCompare(b.name));
+
+  const landItems: RulesetItem[] = sortedLands.map((row) => {
+    entityTypeById.set(row.id, 'land');
+    const k = entityKey('land', row.id);
+    const votes = votesByEntity.get(k);
+    return {
+      id: row.id,
+      code: row.code,
+      titleNl: row.name,
+      titleEn: row.name,
+      category: row.categorySlug as RuleCategory,
+      itemKind: 'land',
+      sourceBook: row.sectionRef || 'Landerijen Referentie V06',
+      importBatchId: row.importBatchId ?? undefined,
+      version: versionLabelById.get(row.versionId) ?? row.versionId,
+      status: row.status,
+      contentNl: row.specialNotes,
+      contentEn: row.specialNotes,
+      tags: tagsByEntity.get(k) ?? [],
+      updatedAt: formatDateOnly(row.updatedAt),
+      updatedBy: row.updatedByName,
+      createdById: row.createdById ?? undefined,
+      votesFor: votes?.votesFor ?? 0,
+      votesAgainst: votes?.votesAgainst ?? 0,
+      votesAbstain: votes?.votesAbstain ?? 0,
+      votedBy: votes?.votedBy ?? {},
+    };
+  });
+
+  const sortedPeoples = peopleRows
+    .slice()
+    .sort((a, b) => a.sortOrder - b.sortOrder || a.name.localeCompare(b.name));
+
+  const peopleItems: RulesetItem[] = sortedPeoples.map((row) => {
+    entityTypeById.set(row.id, 'people');
+    const k = entityKey('people', row.id);
+    const votes = votesByEntity.get(k);
+    return {
+      id: row.id,
+      code: row.code,
+      titleNl: row.name,
+      titleEn: row.name,
+      category: row.categorySlug as RuleCategory,
+      itemKind: 'people',
+      sourceBook: row.sectionRef || 'Volkeren Referentie V06',
+      importBatchId: row.importBatchId ?? undefined,
+      version: versionLabelById.get(row.versionId) ?? row.versionId,
+      status: row.status,
+      contentNl: row.traits,
+      contentEn: row.traits,
+      tags: tagsByEntity.get(k) ?? [],
+      updatedAt: formatDateOnly(row.updatedAt),
+      updatedBy: row.updatedByName,
+      createdById: row.createdById ?? undefined,
+      votesFor: votes?.votesFor ?? 0,
+      votesAgainst: votes?.votesAgainst ?? 0,
+      votesAbstain: votes?.votesAbstain ?? 0,
+      votedBy: votes?.votedBy ?? {},
+    };
+  });
+
+  const skills: SkillEntry[] = sortedSkills
+    .filter((row) => row.status === 'Published')
+    .map((row) => ({
+      itemId: row.id,
+      code: row.code,
+      status: row.status,
+      id: row.id,
+      category: row.skillType,
+      skillCategoryNl: row.skillCategoryNl,
+      skillCategoryEn: row.skillCategoryEn,
+      baseNameNl: row.baseNameNl || undefined,
+      baseNameEn: row.baseNameEn || undefined,
+      skillLevel: row.skillLevel ?? undefined,
+      nameSuffixNl: row.nameSuffixNl || undefined,
+      nameSuffixEn: row.nameSuffixEn || undefined,
+      nameNl: row.nameNl,
+      nameEn: row.nameEn,
+      costPoints: row.costPoints,
+      prerequisiteSkillIds: skillPrereqsById.get(row.id) ?? [],
+      requirementsNl: row.requirementsNl,
+      requirementsEn: row.requirementsEn,
+      descriptionNl: row.descriptionNl,
+      descriptionEn: row.descriptionEn,
+    }));
+
+  const spellDefinitions: SpellTypeEntry[] = sortedSpellDefs
+    .filter((row) => row.status === 'Published')
+    .map((row) => ({
+      itemId: row.id,
+      code: row.code,
+      status: row.status,
+      definitionGroup: row.definitionGroup,
+      id: row.id,
+      name: row.name,
+      nameEn: row.nameEn || undefined,
+      ruleCategory: row.ruleCategory,
+      summaryNl: row.summaryNl,
+      summaryEn: row.summaryEn,
+      descriptionNl: row.descriptionNl,
+      descriptionEn: row.descriptionEn,
+    }));
+
+  const imbues: ImbueInscription[] = sortedImbues
+    .filter((row) => row.status === 'Published')
+    .map((row) => ({
+      itemId: row.id,
+      code: row.code,
+      status: row.status,
+      isCustom: row.isCustom,
+      name: row.name,
+      nameEn: row.nameEn || '',
+      type: row.imbueType,
+      costText: row.costText,
+      effectNl: row.effectNl,
+      effectEn: row.effectEn,
+      requirementsNl: row.requirementsNl,
+      requirementsEn: row.requirementsEn,
+    }));
+
+  const lands: LandInfo[] = sortedLands
+    .filter((row) => row.status === 'Published')
+    .map((row) => ({
+      itemId: row.id,
+      code: row.code,
+      status: row.status,
+      id: row.id,
+      name: row.name,
+      realm: row.realm,
+      rulerTitle: row.rulerTitle,
+      ownerBenefit: row.ownerBenefit,
+      repBenefit: row.repBenefit,
+      produces: landProducesById.get(row.id) ?? [],
+      armyStrength: row.armyStrength,
+      specialNotes: row.specialNotes,
+    }));
+
+  const peoples: PeopleInfo[] = sortedPeoples
+    .filter((row) => row.status === 'Published')
+    .map((row) => ({
+      itemId: row.id,
+      code: row.code,
+      status: row.status,
+      id: row.id,
+      name: row.name,
+      homeland: row.homeland,
+      primaryProduce: row.primaryProduce,
+      traits: row.traits,
+    }));
+
   return {
     items: [
       ...ruleItems,
+      ...skillItems,
       ...callItems,
       ...signalItems,
+      ...spellDefinitionItems,
       ...herbItems,
       ...recipeItems,
       ...materialItems,
       ...craftingRecipeItems,
+      ...imbueItems,
+      ...landItems,
+      ...peopleItems,
     ],
+    skills,
     combatCalls,
     gameSignals,
+    spellDefinitions,
     herbs,
     alchemyRecipes,
     craftingMaterials,
     craftingRecipes,
+    imbues,
+    lands,
+    peoples,
     entityTypeById,
     versionLabelById,
     rawRules: ruleRows,
+    rawSkills: sortedSkills,
+    skillPrereqsById,
     rawCalls: sortedCalls,
     rawSignals: sortedSignals,
+    rawSpellDefinitions: sortedSpellDefs,
     rawHerbs: sortedHerbs,
     rawRecipes: sortedRecipes,
     rawMaterials: sortedMaterials,
     rawCraftingRecipes: sortedCraftingRecipes,
+    rawImbues: sortedImbues,
+    rawLands: sortedLands,
+    landProducesById,
+    rawPeoples: sortedPeoples,
     recipeHerbsById,
     craftingRecipeMaterialsById,
     tagsByEntity,
@@ -1083,12 +1816,19 @@ export interface LocatedDomainEntity {
   id: string;
   item: RulesetItem;
   versionId: string;
+  skillRow?: typeof skillsTable.$inferSelect;
+  prerequisiteSkillIds?: string[];
   callRow?: typeof combatCallsTable.$inferSelect;
   signalRow?: typeof gameSignalsTable.$inferSelect;
+  spellDefinitionRow?: typeof spellDefinitionsTable.$inferSelect;
   herbRow?: typeof herbsTable.$inferSelect;
   recipeRow?: typeof alchemyRecipesTable.$inferSelect;
   materialRow?: typeof craftingMaterialsTable.$inferSelect;
   craftingRecipeRow?: typeof craftingRecipesTable.$inferSelect;
+  imbueRow?: typeof imbuesTable.$inferSelect;
+  landRow?: typeof landsTable.$inferSelect;
+  landProduces?: string[];
+  peopleRow?: typeof peoplesTable.$inferSelect;
   recipeIngredients?: RecipeHerbIngredient[];
   craftingRecipeMaterials?: RecipeMaterialRequirement[];
 }
@@ -1166,10 +1906,14 @@ export async function findDomainEntityById(
   // Fast-path by common ID prefix first, then fallback to parallel PK lookup
   const tryRule = async () =>
     (await db.select().from(rulesTable).where(eq(rulesTable.id, trimmedId)))[0] ?? null;
+  const trySkill = async () =>
+    (await db.select().from(skillsTable).where(eq(skillsTable.id, trimmedId)))[0] ?? null;
   const tryCall = async () =>
     (await db.select().from(combatCallsTable).where(eq(combatCallsTable.id, trimmedId)))[0] ?? null;
   const trySignal = async () =>
     (await db.select().from(gameSignalsTable).where(eq(gameSignalsTable.id, trimmedId)))[0] ?? null;
+  const trySpellDef = async () =>
+    (await db.select().from(spellDefinitionsTable).where(eq(spellDefinitionsTable.id, trimmedId)))[0] ?? null;
   const tryHerb = async () =>
     (await db.select().from(herbsTable).where(eq(herbsTable.id, trimmedId)))[0] ?? null;
   const tryRecipe = async () =>
@@ -1178,42 +1922,90 @@ export async function findDomainEntityById(
     (await db.select().from(craftingMaterialsTable).where(eq(craftingMaterialsTable.id, trimmedId)))[0] ?? null;
   const tryCraftingRecipe = async () =>
     (await db.select().from(craftingRecipesTable).where(eq(craftingRecipesTable.id, trimmedId)))[0] ?? null;
+  const tryImbue = async () =>
+    (await db.select().from(imbuesTable).where(eq(imbuesTable.id, trimmedId)))[0] ?? null;
+  const tryLand = async () =>
+    (await db.select().from(landsTable).where(eq(landsTable.id, trimmedId)))[0] ?? null;
+  const tryPeople = async () =>
+    (await db.select().from(peoplesTable).where(eq(peoplesTable.id, trimmedId)))[0] ?? null;
 
   let ruleRow: typeof rulesTable.$inferSelect | null = null;
+  let skillRow: typeof skillsTable.$inferSelect | null = null;
   let callRow: typeof combatCallsTable.$inferSelect | null = null;
   let signalRow: typeof gameSignalsTable.$inferSelect | null = null;
+  let spellDefinitionRow: typeof spellDefinitionsTable.$inferSelect | null = null;
   let herbRow: typeof herbsTable.$inferSelect | null = null;
   let recipeRow: typeof alchemyRecipesTable.$inferSelect | null = null;
   let materialRow: typeof craftingMaterialsTable.$inferSelect | null = null;
   let craftingRecipeRow: typeof craftingRecipesTable.$inferSelect | null = null;
+  let imbueRow: typeof imbuesTable.$inferSelect | null = null;
+  let landRow: typeof landsTable.$inferSelect | null = null;
+  let peopleRow: typeof peoplesTable.$inferSelect | null = null;
 
   if (trimmedId.startsWith('rule-')) ruleRow = await tryRule();
+  else if (
+    trimmedId.startsWith('skill-') ||
+    trimmedId.startsWith('mock-basic-') ||
+    trimmedId.startsWith('mock-extra-')
+  )
+    skillRow = await trySkill();
   else if (trimmedId.startsWith('call-')) callRow = await tryCall();
   else if (trimmedId.startsWith('sig-')) signalRow = await trySignal();
+  else if (
+    trimmedId.startsWith('spell-casting-') ||
+    trimmedId.startsWith('def-spell-') ||
+    trimmedId.startsWith('spdef-')
+  )
+    spellDefinitionRow = await trySpellDef();
   else if (trimmedId.startsWith('herb-')) herbRow = await tryHerb();
   else if (trimmedId.startsWith('alc-')) recipeRow = await tryRecipe();
   else if (trimmedId.startsWith('mat-')) materialRow = await tryMaterial();
   else if (trimmedId.startsWith('mcr-')) craftingRecipeRow = await tryCraftingRecipe();
+  else if (trimmedId.startsWith('imb-')) imbueRow = await tryImbue();
+  else if (trimmedId.startsWith('land-')) landRow = await tryLand();
+  else if (trimmedId.startsWith('ppl-')) peopleRow = await tryPeople();
 
   if (
     !ruleRow &&
+    !skillRow &&
     !callRow &&
     !signalRow &&
+    !spellDefinitionRow &&
     !herbRow &&
     !recipeRow &&
     !materialRow &&
-    !craftingRecipeRow
+    !craftingRecipeRow &&
+    !imbueRow &&
+    !landRow &&
+    !peopleRow
   ) {
-    [ruleRow, callRow, signalRow, herbRow, recipeRow, materialRow, craftingRecipeRow] =
-      await Promise.all([
-        tryRule(),
-        tryCall(),
-        trySignal(),
-        tryHerb(),
-        tryRecipe(),
-        tryMaterial(),
-        tryCraftingRecipe(),
-      ]);
+    [
+      ruleRow,
+      skillRow,
+      callRow,
+      signalRow,
+      spellDefinitionRow,
+      herbRow,
+      recipeRow,
+      materialRow,
+      craftingRecipeRow,
+      imbueRow,
+      landRow,
+      peopleRow,
+    ] = await Promise.all([
+      tryRule(),
+      trySkill(),
+      tryCall(),
+      trySignal(),
+      trySpellDef(),
+      tryHerb(),
+      tryRecipe(),
+      tryMaterial(),
+      tryCraftingRecipe(),
+      tryImbue(),
+      tryLand(),
+      tryPeople(),
+    ]);
   }
 
   if (callRow) {
@@ -1447,6 +2239,191 @@ export async function findDomainEntityById(
     };
   }
 
+  if (skillRow) {
+    const [meta, prereqRows] = await Promise.all([
+      loadSingleEntityMeta(db, 'skill', skillRow.id, skillRow.versionId),
+      db
+        .select({ prerequisiteSkillId: skillPrerequisitesTable.prerequisiteSkillId })
+        .from(skillPrerequisitesTable)
+        .where(eq(skillPrerequisitesTable.skillId, skillRow.id)),
+    ]);
+    return {
+      entityType: 'skill',
+      id: skillRow.id,
+      versionId: skillRow.versionId,
+      skillRow,
+      prerequisiteSkillIds: prereqRows.map((p) => p.prerequisiteSkillId),
+      item: {
+        id: skillRow.id,
+        code: skillRow.code,
+        titleNl: skillRow.nameNl,
+        titleEn: skillRow.nameEn,
+        category: skillRow.categorySlug as RuleCategory,
+        itemKind: 'skill',
+        sourceBook: skillRow.sectionRef || 'Vaardigheden Referentie V06',
+        importBatchId: skillRow.importBatchId ?? undefined,
+        version: meta.versionLabel,
+        status: skillRow.status,
+        contentNl: skillRow.descriptionNl,
+        contentEn: skillRow.descriptionEn,
+        tags: meta.tags,
+        updatedAt: formatDateOnly(skillRow.updatedAt),
+        updatedBy: skillRow.updatedByName,
+        createdById: skillRow.createdById ?? undefined,
+        votesFor: meta.votesFor,
+        votesAgainst: meta.votesAgainst,
+        votesAbstain: meta.votesAbstain,
+        votedBy: meta.votedBy,
+      },
+    };
+  }
+
+  if (spellDefinitionRow) {
+    const meta = await loadSingleEntityMeta(
+      db,
+      'spell_definition',
+      spellDefinitionRow.id,
+      spellDefinitionRow.versionId
+    );
+    return {
+      entityType: 'spell_definition',
+      id: spellDefinitionRow.id,
+      versionId: spellDefinitionRow.versionId,
+      spellDefinitionRow,
+      item: {
+        id: spellDefinitionRow.id,
+        code: spellDefinitionRow.code,
+        titleNl: spellDefinitionRow.name,
+        titleEn: spellDefinitionRow.nameEn || spellDefinitionRow.name,
+        category: spellDefinitionRow.categorySlug as RuleCategory,
+        itemKind: 'spell_definition',
+        sourceBook: spellDefinitionRow.sectionRef || 'Spreuken & Definities Referentie V06',
+        importBatchId: spellDefinitionRow.importBatchId ?? undefined,
+        version: meta.versionLabel,
+        status: spellDefinitionRow.status,
+        contentNl: spellDefinitionRow.descriptionNl,
+        contentEn: spellDefinitionRow.descriptionEn,
+        tags: meta.tags,
+        updatedAt: formatDateOnly(spellDefinitionRow.updatedAt),
+        updatedBy: spellDefinitionRow.updatedByName,
+        createdById: spellDefinitionRow.createdById ?? undefined,
+        votesFor: meta.votesFor,
+        votesAgainst: meta.votesAgainst,
+        votesAbstain: meta.votesAbstain,
+        votedBy: meta.votedBy,
+      },
+    };
+  }
+
+  if (imbueRow) {
+    const meta = await loadSingleEntityMeta(db, 'imbue', imbueRow.id, imbueRow.versionId);
+    return {
+      entityType: 'imbue',
+      id: imbueRow.id,
+      versionId: imbueRow.versionId,
+      imbueRow,
+      item: {
+        id: imbueRow.id,
+        code: imbueRow.code,
+        titleNl: imbueRow.name,
+        titleEn: imbueRow.nameEn || imbueRow.name,
+        category: imbueRow.categorySlug as RuleCategory,
+        itemKind: 'imbue',
+        sourceBook:
+          imbueRow.sectionRef ||
+          (imbueRow.isCustom ? 'Custom Imbue Inscriptions' : 'Imbues & Inscripties V06'),
+        importBatchId: imbueRow.importBatchId ?? undefined,
+        version: meta.versionLabel,
+        status: imbueRow.status,
+        contentNl: imbueRow.effectNl,
+        contentEn: imbueRow.effectEn,
+        tags: meta.tags,
+        updatedAt: formatDateOnly(imbueRow.updatedAt),
+        updatedBy: imbueRow.updatedByName,
+        createdById: imbueRow.createdById ?? undefined,
+        votesFor: meta.votesFor,
+        votesAgainst: meta.votesAgainst,
+        votesAbstain: meta.votesAbstain,
+        votedBy: meta.votedBy,
+      },
+    };
+  }
+
+  if (landRow) {
+    const [meta, prodRows] = await Promise.all([
+      loadSingleEntityMeta(db, 'land', landRow.id, landRow.versionId),
+      db
+        .select({ resourceName: landProducesTable.resourceName, sortOrder: landProducesTable.sortOrder })
+        .from(landProducesTable)
+        .where(eq(landProducesTable.landId, landRow.id)),
+    ]);
+    const landProduces = prodRows
+      .slice()
+      .sort((a, b) => a.sortOrder - b.sortOrder || a.resourceName.localeCompare(b.resourceName))
+      .map((p) => p.resourceName);
+    return {
+      entityType: 'land',
+      id: landRow.id,
+      versionId: landRow.versionId,
+      landRow,
+      landProduces,
+      item: {
+        id: landRow.id,
+        code: landRow.code,
+        titleNl: landRow.name,
+        titleEn: landRow.name,
+        category: landRow.categorySlug as RuleCategory,
+        itemKind: 'land',
+        sourceBook: landRow.sectionRef || 'Landerijen Referentie V06',
+        importBatchId: landRow.importBatchId ?? undefined,
+        version: meta.versionLabel,
+        status: landRow.status,
+        contentNl: landRow.specialNotes,
+        contentEn: landRow.specialNotes,
+        tags: meta.tags,
+        updatedAt: formatDateOnly(landRow.updatedAt),
+        updatedBy: landRow.updatedByName,
+        createdById: landRow.createdById ?? undefined,
+        votesFor: meta.votesFor,
+        votesAgainst: meta.votesAgainst,
+        votesAbstain: meta.votesAbstain,
+        votedBy: meta.votedBy,
+      },
+    };
+  }
+
+  if (peopleRow) {
+    const meta = await loadSingleEntityMeta(db, 'people', peopleRow.id, peopleRow.versionId);
+    return {
+      entityType: 'people',
+      id: peopleRow.id,
+      versionId: peopleRow.versionId,
+      peopleRow,
+      item: {
+        id: peopleRow.id,
+        code: peopleRow.code,
+        titleNl: peopleRow.name,
+        titleEn: peopleRow.name,
+        category: peopleRow.categorySlug as RuleCategory,
+        itemKind: 'people',
+        sourceBook: peopleRow.sectionRef || 'Volkeren Referentie V06',
+        importBatchId: peopleRow.importBatchId ?? undefined,
+        version: meta.versionLabel,
+        status: peopleRow.status,
+        contentNl: peopleRow.traits,
+        contentEn: peopleRow.traits,
+        tags: meta.tags,
+        updatedAt: formatDateOnly(peopleRow.updatedAt),
+        updatedBy: peopleRow.updatedByName,
+        createdById: peopleRow.createdById ?? undefined,
+        votesFor: meta.votesFor,
+        votesAgainst: meta.votesAgainst,
+        votesAbstain: meta.votesAbstain,
+        votedBy: meta.votedBy,
+      },
+    };
+  }
+
   if (ruleRow) {
     const meta = await loadSingleEntityMeta(db, 'rule', ruleRow.id, ruleRow.versionId);
     return {
@@ -1489,7 +2466,12 @@ export async function updateDomainStatus(
   updatedByName: string
 ): Promise<void> {
   const now = new Date();
-  if (entityType === 'combat_call') {
+  if (entityType === 'skill') {
+    await db
+      .update(skillsTable)
+      .set({ status, updatedByName, updatedAt: now })
+      .where(eq(skillsTable.id, id));
+  } else if (entityType === 'combat_call') {
     await db
       .update(combatCallsTable)
       .set({ status, updatedByName, updatedAt: now })
@@ -1499,6 +2481,11 @@ export async function updateDomainStatus(
       .update(gameSignalsTable)
       .set({ status, updatedByName, updatedAt: now })
       .where(eq(gameSignalsTable.id, id));
+  } else if (entityType === 'spell_definition') {
+    await db
+      .update(spellDefinitionsTable)
+      .set({ status, updatedByName, updatedAt: now })
+      .where(eq(spellDefinitionsTable.id, id));
   } else if (entityType === 'herb') {
     await db
       .update(herbsTable)
@@ -1519,6 +2506,21 @@ export async function updateDomainStatus(
       .update(craftingRecipesTable)
       .set({ status, updatedByName, updatedAt: now })
       .where(eq(craftingRecipesTable.id, id));
+  } else if (entityType === 'imbue') {
+    await db
+      .update(imbuesTable)
+      .set({ status, updatedByName, updatedAt: now })
+      .where(eq(imbuesTable.id, id));
+  } else if (entityType === 'land') {
+    await db
+      .update(landsTable)
+      .set({ status, updatedByName, updatedAt: now })
+      .where(eq(landsTable.id, id));
+  } else if (entityType === 'people') {
+    await db
+      .update(peoplesTable)
+      .set({ status, updatedByName, updatedAt: now })
+      .where(eq(peoplesTable.id, id));
   } else {
     await db
       .update(rulesTable)
@@ -1532,10 +2534,14 @@ export async function deleteDomainEntity(
   entityType: DomainEntityType,
   id: string
 ): Promise<void> {
-  if (entityType === 'combat_call') {
+  if (entityType === 'skill') {
+    await db.delete(skillsTable).where(eq(skillsTable.id, id));
+  } else if (entityType === 'combat_call') {
     await db.delete(combatCallsTable).where(eq(combatCallsTable.id, id));
   } else if (entityType === 'game_signal') {
     await db.delete(gameSignalsTable).where(eq(gameSignalsTable.id, id));
+  } else if (entityType === 'spell_definition') {
+    await db.delete(spellDefinitionsTable).where(eq(spellDefinitionsTable.id, id));
   } else if (entityType === 'herb') {
     await db.delete(herbsTable).where(eq(herbsTable.id, id));
   } else if (entityType === 'alchemy_recipe') {
@@ -1544,6 +2550,12 @@ export async function deleteDomainEntity(
     await db.delete(craftingMaterialsTable).where(eq(craftingMaterialsTable.id, id));
   } else if (entityType === 'crafting_recipe') {
     await db.delete(craftingRecipesTable).where(eq(craftingRecipesTable.id, id));
+  } else if (entityType === 'imbue') {
+    await db.delete(imbuesTable).where(eq(imbuesTable.id, id));
+  } else if (entityType === 'land') {
+    await db.delete(landsTable).where(eq(landsTable.id, id));
+  } else if (entityType === 'people') {
+    await db.delete(peoplesTable).where(eq(peoplesTable.id, id));
   } else {
     await db.delete(rulesTable).where(eq(rulesTable.id, id));
   }

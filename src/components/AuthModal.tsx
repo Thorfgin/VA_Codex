@@ -214,12 +214,16 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                     <p className="font-semibold">
                       {pendingNotice.status === 'Pending'
                         ? 'Account Awaiting Approval'
-                        : `Account ${pendingNotice.status}`}
+                        : pendingNotice.status === 'Denied'
+                        ? 'Account Access Denied'
+                        : 'Account Deactivated'}
                     </p>
                     <p>
                       {pendingNotice.status === 'Pending'
                         ? `${pendingNotice.name} (${pendingNotice.email}) is registered as Pending. An Admin or Moderator can activate your account in the Admin panel. You can still browse published rules.`
-                        : `Access for ${pendingNotice.email} is currently marked ${pendingNotice.status}. Contact an Admin or Moderator.`}
+                        : pendingNotice.status === 'Denied'
+                        ? `Your access request for ${pendingNotice.email} was denied. Contact an Admin or Moderator if you believe this was a mistake.`
+                        : `Your account (${pendingNotice.email}) has been deactivated and signed out. Contact an Admin or Moderator to reactivate access.`}
                     </p>
                   </div>
                 </div>

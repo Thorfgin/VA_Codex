@@ -11,9 +11,9 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { SpellTypeEntry } from '../data/spellTypes';
 import { RuleCategory, RulesetItem, User } from '../types';
 import { MOCK_SKILLS, SkillEntry } from '../data/skills';
+import { SPELL_DEFINITIONS, SpellTypeEntry } from '../data/spellTypes';
 import {
   DefinitionModalState,
   SkillDetailModal,
@@ -286,16 +286,14 @@ export const MOCK_SPELL_TECHNIQUES: SpellTechniqueEntry[] = [
   },
 ];
 
-function findSkillById(skillId: string): SkillEntry | null {
-  return MOCK_SKILLS.find((skill) => skill.id === skillId) ?? null;
-}
-
 export function formatSpellTechniqueBaseline(
-  entry: SpellTechniqueEntry
+  entry: SpellTechniqueEntry,
+  skills: SkillEntry[] = MOCK_SKILLS,
+  spellDefinitions: SpellTypeEntry[] = SPELL_DEFINITIONS
 ): { nl: string; en: string } {
-  const skill = findSkillById(entry.skillId);
-  const rangeDef = findRangeDefinition(entry);
-  const durationDef = findDurationDefinition(entry);
+  const skill = skills.find((s) => s.id === entry.skillId) ?? null;
+  const rangeDef = findRangeDefinition(entry, spellDefinitions);
+  const durationDef = findDurationDefinition(entry, spellDefinitions);
 
   const nl = [
     `Naam: ${entry.nameNl} (Lvl ${entry.level} · ${entry.manaCost} mana)`,
@@ -335,6 +333,8 @@ interface SpellsTechniquesSectionProps {
   currentUser: User | null;
   canPropose: boolean;
   inspectableItems: RulesetItem[];
+  skills?: SkillEntry[];
+  spellDefinitions?: SpellTypeEntry[];
   onCreateItem: (draft: {
     code: string;
     titleNl: string;
@@ -355,9 +355,13 @@ export const SpellsTechniquesSection: React.FC<SpellsTechniquesSectionProps> = (
   currentUser,
   canPropose,
   inspectableItems,
+  skills = MOCK_SKILLS,
+  spellDefinitions = SPELL_DEFINITIONS,
   onCreateItem,
   onOpenProposal,
 }) => {
+  const findSkillById = (skillId: string): SkillEntry | null =>
+    skills.find((skill) => skill.id === skillId) ?? null;
   const [selectedEntryId, setSelectedEntryId] = useState<string | null>(null);
   const [linkedSkillId, setLinkedSkillId] = useState<string | null>(null);
   const [selectedDefinition, setSelectedDefinition] =
@@ -423,16 +427,25 @@ export const SpellsTechniquesSection: React.FC<SpellsTechniquesSectionProps> = (
   const [deleteReasonNl, setDeleteReasonNl] = useState('');
   const [deleteReasonEn, setDeleteReasonEn] = useState('');
 
-  const spellTypeOptions = useMemo(() => getSpellTypeOptions(), []);
-  const rangeOptions = useMemo(() => getSpellRangeOptions(), []);
-  const durationOptions = useMemo(() => getSpellDurationOptions(), []);
+  const spellTypeOptions = useMemo(
+    () => getSpellTypeOptions(spellDefinitions),
+    [spellDefinitions]
+  );
+  const rangeOptions = useMemo(
+    () => getSpellRangeOptions(spellDefinitions),
+    [spellDefinitions]
+  );
+  const durationOptions = useMemo(
+    () => getSpellDurationOptions(spellDefinitions),
+    [spellDefinitions]
+  );
   const basicSkills = useMemo(
-    () => MOCK_SKILLS.filter((s) => s.category === 'basic'),
-    []
+    () => skills.filter((s) => s.category === 'basic'),
+    [skills]
   );
   const extraSkills = useMemo(
-    () => MOCK_SKILLS.filter((s) => s.category === 'extra'),
-    []
+    () => skills.filter((s) => s.category === 'extra'),
+    [skills]
   );
 
   useEffect(() => {
@@ -533,8 +546,8 @@ export const SpellsTechniquesSection: React.FC<SpellsTechniquesSectionProps> = (
   };
 
   const openEditModal = (entry: SpellTechniqueEntry) => {
-    const matchedRange = findRangeDefinition(entry);
-    const matchedDuration = findDurationDefinition(entry);
+    const matchedRange = findRangeDefinition(entry, spellDefinitions);
+    const matchedDuration = findDurationDefinition(entry, spellDefinitions);
 
     setPropCode(buildSpellTechniqueCode(entry.nameNl, entry.kind, false));
     setPropCodeTouched(true);
@@ -791,13 +804,13 @@ export const SpellsTechniquesSection: React.FC<SpellsTechniquesSectionProps> = (
             return false;
           }
           if (rangeFilter !== 'All') {
-            const matchedRange = findRangeDefinition(entry);
+            const matchedRange = findRangeDefinition(entry, spellDefinitions);
             if (!matchedRange || matchedRange.id !== rangeFilter) {
               return false;
             }
           }
           if (durationFilter !== 'All') {
-            const matchedDuration = findDurationDefinition(entry);
+            const matchedDuration = findDurationDefinition(entry, spellDefinitions);
             if (!matchedDuration || matchedDuration.id !== durationFilter) {
               return false;
             }
@@ -1233,8 +1246,8 @@ export const SpellsTechniquesSection: React.FC<SpellsTechniquesSectionProps> = (
                     ) : (() => {
                       const renderEntryRow = (entry: SpellTechniqueEntry) => {
                         const matchedSkill = findSkillById(entry.skillId);
-                        const matchedRange = findRangeDefinition(entry);
-                        const matchedDuration = findDurationDefinition(entry);
+                        const matchedRange = findRangeDefinition(entry, spellDefinitions);
+                        const matchedDuration = findDurationDefinition(entry, spellDefinitions);
                         const activeProposal = proposalMap.get(entry.id) ?? null;
 
                         return (
@@ -1289,7 +1302,7 @@ export const SpellsTechniquesSection: React.FC<SpellsTechniquesSectionProps> = (
                             >
                               <div className="flex flex-col items-start gap-0.5">
                                 {entry.spellTypes.map((typeName) => {
-                                  const matched = findSpellType(typeName);
+                                  const matched = findSpellType(typeName, spellDefinitions);
                                   if (!matched) {
                                     return (
                                       <span
@@ -1513,6 +1526,7 @@ export const SpellsTechniquesSection: React.FC<SpellsTechniquesSectionProps> = (
               <SpellTechniqueDetailModal
                 entry={selectedEntry}
                 matchedSkill={findSkillById(selectedEntry.skillId)}
+                spellDefinitions={spellDefinitions}
                 onClose={() => {
                   setLinkedSkillId(null);
                   setSelectedEntryId(null);
@@ -1928,7 +1942,7 @@ export const SpellsTechniquesSection: React.FC<SpellsTechniquesSectionProps> = (
                         {formSpellTypes.length > 0 && (
                           <div className="flex flex-wrap gap-1.5">
                             {formSpellTypes.map((typeName) => {
-                              const def = findSpellType(typeName);
+                              const def = findSpellType(typeName, spellDefinitions);
                               return (
                                 <span
                                   key={typeName}

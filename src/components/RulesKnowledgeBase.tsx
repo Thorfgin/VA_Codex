@@ -45,13 +45,16 @@ import {
   GENERAL_DEFINITIONS,
   SPELL_DEFINITIONS,
   SPELL_TYPES,
+  SpellTypeEntry,
   buildGeneralDefinitionCode,
   buildSpellDefinitionCode,
   buildSpellTypeCode,
 } from '../data/spellTypes';
+import { inferSpellDefinitionGroup } from '../data/spellDefinitionsSeed';
 import {
   SKILL_DEFINITIONS,
   MOCK_SKILLS,
+  SkillEntry,
   AlchemyTrackName,
   buildSkillDefinitionCode,
   getAlchemySkillId,
@@ -72,13 +75,16 @@ import {
   HerbInfo,
   ImbueInscription,
   ItemRevision,
+  LandInfo,
   MundaneCraftRecipe,
+  PeopleInfo,
   RuleCategory,
   RoleDefinition,
   RuleStatus,
   RulesetItem,
   User,
   canAccessCommitteePage,
+  canInspectCustomImbues,
   canInspectItem,
   hasPermission,
   isRefereeOnlyDraftViewer,
@@ -154,6 +160,11 @@ interface RulesKnowledgeBaseProps {
   alchemyRecipes?: AlchemyRecipe[];
   craftingMaterials?: CraftingMaterial[];
   craftingRecipes?: MundaneCraftRecipe[];
+  skills?: SkillEntry[];
+  spellDefinitions?: SpellTypeEntry[];
+  imbues?: ImbueInscription[];
+  lands?: LandInfo[];
+  peoples?: PeopleInfo[];
   revisions?: ItemRevision[];
   currentUser: User | null;
   roleDefinitions?: RoleDefinition[];
@@ -721,6 +732,11 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
   alchemyRecipes = ALCHEMY_RECIPES,
   craftingMaterials = CRAFTING_MATERIALS,
   craftingRecipes = MUNDANE_CRAFT_RECIPES,
+  skills = MOCK_SKILLS,
+  spellDefinitions,
+  imbues,
+  lands = INITIAL_LANDS,
+  peoples = INITIAL_PEOPLES,
   revisions = [],
   currentUser,
   roleDefinitions,
@@ -730,6 +746,82 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
   onCreateItem,
   onUpdateItem,
 }) => {
+  const isCommitteeUser = useMemo(
+    () => canInspectCustomImbues(currentUser, roleDefinitions),
+    [currentUser, roleDefinitions]
+  );
+
+  const spellTypesEntries = useMemo(
+    () =>
+      spellDefinitions
+        ? spellDefinitions.filter(
+            (d) =>
+              (d.definitionGroup ?? inferSpellDefinitionGroup(d.code)) ===
+              'spell_casting'
+          )
+        : SPELL_TYPES,
+    [spellDefinitions]
+  );
+  const spellDefsEntries = useMemo(
+    () =>
+      spellDefinitions
+        ? spellDefinitions.filter(
+            (d) =>
+              (d.definitionGroup ?? inferSpellDefinitionGroup(d.code)) ===
+              'spell_definition'
+          )
+        : SPELL_DEFINITIONS,
+    [spellDefinitions]
+  );
+  const skillDefsEntries = useMemo(
+    () =>
+      spellDefinitions
+        ? spellDefinitions.filter(
+            (d) =>
+              (d.definitionGroup ?? inferSpellDefinitionGroup(d.code)) ===
+              'skill_definition'
+          )
+        : SKILL_DEFINITIONS,
+    [spellDefinitions]
+  );
+  const generalDefsEntries = useMemo(
+    () =>
+      spellDefinitions
+        ? spellDefinitions.filter(
+            (d) =>
+              (d.definitionGroup ?? inferSpellDefinitionGroup(d.code)) ===
+              'general_definition'
+          )
+        : GENERAL_DEFINITIONS,
+    [spellDefinitions]
+  );
+  const allSpellDefinitions = useMemo(
+    () => [
+      ...spellTypesEntries,
+      ...spellDefsEntries,
+      ...skillDefsEntries,
+      ...generalDefsEntries,
+    ],
+    [
+      spellTypesEntries,
+      spellDefsEntries,
+      skillDefsEntries,
+      generalDefsEntries,
+    ]
+  );
+  const standardImbues = useMemo(
+    () =>
+      imbues
+        ? imbues.filter((ins) => !ins.isCustom)
+        : IMBUE_INSCRIPTIONS,
+    [imbues]
+  );
+  const customImbues = useMemo(() => {
+    if (!isCommitteeUser) return [];
+    return imbues
+      ? imbues.filter((ins) => Boolean(ins.isCustom))
+      : CUSTOM_IMBUE_INSCRIPTIONS;
+  }, [imbues, isCommitteeUser]);
   const [subTab, setSubTab] = useState<RulesSubTab>(initialSubTab);
   const [expandedMenus, setExpandedMenus] = useState<Record<string, boolean>>(() => ({
     general:
@@ -839,13 +931,8 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
 
   const selectedSpellType = useMemo(
     () =>
-      [
-        ...SPELL_TYPES,
-        ...SPELL_DEFINITIONS,
-        ...SKILL_DEFINITIONS,
-        ...GENERAL_DEFINITIONS,
-      ].find((st) => st.id === selectedSpellTypeId) ?? null,
-    [selectedSpellTypeId]
+      allSpellDefinitions.find((st) => st.id === selectedSpellTypeId) ?? null,
+    [allSpellDefinitions, selectedSpellTypeId]
   );
 
   useEffect(() => {
@@ -1162,7 +1249,7 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
       newAlcBook as AlchemyTrackName,
       newAlcTier
     );
-    const linkedSkill = MOCK_SKILLS.find((s) => s.id === linkedSkillId);
+    const linkedSkill = skills.find((s) => s.id === linkedSkillId);
     const skillLabelNl = linkedSkill
       ? linkedSkill.nameNl
       : `${newAlcBook} ${newAlcTier}`;
@@ -1507,8 +1594,23 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
   };
 
   const selectedRuleBaseline = useMemo(
-    () => (selectedRule ? resolveProposalBaseline(selectedRule, items, revisions) : null),
-    [selectedRule, items, revisions]
+    () =>
+      selectedRule
+        ? resolveProposalBaseline(selectedRule, items, revisions, {
+            skills,
+            spellDefinitions: allSpellDefinitions,
+            imbues: [...standardImbues, ...customImbues],
+          })
+        : null,
+    [
+      selectedRule,
+      items,
+      revisions,
+      skills,
+      allSpellDefinitions,
+      standardImbues,
+      customImbues,
+    ]
   );
 
   const selectedRuleDiff = useMemo(() => {
@@ -1809,7 +1911,7 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
   };
 
   const openEditImbueModal = (
-    ins: (typeof IMBUE_INSCRIPTIONS)[number],
+    ins: ImbueInscription,
     isCustom: boolean
   ) => {
     setImbueModal({ isCustom, isNew: false, targetName: ins.name });
@@ -1826,7 +1928,7 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
   };
 
   const openDeleteImbueModal = (
-    ins: (typeof IMBUE_INSCRIPTIONS)[number],
+    ins: ImbueInscription,
     isCustom: boolean
   ) => {
     const formatted = formatImbueProposalContent({
@@ -2053,9 +2155,9 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
   const linkedRecipeSkill = useMemo(
     () =>
       linkedRecipeSkillId
-        ? MOCK_SKILLS.find((s) => s.id === linkedRecipeSkillId) ?? null
+        ? skills.find((s) => s.id === linkedRecipeSkillId) ?? null
         : null,
-    [linkedRecipeSkillId]
+    [linkedRecipeSkillId, skills]
   );
 
   useEffect(() => {
@@ -2140,10 +2242,10 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
         cmp = rankA - rankB;
       } else if (key === 'skill') {
         const skillA = a.skillId
-          ? MOCK_SKILLS.find((s) => s.id === a.skillId)?.nameNl ?? a.requiredSkill
+          ? skills.find((s) => s.id === a.skillId)?.nameNl ?? a.requiredSkill
           : a.requiredSkill;
         const skillB = b.skillId
-          ? MOCK_SKILLS.find((s) => s.id === b.skillId)?.nameNl ?? b.requiredSkill
+          ? skills.find((s) => s.id === b.skillId)?.nameNl ?? b.requiredSkill
           : b.requiredSkill;
         cmp = skillA.localeCompare(skillB, 'nl', { sensitivity: 'base' });
       } else if (key === 'inspirationCost') {
@@ -2160,7 +2262,7 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
       }
       return cmp * dir;
     });
-  }, [filteredCraftMaterials, materialSort, recipesByMaterial]);
+  }, [filteredCraftMaterials, materialSort, recipesByMaterial, skills]);
 
   const groupedCraftMaterials = useMemo(() => {
     if (materialGroupBy === 'none') return null;
@@ -2353,10 +2455,10 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
         cmp = a.name.localeCompare(b.name, 'nl', { sensitivity: 'base' });
       } else if (key === 'skill') {
         const sa = a.skillId
-          ? MOCK_SKILLS.find((s) => s.id === a.skillId)?.nameNl ?? a.requiredSkill
+          ? skills.find((s) => s.id === a.skillId)?.nameNl ?? a.requiredSkill
           : a.requiredSkill;
         const sb = b.skillId
-          ? MOCK_SKILLS.find((s) => s.id === b.skillId)?.nameNl ?? b.requiredSkill
+          ? skills.find((s) => s.id === b.skillId)?.nameNl ?? b.requiredSkill
           : b.requiredSkill;
         cmp = sa.localeCompare(sb, 'nl', { sensitivity: 'base' });
       } else if (key === 'effect') {
@@ -2367,7 +2469,7 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
       }
       return cmp * dir;
     });
-  }, [filteredCraftRecipes, craftRecipeSort]);
+  }, [filteredCraftRecipes, craftRecipeSort, skills]);
 
   const groupedCraftRecipes = useMemo(() => {
     if (craftRecipeGroupBy === 'none') return null;
@@ -2420,9 +2522,9 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
   const linkedMaterialSkill = useMemo(
     () =>
       linkedMaterialSkillId
-        ? MOCK_SKILLS.find((s) => s.id === linkedMaterialSkillId) ?? null
+        ? skills.find((s) => s.id === linkedMaterialSkillId) ?? null
         : null,
-    [linkedMaterialSkillId]
+    [linkedMaterialSkillId, skills]
   );
 
   const selectedMundaneRecipe = useMemo(
@@ -2433,9 +2535,9 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
   const linkedMundaneSkill = useMemo(
     () =>
       linkedMundaneSkillId
-        ? MOCK_SKILLS.find((s) => s.id === linkedMundaneSkillId) ?? null
+        ? skills.find((s) => s.id === linkedMundaneSkillId) ?? null
         : null,
-    [linkedMundaneSkillId]
+    [linkedMundaneSkillId, skills]
   );
 
   const selectedMaterialRecipes = useMemo(
@@ -2454,7 +2556,7 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
 
   const filteredImbues = useMemo(() => {
     const q = imbueSearch.trim().toLowerCase();
-    return IMBUE_INSCRIPTIONS.filter((ins) => {
+    return standardImbues.filter((ins) => {
       if (imbueTypeFilter !== 'All' && ins.type !== imbueTypeFilter) return false;
       if (!q) return true;
       return (
@@ -2467,14 +2569,12 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
         ins.requirementsEn.toLowerCase().includes(q)
       );
     });
-  }, [imbueSearch, imbueTypeFilter]);
-
-  const isCommitteeUser = Boolean(currentUser?.roles.includes('Committee'));
+  }, [standardImbues, imbueSearch, imbueTypeFilter]);
 
   const filteredCustomImbues = useMemo(() => {
     if (!isCommitteeUser) return [];
     const q = imbueSearch.trim().toLowerCase();
-    return CUSTOM_IMBUE_INSCRIPTIONS.filter((ins) => {
+    return customImbues.filter((ins) => {
       if (imbueTypeFilter !== 'All' && ins.type !== imbueTypeFilter) return false;
       if (!q) return true;
       return (
@@ -2487,14 +2587,14 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
         ins.requirementsEn.toLowerCase().includes(q)
       );
     });
-  }, [isCommitteeUser, imbueSearch, imbueTypeFilter]);
+  }, [isCommitteeUser, customImbues, imbueSearch, imbueTypeFilter]);
 
   const selectedImbue = useMemo(() => {
     const pool = isCommitteeUser
-      ? [...IMBUE_INSCRIPTIONS, ...CUSTOM_IMBUE_INSCRIPTIONS]
-      : IMBUE_INSCRIPTIONS;
+      ? [...standardImbues, ...customImbues]
+      : standardImbues;
     return pool.find((ins) => ins.name === selectedImbueName) ?? null;
-  }, [selectedImbueName, isCommitteeUser]);
+  }, [selectedImbueName, isCommitteeUser, standardImbues, customImbues]);
 
   const selectedImbueEffectGroups = useMemo(() => {
     if (!selectedImbue) return [];
@@ -2526,7 +2626,7 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
   const proposedCustomImbues = useMemo(() => {
     if (!isCommitteeUser) return [];
     const existingCustomCodes = new Set(
-      CUSTOM_IMBUE_INSCRIPTIONS.map((ins) => buildImbueCode(ins.name, { isCustom: true }))
+      customImbues.map((ins) => buildImbueCode(ins.name, { isCustom: true }))
     );
     return inspectableItems.filter((i) => {
       if (i.status !== 'Draft' && i.status !== 'Under Review' && i.status !== 'Approved') {
@@ -2543,13 +2643,13 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
       if (!isCustom) return false;
       const baseCode = codeUpper.endsWith('-DEL') ? codeUpper.slice(0, -4) : codeUpper;
       if (existingCustomCodes.has(baseCode)) return false;
-      const matchesExistingRow = CUSTOM_IMBUE_INSCRIPTIONS.some(
+      const matchesExistingRow = customImbues.some(
         (ins) =>
           Boolean(findSpecificRuleItem(ins.name, [i], undefined, 'imbue'))
       );
       return !matchesExistingRow;
     });
-  }, [isCommitteeUser, inspectableItems]);
+  }, [isCommitteeUser, customImbues, inspectableItems]);
 
   useEffect(() => {
     if (
@@ -2657,8 +2757,8 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
       if (key === 'name') {
         cmp = a.name.localeCompare(b.name, 'nl', { sensitivity: 'base' });
       } else if (key === 'skill') {
-        const sa = MOCK_SKILLS.find((s) => s.id === a.skillId)?.nameNl ?? a.skill;
-        const sb = MOCK_SKILLS.find((s) => s.id === b.skillId)?.nameNl ?? b.skill;
+        const sa = skills.find((s) => s.id === a.skillId)?.nameNl ?? a.skill;
+        const sb = skills.find((s) => s.id === b.skillId)?.nameNl ?? b.skill;
         cmp = sa.localeCompare(sb, 'nl', { sensitivity: 'base' });
       } else if (key === 'inspiration') {
         cmp = a.inspiration - b.inspiration;
@@ -2670,7 +2770,7 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
       }
       return cmp * dir;
     });
-  }, [filteredRecipes, alchemyRecipeSort]);
+  }, [filteredRecipes, alchemyRecipeSort, skills]);
 
   const groupedAlchemyRecipes = useMemo(() => {
     if (alchemyRecipeGroupBy === 'none') return null;
@@ -2935,6 +3035,8 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
           currentUser={currentUser}
           canPropose={canPropose}
           inspectableItems={inspectableItems}
+          skills={skills}
+          spellDefinitions={spellDefsEntries}
           alchemyRecipes={alchemyRecipes}
           craftingMaterials={craftingMaterials}
           craftingRecipes={craftingRecipes}
@@ -2948,6 +3050,8 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
           currentUser={currentUser}
           canPropose={canPropose}
           inspectableItems={inspectableItems}
+          skills={skills}
+          spellDefinitions={spellDefsEntries}
           alchemyRecipes={alchemyRecipes}
           craftingMaterials={craftingMaterials}
           craftingRecipes={craftingRecipes}
@@ -2981,12 +3085,12 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
           : 'Spreuken & Technieken';
         const sectionTitle = isDefinitions ? 'Definitions' : 'Spell Casting';
         const entries = isGeneralDefinitions
-          ? GENERAL_DEFINITIONS
+          ? generalDefsEntries
           : isSkillDefinitions
-          ? SKILL_DEFINITIONS
+          ? skillDefsEntries
           : isSpellDefinitions
-          ? SPELL_DEFINITIONS
-          : SPELL_TYPES;
+          ? spellDefsEntries
+          : spellTypesEntries;
         const codeBuilder = isGeneralDefinitions
           ? buildGeneralDefinitionCode
           : isSkillDefinitions
@@ -3759,6 +3863,8 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
           currentUser={currentUser}
           canPropose={canPropose}
           inspectableItems={inspectableItems}
+          skills={skills}
+          spellDefinitions={spellDefsEntries}
           onCreateItem={onCreateItem}
           onOpenProposal={(ruleId) => setSelectedRuleId(ruleId)}
         />
@@ -3770,6 +3876,8 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
           currentUser={currentUser}
           canPropose={canPropose}
           inspectableItems={inspectableItems}
+          skills={skills}
+          spellDefinitions={spellDefsEntries}
           onCreateItem={onCreateItem}
           onOpenProposal={(ruleId) => setSelectedRuleId(ruleId)}
         />
@@ -3781,6 +3889,8 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
           currentUser={currentUser}
           canPropose={canPropose}
           inspectableItems={inspectableItems}
+          skills={skills}
+          spellDefinitions={spellDefsEntries}
           onCreateItem={onCreateItem}
           onOpenProposal={(ruleId) => setSelectedRuleId(ruleId)}
         />
@@ -3792,6 +3902,8 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
           currentUser={currentUser}
           canPropose={canPropose}
           inspectableItems={inspectableItems}
+          skills={skills}
+          spellDefinitions={spellDefsEntries}
           onCreateItem={onCreateItem}
           onOpenProposal={(ruleId) => setSelectedRuleId(ruleId)}
         />
@@ -4864,7 +4976,7 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
             };
             const renderAlchemyRecipeRow = (rec: AlchemyRecipe) => {
               const matchedSkill =
-                MOCK_SKILLS.find((s) => s.id === rec.skillId) ?? null;
+                skills.find((s) => s.id === rec.skillId) ?? null;
               const specificRule = findSpecificRuleItem(rec.name, inspectableItems);
               const hasProposal =
                 specificRule &&
@@ -5349,7 +5461,7 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
                   <tbody className="divide-y divide-[#EBE6DF]">
                     {masterCraftEntries.map(({ material, qty }) => {
                       const matchedSkill = material.skillId
-                        ? MOCK_SKILLS.find((s) => s.id === material.skillId) ?? null
+                        ? skills.find((s) => s.id === material.skillId) ?? null
                         : null;
                       const nameEn = getMaterialNameEn(material.name);
                       return (
@@ -5470,7 +5582,7 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
             };
             const renderMaterialRow = (mat: CraftingMaterial) => {
               const matchedSkill = mat.skillId
-                ? MOCK_SKILLS.find((s) => s.id === mat.skillId) ?? null
+                ? skills.find((s) => s.id === mat.skillId) ?? null
                 : null;
               const recipeCount = recipesByMaterial[mat.name]?.length ?? 0;
               const specificRule = findSpecificRuleItem(mat.name, inspectableItems);
@@ -5927,7 +6039,7 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
             };
             const renderCraftRecipeRow = (rec: MundaneCraftRecipe) => {
               const matchedSkill = rec.skillId
-                ? MOCK_SKILLS.find((s) => s.id === rec.skillId) ?? null
+                ? skills.find((s) => s.id === rec.skillId) ?? null
                 : null;
               const specificRule = findSpecificRuleItem(
                 rec.name,
@@ -7002,7 +7114,7 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
       {subTab === 'lands' && (
         <div className="space-y-8">
           <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
-            {INITIAL_LANDS.map((land) => (
+            {lands.map((land) => (
               <div key={land.id} className="space-y-3 rounded-sm border border-[#EBE6DF] bg-white p-6">
                 <div className="flex items-start justify-between gap-2">
                   <div>
@@ -7046,7 +7158,7 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
             <div className="rounded-sm border border-[#EBE6DF] bg-white p-6">
               <h2 className="font-serif text-2xl font-semibold text-[#1C1917]">Peoples</h2>
               <div className="mt-4 divide-y divide-[#EBE6DF] text-xs">
-                {INITIAL_PEOPLES.map((ppl) => (
+                {peoples.map((ppl) => (
                   <div key={ppl.id} className="py-3">
                     <div className="flex justify-between gap-2">
                       <span className="font-semibold text-[#1C1917]">{ppl.name}</span>
@@ -7811,7 +7923,7 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
                       <tbody className="divide-y divide-[#EBE6DF]">
                         {selectedHerbRecipes.map((rec) => {
                           const matchedSkill =
-                            MOCK_SKILLS.find((s) => s.id === rec.skillId) ?? null;
+                            skills.find((s) => s.id === rec.skillId) ?? null;
                           return (
                           <tr key={rec.id}>
                             <td className="whitespace-nowrap py-2.5 pl-3.5 pr-2 font-semibold text-[#1C1917]">
@@ -7951,7 +8063,7 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
       {/* Concoction Recipe Detail Modal */}
       {selectedRecipe && (() => {
         const matchedSkill =
-          MOCK_SKILLS.find((s) => s.id === selectedRecipe.skillId) ?? null;
+          skills.find((s) => s.id === selectedRecipe.skillId) ?? null;
         const specificRule = findSpecificRuleItem(
           selectedRecipe.name,
           inspectableItems
@@ -8045,7 +8157,7 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
       {/* Material Detail Modal */}
       {selectedMaterial && (() => {
         const matchedSkill = selectedMaterial.skillId
-          ? MOCK_SKILLS.find((s) => s.id === selectedMaterial.skillId) ?? null
+          ? skills.find((s) => s.id === selectedMaterial.skillId) ?? null
           : null;
         const specificRule = findSpecificRuleItem(
           selectedMaterial.name,
@@ -8202,7 +8314,7 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
       {/* Mundane Item Crafting Detail Modal */}
       {selectedMundaneRecipe && (() => {
         const matchedSkill = selectedMundaneRecipe.skillId
-          ? MOCK_SKILLS.find((s) => s.id === selectedMundaneRecipe.skillId) ??
+          ? skills.find((s) => s.id === selectedMundaneRecipe.skillId) ??
             null
           : null;
         const specificRule = findSpecificRuleItem(
@@ -8425,8 +8537,9 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
                     type="button"
                     onClick={() => {
                       const target = selectedImbue;
-                      const isCustom = CUSTOM_IMBUE_INSCRIPTIONS.some(
-                        (c) => c.name === target.name
+                      const isCustom = Boolean(
+                        target.isCustom ??
+                          customImbues.some((c) => c.name === target.name)
                       );
                       setSelectedImbueName(null);
                       openEditImbueModal(target, isCustom);
@@ -8442,8 +8555,9 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
                     type="button"
                     onClick={() => {
                       const target = selectedImbue;
-                      const isCustom = CUSTOM_IMBUE_INSCRIPTIONS.some(
-                        (c) => c.name === target.name
+                      const isCustom = Boolean(
+                        target.isCustom ??
+                          customImbues.some((c) => c.name === target.name)
                       );
                       setSelectedImbueName(null);
                       openDeleteImbueModal(target, isCustom);

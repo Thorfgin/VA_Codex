@@ -16,7 +16,6 @@ import {
   canAccessCommitteePage,
   canAccessHistoryPage,
   hasPermission,
-  hasRole,
 } from '../types';
 import { VaCrestLogo } from './VaCrestLogo';
 
@@ -52,8 +51,7 @@ export const Navbar: React.FC<NavbarProps> = ({
   const canManageUsers = hasPermission(currentUser, 'manage_users', roleDefinitions);
   const canCommittee = canAccessCommitteePage(currentUser, roleDefinitions);
   const canHistory = canAccessHistoryPage(currentUser, roleDefinitions);
-  const canExportPdf =
-    hasRole(currentUser, 'Admin') && hasPermission(currentUser, 'export_pdf', roleDefinitions);
+  const canExportPdf = hasPermission(currentUser, 'export_pdf', roleDefinitions);
 
   const navItems: { id: NavTab; label: string }[] = [
     { id: 'dashboard', label: 'Overview' },
