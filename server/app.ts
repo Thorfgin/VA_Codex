@@ -245,13 +245,15 @@ async function requireAuthedContext(
   }
 
   await ensureSchemaAndSeed(db);
-  const user = await resolveSessionUser(req, db);
+  const [user, roleRows] = await Promise.all([
+    resolveSessionUser(req, db),
+    db.select().from(roleDefinitionsTable),
+  ]);
   if (!user) {
     res.status(401).json({ error: 'Sign in with an approved account to perform this action.' });
     return null;
   }
 
-  const roleRows = await db.select().from(roleDefinitionsTable);
   return {
     db,
     user,
@@ -762,13 +764,15 @@ export function createApp() {
 
     try {
       await ensureSchemaAndSeed(db);
-      const currentUser = await resolveSessionUser(req, db);
+      const [currentUser, roleRows] = await Promise.all([
+        resolveSessionUser(req, db),
+        db.select().from(roleDefinitionsTable),
+      ]);
       if (!currentUser) {
         res.status(401).json({ error: 'Sign in with an approved account to access rulings.' });
         return;
       }
 
-      const roleRows = await db.select().from(roleDefinitionsTable);
       const roleDefinitions = roleRows.map(mapDbRoleDef);
       if (!canAccessCommitteePage(currentUser, roleDefinitions)) {
         res.status(403).json({ error: 'Insufficient permissions to access the Committee Workbench.' });
@@ -819,13 +823,15 @@ export function createApp() {
 
     try {
       await ensureSchemaAndSeed(db);
-      const currentUser = await resolveSessionUser(req, db);
+      const [currentUser, roleRows] = await Promise.all([
+        resolveSessionUser(req, db),
+        db.select().from(roleDefinitionsTable),
+      ]);
       if (!currentUser) {
         res.status(401).json({ error: 'Sign in with an approved account to inspect this item.' });
         return;
       }
 
-      const roleRows = await db.select().from(roleDefinitionsTable);
       const roleDefinitions = roleRows.map(mapDbRoleDef);
       if (!canAccessCommitteePage(currentUser, roleDefinitions)) {
         res.status(403).json({ error: 'Insufficient permissions to inspect workbench items.' });
@@ -882,13 +888,15 @@ export function createApp() {
 
     try {
       await ensureSchemaAndSeed(db);
-      const currentUser = await resolveSessionUser(req, db);
+      const [currentUser, roleRows] = await Promise.all([
+        resolveSessionUser(req, db),
+        db.select().from(roleDefinitionsTable),
+      ]);
       if (!currentUser) {
         res.status(401).json({ error: 'Sign in with an approved account to view revision history.' });
         return;
       }
 
-      const roleRows = await db.select().from(roleDefinitionsTable);
       const roleDefinitions = roleRows.map(mapDbRoleDef);
       if (!canAccessHistoryPage(currentUser, roleDefinitions)) {
         res.status(403).json({ error: 'Insufficient permissions to access History & Audit.' });
@@ -938,13 +946,15 @@ export function createApp() {
 
     try {
       await ensureSchemaAndSeed(db);
-      const currentUser = await resolveSessionUser(req, db);
+      const [currentUser, roleRows] = await Promise.all([
+        resolveSessionUser(req, db),
+        db.select().from(roleDefinitionsTable),
+      ]);
       if (!currentUser) {
         res.status(401).json({ error: 'Sign in with an approved account to inspect revisions.' });
         return;
       }
 
-      const roleRows = await db.select().from(roleDefinitionsTable);
       const roleDefinitions = roleRows.map(mapDbRoleDef);
       if (!canAccessHistoryPage(currentUser, roleDefinitions)) {
         res.status(403).json({ error: 'Insufficient permissions to inspect revision history.' });
@@ -997,13 +1007,15 @@ export function createApp() {
 
     try {
       await ensureSchemaAndSeed(db);
-      const currentUser = await resolveSessionUser(req, db);
+      const [currentUser, roleRows] = await Promise.all([
+        resolveSessionUser(req, db),
+        db.select().from(roleDefinitionsTable),
+      ]);
       if (!currentUser) {
         res.status(401).json({ error: 'Sign in with an approved account to view ruleset changelogs.' });
         return;
       }
 
-      const roleRows = await db.select().from(roleDefinitionsTable);
       const roleDefinitions = roleRows.map(mapDbRoleDef);
       if (!canAccessHistoryPage(currentUser, roleDefinitions)) {
         res.status(403).json({ error: 'Insufficient permissions to access History & Audit.' });
@@ -2192,13 +2204,15 @@ export function createApp() {
 
     try {
       await ensureSchemaAndSeed(db);
-      const currentUser = await resolveSessionUser(req, db);
+      const [currentUser, roleRows] = await Promise.all([
+        resolveSessionUser(req, db),
+        db.select().from(roleDefinitionsTable),
+      ]);
       if (!currentUser) {
         res.status(401).json({ error: 'Sign in with an approved Admin account to view users.' });
         return;
       }
 
-      const roleRows = await db.select().from(roleDefinitionsTable);
       const roleDefinitions = roleRows.map(mapDbRoleDef);
       if (!hasPermission(currentUser, 'manage_users', roleDefinitions)) {
         res.status(403).json({ error: 'Missing manage_users permission.' });

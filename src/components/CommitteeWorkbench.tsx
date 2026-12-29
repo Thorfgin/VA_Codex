@@ -98,6 +98,10 @@ const STATUS_ORDER: Record<RuleStatus, number> = {
   Archived: 5,
 };
 
+// Persists across tab unmounts so switching Committee -> History -> Committee
+// keeps cached editions and sends includeFacets=0.
+const editionsFacetCache = new Map<string, string[]>();
+
 const ITEM_KIND_ORDER: Record<string, number> = {
   rule: 1,
   combat_call: 2,
@@ -281,9 +285,11 @@ export const CommitteeWorkbench: React.FC<CommitteeWorkbenchProps> = ({
   const [currentPage, setCurrentPage] = useState<number>(1);
 
   // Server pagination & detail state (active when dbConfigured)
+  const facetKey = `${currentUser.id}:${refreshSignal}`;
   const [serverResponse, setServerResponse] = useState<PaginatedItemsResponse | null>(null);
-  const [cachedEditions, setCachedEditions] = useState<string[] | null>(null);
-  const loadedEditionsKeyRef = useRef<string | null>(null);
+  const [cachedEditions, setCachedEditions] = useState<string[] | null>(
+    () => editionsFacetCache.get(facetKey) ?? null
+  );
   const [isLoadingPage, setIsLoadingPage] = useState(false);
   const [pageError, setPageError] = useState<string | null>(null);
 
@@ -400,8 +406,7 @@ export const CommitteeWorkbench: React.FC<CommitteeWorkbenchProps> = ({
       params.set('sortDir', sortState.direction);
     }
 
-    const facetKey = `${currentUser.id}:${refreshSignal}`;
-    const shouldFetchFacets = loadedEditionsKeyRef.current !== facetKey;
+    const shouldFetchFacets = !editionsFacetCache.has(facetKey);
     if (!shouldFetchFacets) {
       params.set('includeFacets', '0');
     }
@@ -422,8 +427,12 @@ export const CommitteeWorkbench: React.FC<CommitteeWorkbenchProps> = ({
       })
       .then((data) => {
         if (shouldFetchFacets && data.editions && data.editions.length > 0) {
-          loadedEditionsKeyRef.current = facetKey;
+          if (editionsFacetCache.size > 16) editionsFacetCache.clear();
+          editionsFacetCache.set(facetKey, data.editions);
           setCachedEditions(data.editions);
+        } else if (!shouldFetchFacets) {
+          const cached = editionsFacetCache.get(facetKey);
+          if (cached) setCachedEditions(cached);
         }
         setServerResponse(data);
         setPageError(null);

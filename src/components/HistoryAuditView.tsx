@@ -102,6 +102,10 @@ const CHANGE_TYPE_ORDER: Record<RevisionChangeType, number> = {
   Deleted: 7,
 };
 
+// Persist facet lists across tab unmounts so switching back sends includeFacets=0.
+const revFacetsCache = new Map<string, { versions: string[]; authors: string[] }>();
+const chgFacetsCache = new Map<string, string[]>();
+
 const CHANGE_BADGE: Record<RevisionChangeType, string> = {
   Created: 'border-[#16A34A]/30 bg-[#16A34A]/5 text-[#15803D]',
   Approved: 'border-[#16A34A]/30 bg-[#FAF9F7] text-[#15803D]',
@@ -217,11 +221,16 @@ export const HistoryAuditView: React.FC<HistoryAuditViewProps> = ({
 
   const hasLoadedRevInitial = useRef(false);
   const hasLoadedChgInitial = useRef(false);
-  const [cachedRevVersions, setCachedRevVersions] = useState<string[] | null>(null);
-  const [cachedRevAuthors, setCachedRevAuthors] = useState<string[] | null>(null);
-  const loadedRevFacetsKeyRef = useRef<string | null>(null);
-  const [cachedChgVersions, setCachedChgVersions] = useState<string[] | null>(null);
-  const loadedChgFacetsKeyRef = useRef<string | null>(null);
+  const facetKey = `${currentUser.id}:${refreshSignal}`;
+  const [cachedRevVersions, setCachedRevVersions] = useState<string[] | null>(
+    () => revFacetsCache.get(facetKey)?.versions ?? null
+  );
+  const [cachedRevAuthors, setCachedRevAuthors] = useState<string[] | null>(
+    () => revFacetsCache.get(facetKey)?.authors ?? null
+  );
+  const [cachedChgVersions, setCachedChgVersions] = useState<string[] | null>(
+    () => chgFacetsCache.get(facetKey) ?? null
+  );
 
   // Modals
   const [selectedRevisionId, setSelectedRevisionId] = useState<string | null>(null);
@@ -280,8 +289,7 @@ export const HistoryAuditView: React.FC<HistoryAuditViewProps> = ({
       params.set('sortDir', revSortState.direction);
     }
 
-    const facetKey = `${currentUser.id}:${refreshSignal}`;
-    const shouldFetchFacets = loadedRevFacetsKeyRef.current !== facetKey;
+    const shouldFetchFacets = !revFacetsCache.has(facetKey);
     if (!shouldFetchFacets) {
       params.set('includeFacets', '0');
     }
@@ -306,9 +314,18 @@ export const HistoryAuditView: React.FC<HistoryAuditViewProps> = ({
           shouldFetchFacets &&
           ((data.versions?.length ?? 0) > 0 || (data.authors?.length ?? 0) > 0)
         ) {
-          loadedRevFacetsKeyRef.current = facetKey;
-          if (data.versions?.length) setCachedRevVersions(data.versions);
-          if (data.authors?.length) setCachedRevAuthors(data.authors);
+          if (revFacetsCache.size > 16) revFacetsCache.clear();
+          const versions = data.versions ?? [];
+          const authors = data.authors ?? [];
+          revFacetsCache.set(facetKey, { versions, authors });
+          if (versions.length) setCachedRevVersions(versions);
+          if (authors.length) setCachedRevAuthors(authors);
+        } else if (!shouldFetchFacets) {
+          const cached = revFacetsCache.get(facetKey);
+          if (cached) {
+            if (cached.versions.length) setCachedRevVersions(cached.versions);
+            if (cached.authors.length) setCachedRevAuthors(cached.authors);
+          }
         }
         setRevServerResponse(data);
         setRevError(null);
@@ -360,8 +377,7 @@ export const HistoryAuditView: React.FC<HistoryAuditViewProps> = ({
       params.set('sortDir', chgSortState.direction);
     }
 
-    const facetKey = `${currentUser.id}:${refreshSignal}`;
-    const shouldFetchFacets = loadedChgFacetsKeyRef.current !== facetKey;
+    const shouldFetchFacets = !chgFacetsCache.has(facetKey);
     if (!shouldFetchFacets) {
       params.set('includeFacets', '0');
     }
@@ -383,8 +399,12 @@ export const HistoryAuditView: React.FC<HistoryAuditViewProps> = ({
       .then((data) => {
         hasLoadedChgInitial.current = true;
         if (shouldFetchFacets && (data.versions?.length ?? 0) > 0) {
-          loadedChgFacetsKeyRef.current = facetKey;
+          if (chgFacetsCache.size > 16) chgFacetsCache.clear();
+          chgFacetsCache.set(facetKey, data.versions);
           setCachedChgVersions(data.versions);
+        } else if (!shouldFetchFacets) {
+          const cached = chgFacetsCache.get(facetKey);
+          if (cached) setCachedChgVersions(cached);
         }
         setChgServerResponse(data);
         setChgError(null);

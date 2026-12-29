@@ -621,51 +621,30 @@ export async function queryPaginatedWorkbenchItems(
 
   const editionsSql = `
     WITH base_items AS (
-      SELECT
-        r.version_id,
-        COALESCE(rv.version, r.version_id) AS version_label
-      FROM rules r
-      LEFT JOIN ruleset_versions rv ON rv.id = r.version_id
+      SELECT id, code, 'rule'::text AS entity_type, version_id, status, created_by_id, updated_by_name FROM rules
       UNION ALL
-      SELECT
-        c.version_id,
-        COALESCE(rv.version, c.version_id) AS version_label
-      FROM combat_calls c
-      LEFT JOIN ruleset_versions rv ON rv.id = c.version_id
+      SELECT id, code, 'combat_call'::text AS entity_type, version_id, status, created_by_id, updated_by_name FROM combat_calls
       UNION ALL
-      SELECT
-        g.version_id,
-        COALESCE(rv.version, g.version_id) AS version_label
-      FROM game_signals g
-      LEFT JOIN ruleset_versions rv ON rv.id = g.version_id
+      SELECT id, code, 'game_signal'::text AS entity_type, version_id, status, created_by_id, updated_by_name FROM game_signals
       UNION ALL
-      SELECT
-        h.version_id,
-        COALESCE(rv.version, h.version_id) AS version_label
-      FROM herbs h
-      LEFT JOIN ruleset_versions rv ON rv.id = h.version_id
+      SELECT id, code, 'herb'::text AS entity_type, version_id, status, created_by_id, updated_by_name FROM herbs
       UNION ALL
-      SELECT
-        ar.version_id,
-        COALESCE(rv.version, ar.version_id) AS version_label
-      FROM alchemy_recipes ar
-      LEFT JOIN ruleset_versions rv ON rv.id = ar.version_id
+      SELECT id, code, 'alchemy_recipe'::text AS entity_type, version_id, status, created_by_id, updated_by_name FROM alchemy_recipes
       UNION ALL
-      SELECT
-        cm.version_id,
-        COALESCE(rv.version, cm.version_id) AS version_label
-      FROM crafting_materials cm
-      LEFT JOIN ruleset_versions rv ON rv.id = cm.version_id
+      SELECT id, code, 'crafting_material'::text AS entity_type, version_id, status, created_by_id, updated_by_name FROM crafting_materials
       UNION ALL
-      SELECT
-        cr.version_id,
-        COALESCE(rv.version, cr.version_id) AS version_label
-      FROM crafting_recipes cr
-      LEFT JOIN ruleset_versions rv ON rv.id = cr.version_id
+      SELECT id, code, 'crafting_recipe'::text AS entity_type, version_id, status, created_by_id, updated_by_name FROM crafting_recipes
+    ),
+    visible_versions AS (
+      SELECT DISTINCT u.version_id
+      FROM base_items u
+      ${visibilityWhere}
     )
-    SELECT DISTINCT version_label
-    FROM base_items
-    WHERE version_label IS NOT NULL AND version_label <> ''
+    SELECT DISTINCT COALESCE(rv.version, vv.version_id) AS version_label
+    FROM visible_versions vv
+    LEFT JOIN ruleset_versions rv ON rv.id = vv.version_id
+    WHERE COALESCE(rv.version, vv.version_id) IS NOT NULL
+      AND COALESCE(rv.version, vv.version_id) <> ''
     ORDER BY version_label ASC
   `;
 

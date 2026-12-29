@@ -75,6 +75,8 @@ const CANONICAL_CATEGORIES = [
   },
 ];
 
+const SCHEMA_SEED_VERSION = '2026-12-29-perf-v1';
+
 interface MaintenanceState {
   activeCount: number;
   message: string | null;
@@ -685,7 +687,7 @@ async function runSchemaAndSeed(db: CodexDatabase): Promise<void> {
     );
   `);
 
-  // Widen entity_type CHECK constraints on pre-existing DBs so all domain tables are accepted
+  // Widen entity_type CHECK constraints on pre-existing DBs only when needed
   await pool.query(`
     DO $$
     DECLARE
@@ -693,18 +695,26 @@ async function runSchemaAndSeed(db: CodexDatabase): Promise<void> {
       con RECORD;
     BEGIN
       FOREACH tbl IN ARRAY ARRAY['entity_tags', 'review_votes', 'committee_comments', 'item_revisions'] LOOP
-        FOR con IN
-          SELECT conname FROM pg_constraint
+        IF NOT EXISTS (
+          SELECT 1 FROM pg_constraint
           WHERE conrelid = ('public.' || tbl)::regclass
             AND contype = 'c'
             AND pg_get_constraintdef(oid) LIKE '%entity_type%'
-        LOOP
-          EXECUTE format('ALTER TABLE public.%I DROP CONSTRAINT %I', tbl, con.conname);
-        END LOOP;
-        EXECUTE format(
-          'ALTER TABLE public.%I ADD CONSTRAINT %I CHECK (entity_type IN (''rule'', ''combat_call'', ''game_signal'', ''herb'', ''alchemy_recipe'', ''crafting_material'', ''crafting_recipe''))',
-          tbl, tbl || '_entity_type_check'
-        );
+            AND pg_get_constraintdef(oid) LIKE '%crafting_recipe%'
+        ) THEN
+          FOR con IN
+            SELECT conname FROM pg_constraint
+            WHERE conrelid = ('public.' || tbl)::regclass
+              AND contype = 'c'
+              AND pg_get_constraintdef(oid) LIKE '%entity_type%'
+          LOOP
+            EXECUTE format('ALTER TABLE public.%I DROP CONSTRAINT %I', tbl, con.conname);
+          END LOOP;
+          EXECUTE format(
+            'ALTER TABLE public.%I ADD CONSTRAINT %I CHECK (entity_type IN (''rule'', ''combat_call'', ''game_signal'', ''herb'', ''alchemy_recipe'', ''crafting_material'', ''crafting_recipe''))',
+            tbl, tbl || '_entity_type_check'
+          );
+        END IF;
       END LOOP;
     END $$;
   `);
@@ -1198,6 +1208,25 @@ async function runSchemaAndSeed(db: CodexDatabase): Promise<void> {
       await pool.query(`DROP TABLE IF EXISTS ruleset_items`);
     }
   }
+
+  // Stamp schema & seed completion so cold serverless instances skip DDL/seed checks in 1 query
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS public.codex_meta (
+      key TEXT PRIMARY KEY,
+      value TEXT NOT NULL,
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+  `);
+  await pool.query(
+    `
+      INSERT INTO public.codex_meta (key, value, updated_at)
+      VALUES ('schema_seed_version', $1, NOW())
+      ON CONFLICT (key) DO UPDATE
+      SET value = EXCLUDED.value,
+          updated_at = NOW();
+    `,
+    [SCHEMA_SEED_VERSION]
+  );
 }
 
 async function seedMissingDomainCanon(db: CodexDatabase): Promise<{
@@ -1206,9 +1235,33 @@ async function seedMissingDomainCanon(db: CodexDatabase): Promise<{
 }> {
   let itemsAdded = 0;
 
-  const [{ value: ruleCnt }] = await db.select({ value: count() }).from(rulesTable);
-  const [{ value: callCnt }] = await db.select({ value: count() }).from(combatCallsTable);
-  const [{ value: sigCnt }] = await db.select({ value: count() }).from(gameSignalsTable);
+  const [
+    [{ value: ruleCnt }],
+    [{ value: callCnt }],
+    [{ value: sigCnt }],
+    allVersions,
+    allRuleRows,
+  ] = await Promise.all([
+    db.select({ value: count() }).from(rulesTable),
+    db.select({ value: count() }).from(combatCallsTable),
+    db.select({ value: count() }).from(gameSignalsTable),
+    db.select().from(rulesetVersionsTable),
+    db.select().from(rulesTable),
+  ]);
+
+  const versionIdCache = new Map<string, string>();
+  for (const v of allVersions) {
+    versionIdCache.set(v.id.toLowerCase(), v.id);
+    versionIdCache.set(v.version.toLowerCase(), v.id);
+  }
+  const getVersionId = async (label: string): Promise<string> => {
+    const key = label.trim().toLowerCase();
+    const cached = versionIdCache.get(key);
+    if (cached) return cached;
+    const resolved = await resolveVersionId(db, label);
+    versionIdCache.set(key, resolved);
+    return resolved;
+  };
 
   const callSeeds = buildCombatCallSeeds();
   const signalSeeds = buildGameSignalSeeds();
@@ -1220,7 +1273,7 @@ async function seedMissingDomainCanon(db: CodexDatabase): Promise<{
     let idx = 0;
     for (const item of INITIAL_RULES_ITEMS) {
       idx += 1;
-      const versionId = await resolveVersionId(db, item.version);
+      const versionId = await getVersionId(item.version);
       const entityType = inferEntityType(item.code, item.itemKind);
       const updatedAt = parseTimestampOrNow(item.updatedAt);
 
@@ -1318,7 +1371,7 @@ async function seedMissingDomainCanon(db: CodexDatabase): Promise<{
   );
 
   for (const seed of callSeeds) {
-    const versionId = await resolveVersionId(db, seed.version);
+    const versionId = await getVersionId(seed.version);
     const k = `${seed.code.trim().toLowerCase()}::${versionId}`;
     if (existingCallIds.has(seed.id) || existingCallKeys.has(k)) continue;
     await db
@@ -1361,7 +1414,7 @@ async function seedMissingDomainCanon(db: CodexDatabase): Promise<{
   );
 
   for (const seed of signalSeeds) {
-    const versionId = await resolveVersionId(db, seed.version);
+    const versionId = await getVersionId(seed.version);
     const k = `${seed.code.trim().toLowerCase()}::${versionId}`;
     if (existingSigIds.has(seed.id) || existingSigKeys.has(k)) continue;
     await db
@@ -1391,8 +1444,7 @@ async function seedMissingDomainCanon(db: CodexDatabase): Promise<{
   const herbSeeds = buildHerbSeeds();
   const herbSeedByCode = new Map(herbSeeds.map((h) => [h.code.toLowerCase(), h]));
 
-  const rulesWithHerbs = await db.select().from(rulesTable);
-  for (const r of rulesWithHerbs) {
+  for (const r of allRuleRows) {
     const upper = r.code.trim().toUpperCase();
     const isHerbRow =
       (upper.startsWith('VA-HERB-') || upper.startsWith('VA-HRB-')) && !upper.endsWith('-DEL');
@@ -1455,7 +1507,7 @@ async function seedMissingDomainCanon(db: CodexDatabase): Promise<{
   );
 
   for (const seed of herbSeeds) {
-    const versionId = await resolveVersionId(db, seed.version);
+    const versionId = await getVersionId(seed.version);
     const k = `${seed.code.trim().toLowerCase()}::${versionId}`;
     if (existingHerbIds.has(seed.id) || existingHerbKeys.has(k)) continue;
     await db
@@ -1488,8 +1540,7 @@ async function seedMissingDomainCanon(db: CodexDatabase): Promise<{
   const recipeSeeds = buildAlchemyRecipeSeeds();
   const recipeSeedByCode = new Map(recipeSeeds.map((r) => [r.code.toLowerCase(), r]));
 
-  const rulesWithRecipes = await db.select().from(rulesTable);
-  for (const r of rulesWithRecipes) {
+  for (const r of allRuleRows) {
     const upper = r.code.trim().toUpperCase();
     const isRecipeRow =
       upper.startsWith('VA-ALC-') &&
@@ -1568,7 +1619,7 @@ async function seedMissingDomainCanon(db: CodexDatabase): Promise<{
   );
 
   for (const seed of recipeSeeds) {
-    const versionId = await resolveVersionId(db, seed.version);
+    const versionId = await getVersionId(seed.version);
     const k = `${seed.code.trim().toLowerCase()}::${versionId}`;
     if (existingRecipeIds.has(seed.id) || existingRecipeKeys.has(k)) continue;
     await db
@@ -1603,8 +1654,7 @@ async function seedMissingDomainCanon(db: CodexDatabase): Promise<{
   const materialSeeds = buildCraftingMaterialSeeds();
   const materialSeedByCode = new Map(materialSeeds.map((m) => [m.code.toLowerCase(), m]));
 
-  const rulesWithMaterials = await db.select().from(rulesTable);
-  for (const r of rulesWithMaterials) {
+  for (const r of allRuleRows) {
     const upper = r.code.trim().toUpperCase();
     const isMaterialRow = upper.startsWith('VA-MAT-') && !upper.endsWith('-DEL');
     if (!isMaterialRow) continue;
@@ -1681,7 +1731,7 @@ async function seedMissingDomainCanon(db: CodexDatabase): Promise<{
   );
 
   for (const seed of materialSeeds) {
-    const versionId = await resolveVersionId(db, seed.version);
+    const versionId = await getVersionId(seed.version);
     const k = `${seed.code.trim().toLowerCase()}::${versionId}`;
     if (existingMaterialIds.has(seed.id) || existingMaterialKeys.has(k)) continue;
     await db
@@ -1718,8 +1768,7 @@ async function seedMissingDomainCanon(db: CodexDatabase): Promise<{
     craftingRecipeSeeds.map((r) => [r.code.toLowerCase(), r])
   );
 
-  const rulesWithCraftingRecipes = await db.select().from(rulesTable);
-  for (const r of rulesWithCraftingRecipes) {
+  for (const r of allRuleRows) {
     const upper = r.code.trim().toUpperCase();
     const isCraftingRecipeRow = upper.startsWith('VA-MCR-') && !upper.endsWith('-DEL');
     if (!isCraftingRecipeRow) continue;
@@ -1794,7 +1843,7 @@ async function seedMissingDomainCanon(db: CodexDatabase): Promise<{
   );
 
   for (const seed of craftingRecipeSeeds) {
-    const versionId = await resolveVersionId(db, seed.version);
+    const versionId = await getVersionId(seed.version);
     const k = `${seed.code.trim().toLowerCase()}::${versionId}`;
     if (existingCraftingRecipeIds.has(seed.id) || existingCraftingRecipeKeys.has(k)) continue;
     await db
@@ -1832,7 +1881,7 @@ async function seedMissingDomainCanon(db: CodexDatabase): Promise<{
       (await db.select({ id: usersTable.id }).from(usersTable)).map((u) => u.id)
     );
     for (const rev of INITIAL_ITEM_REVISIONS) {
-      const versionId = await resolveVersionId(db, rev.rulesetVersion);
+      const versionId = await getVersionId(rev.rulesetVersion);
       await db
         .insert(itemRevisionsTable)
         .values({
@@ -1907,7 +1956,7 @@ async function seedMissingDomainCanon(db: CodexDatabase): Promise<{
     .from(rulesetChangelogsTable);
   if (changelogCount === 0 && INITIAL_RULESET_CHANGELOGS.length > 0) {
     for (const log of INITIAL_RULESET_CHANGELOGS) {
-      const versionId = await resolveVersionId(db, log.rulesetVersion);
+      const versionId = await getVersionId(log.rulesetVersion);
       const inserted = await db
         .insert(rulesetChangelogsTable)
         .values({
@@ -1927,10 +1976,7 @@ async function seedMissingDomainCanon(db: CodexDatabase): Promise<{
   }
 
   // Ensure any Combat Call in rules table gets its proper entity/tags (no duplicates)
-  const ruleWithCallCode = await db
-    .select({ id: rulesTable.id, code: rulesTable.code })
-    .from(rulesTable);
-  for (const r of ruleWithCallCode) {
+  for (const r of allRuleRows) {
     if (r.code.toUpperCase() === 'VA-CALL-SHATTER') {
       // Keep clean if already migrated in legacy path
       const existing = await db
@@ -2118,10 +2164,26 @@ export async function syncMissingBundledCanon(db: CodexDatabase): Promise<{
 
 export async function ensureSchemaAndSeed(db: CodexDatabase): Promise<void> {
   if (!globalInit.__codexSchemaInitPromise) {
-    globalInit.__codexSchemaInitPromise = withMaintenance(
-      'Database updates are currently running. This page will reload automatically when ready.',
-      () => runSchemaAndSeed(db)
-    ).catch((err) => {
+    globalInit.__codexSchemaInitPromise = (async () => {
+      const pool = getPool();
+      if (pool) {
+        try {
+          const stampRes = await pool.query<{ value: string }>(
+            `SELECT value FROM public.codex_meta WHERE key = 'schema_seed_version'`
+          );
+          if (stampRes.rows[0]?.value === SCHEMA_SEED_VERSION) {
+            return;
+          }
+        } catch {
+          // Table doesn't exist yet or needs initialization — run full schema & seed check below
+        }
+      }
+
+      await withMaintenance(
+        'Database updates are currently running. This page will reload automatically when ready.',
+        () => runSchemaAndSeed(db)
+      );
+    })().catch((err) => {
       globalInit.__codexSchemaInitPromise = undefined;
       throw err;
     });
