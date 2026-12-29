@@ -1158,6 +1158,8 @@ async function runSchemaAndSeed(db: CodexDatabase): Promise<void> {
       ON public.entity_tags (tag_id);
     CREATE INDEX IF NOT EXISTS committee_comments_entity_idx
       ON public.committee_comments (entity_type, entity_id);
+    CREATE INDEX IF NOT EXISTS review_votes_entity_idx
+      ON public.review_votes (entity_type, entity_id, vote);
     CREATE INDEX IF NOT EXISTS item_revisions_entity_idx
       ON public.item_revisions (entity_type, entity_id);
     CREATE INDEX IF NOT EXISTS item_revisions_entity_change_idx
