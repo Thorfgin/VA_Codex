@@ -722,6 +722,8 @@ export interface ImbueInscription {
   effectEn: string;
   requirementsNl: string;
   requirementsEn: string;
+  callId?: string | null;
+  categoryGroupDefId?: string | null;
 }
 
 export type CanonImportMode = 'additive' | 'upsert';
@@ -974,6 +976,8 @@ export interface ImbueSnapshot {
   effectEn: string;
   requirementsNl: string;
   requirementsEn: string;
+  callId?: string | null;
+  categoryGroupDefId?: string | null;
   category: RuleCategory;
   version: string;
   sectionRef?: string;

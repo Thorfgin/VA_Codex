@@ -3,6 +3,7 @@ export type SpellDefinitionGroup =
   | 'spell_definition'
   | 'general_definition'
   | 'skill_definition'
+  | 'imbue_definition'
   | (string & {});
 
 export interface SpellTypeEntry {
@@ -54,7 +55,17 @@ export function buildGeneralDefinitionCode(
   return `VA-GENDEF-${slug}${isDeletion ? '-DEL' : ''}`;
 }
 
+export function buildImbueDefinitionCode(
+  name: string,
+  isDeletion = false,
+  _ruleCategory?: string
+): string {
+  const slug = name.replace(/[^A-Za-z0-9]/g, '').toUpperCase().slice(0, 16);
+  return `VA-IMBDEF-${slug}${isDeletion ? '-DEL' : ''}`;
+}
+
 export const GENERAL_DEFINITIONS: SpellTypeEntry[] = [];
+export const IMBUE_DEFINITIONS: SpellTypeEntry[] = [];
 
 /**
  * General Spell Casting rules (Spell Casting subcategory).

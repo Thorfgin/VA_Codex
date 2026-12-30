@@ -58,6 +58,17 @@ export const INITIAL_DEFINITION_PAGES: DefinitionPageEntry[] = [
     codePrefix: 'VA-SPT',
     sortOrder: 4,
   },
+  {
+    slug: 'imbues-definitions',
+    definitionGroup: 'imbue_definition',
+    categorySlug: 'Ambacht & Imbues',
+    titleNl: 'Imbue Definities',
+    titleEn: 'Imbue Definitions',
+    subtitleNl: 'Definities en effectgroepen (category groupings) voor imbue-inscripties.',
+    subtitleEn: 'Definitions and category groupings referenced by imbue inscriptions.',
+    codePrefix: 'VA-IMBDEF',
+    sortOrder: 5,
+  },
 ];
 
 export function definitionGroupToPageSlug(group?: string | null): string {
@@ -70,6 +81,8 @@ export function definitionGroupToPageSlug(group?: string | null): string {
       return 'spells-types';
     case 'spell_definition':
       return 'spells-definitions';
+    case 'imbue_definition':
+      return 'imbues-definitions';
     default: {
       const clean = (group ?? '')
         .trim()
@@ -91,6 +104,8 @@ export function pageSlugToDefinitionGroup(slug?: string | null): SpellDefinition
       return 'spell_casting';
     case 'spells-definitions':
       return 'spell_definition';
+    case 'imbues-definitions':
+      return 'imbue_definition';
     default: {
       const clean = (slug ?? '')
         .trim()
@@ -105,6 +120,7 @@ export function pageSlugToDefinitionGroup(slug?: string | null): SpellDefinition
 export function resolveDefinitionCategorySlug(group?: string | null): RuleCategory {
   if (group === 'general_definition' || group === 'general-definitions') return 'Spelregels';
   if (group === 'skill_definition' || group === 'skills-definitions') return 'Vaardigheden';
+  if (group === 'imbue_definition' || group === 'imbues-definitions') return 'Ambacht & Imbues';
   return 'Spreuken & Technieken';
 }
 
@@ -120,11 +136,13 @@ export function inferDefinitionPageSlug(
   if (upper.startsWith('VA-SPT-')) return 'spells-types';
   if (upper.startsWith('VA-GENDEF-')) return 'general-definitions';
   if (upper.startsWith('VA-SKDEF-')) return 'skills-definitions';
+  if (upper.startsWith('VA-IMBDEF-')) return 'imbues-definitions';
   if (upper.startsWith('VA-DEF-')) return 'spells-definitions';
 
   const book = (sectionRef ?? '').toLowerCase();
   if (book.includes('spell casting')) return 'spells-types';
   if (book.includes('general definition')) return 'general-definitions';
   if (book.includes('skill definition')) return 'skills-definitions';
+  if (book.includes('imbue definition')) return 'imbues-definitions';
   return 'spells-definitions';
 }

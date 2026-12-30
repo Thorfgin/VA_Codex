@@ -941,6 +941,8 @@ export function parseImbueMetaFromText(
     requirementsNl: string;
     requirementsEn: string;
     isCustom: boolean;
+    callId: string | null;
+    categoryGroupDefId: string | null;
   }>
 ): {
   name: string;
@@ -952,6 +954,8 @@ export function parseImbueMetaFromText(
   requirementsNl: string;
   requirementsEn: string;
   isCustom: boolean;
+  callRef: string | null;
+  categoryGroupRef: string | null;
 } {
   const upperCode = code.trim().toUpperCase();
   const isCustom =
@@ -965,6 +969,12 @@ export function parseImbueMetaFromText(
   const costMatch =
     contentNl.match(/^(?:Imbue-kosten|Imbue cost):\s*(.+)$/im) ??
     contentEn.match(/^(?:Imbue cost|Imbue-kosten):\s*(.+)$/im);
+  const callMatch =
+    contentNl.match(/^(?:Gekoppelde Call|Linked Call|Call):\s*(.+)$/im) ??
+    contentEn.match(/^(?:Linked Call|Call|Gekoppelde Call):\s*(.+)$/im);
+  const groupMatch =
+    contentNl.match(/^(?:Categoriegroep|Imbue Category Group|Category Group):\s*(.+)$/im) ??
+    contentEn.match(/^(?:Imbue Category Group|Category Group|Categoriegroep):\s*(.+)$/im);
 
   const effectNlMatch = contentNl.match(/(?:^|\n)Effect:\s*\n?([\s\S]*?)(?:\n{1,2}(?:Vereisten|Requirements):|$)/i);
   const effectEnMatch = contentEn.match(/(?:^|\n)Effect:\s*\n?([\s\S]*?)(?:\n{1,2}(?:Requirements|Vereisten):|$)/i);
@@ -977,6 +987,9 @@ export function parseImbueMetaFromText(
   const effectNl = effectNlMatch?.[1]?.trim() || fallback?.effectNl || contentNl.trim();
   const effectEn = effectEnMatch?.[1]?.trim() || fallback?.effectEn || contentEn.trim() || effectNl;
 
+  const rawCallRef = callMatch?.[1]?.trim() || null;
+  const rawGroupRef = groupMatch?.[1]?.trim() || null;
+
   return {
     name: nameNlMatch?.[1]?.trim() || cleanTitleNl || 'Imbue',
     nameEn: nameEnMatch?.[1]?.trim() || cleanTitleEn || nameNlMatch?.[1]?.trim() || cleanTitleNl || 'Imbue',
@@ -987,6 +1000,8 @@ export function parseImbueMetaFromText(
     requirementsNl: reqNlMatch?.[1]?.trim() ?? fallback?.requirementsNl ?? '',
     requirementsEn: reqEnMatch?.[1]?.trim() ?? fallback?.requirementsEn ?? reqNlMatch?.[1]?.trim() ?? '',
     isCustom,
+    callRef: rawCallRef === 'none' || rawCallRef === '-' ? null : rawCallRef,
+    categoryGroupRef: rawGroupRef === 'none' || rawGroupRef === '-' ? null : rawGroupRef,
   };
 }
 
@@ -2124,6 +2139,8 @@ export async function loadDomainCatalog(db: CodexDatabase): Promise<LoadedDomain
       effectEn: row.effectEn,
       requirementsNl: row.requirementsNl,
       requirementsEn: row.requirementsEn,
+      callId: row.callId ?? null,
+      categoryGroupDefId: row.categoryGroupDefId ?? null,
     }));
 
   const lands: LandInfo[] = sortedLands

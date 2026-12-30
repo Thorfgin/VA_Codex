@@ -156,7 +156,8 @@ export function inferEntityType(
     (upper.startsWith('VA-SPT-') ||
       upper.startsWith('VA-DEF-') ||
       upper.startsWith('VA-GENDEF-') ||
-      upper.startsWith('VA-SKDEF-')) &&
+      upper.startsWith('VA-SKDEF-') ||
+      upper.startsWith('VA-IMBDEF-')) &&
     !upper.endsWith('-DEL')
   ) {
     return 'spell_definition';
@@ -178,6 +179,7 @@ export function inferEntityType(
     !upper.includes('-REORDER-') &&
     (upper.startsWith('VA-SKPT-HDR-') ||
       upper.startsWith('VA-SKPT-PAR-') ||
+      upper.startsWith('VA-IMB-DOC-') ||
       upper.startsWith('VA-BLK-') ||
       upper.startsWith('VA-DOC-'))
   ) {

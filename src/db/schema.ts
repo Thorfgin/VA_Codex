@@ -547,6 +547,12 @@ export const imbuesTable = pgTable('imbues', {
   requirementsNl: text('requirements_nl').notNull().default(''),
   requirementsEn: text('requirements_en').notNull().default(''),
   isCustom: boolean('is_custom').notNull().default(false),
+  callId: text('call_id').references(() => combatCallsTable.id, {
+    onDelete: 'set null',
+  }),
+  categoryGroupDefId: text('category_group_def_id').references(() => definitionsTable.id, {
+    onDelete: 'set null',
+  }),
   categorySlug: text('category_slug')
     .notNull()
     .references(() => ruleCategoriesTable.slug, { onDelete: 'restrict' }),

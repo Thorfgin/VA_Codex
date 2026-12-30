@@ -117,7 +117,7 @@ const CANONICAL_CATEGORIES = [
   },
 ];
 
-const SCHEMA_SEED_VERSION = '2026-12-30-definition-pages-v1';
+const SCHEMA_SEED_VERSION = '2026-12-30-imbues-rework-v1';
 
 interface MaintenanceState {
   activeCount: number;
@@ -945,6 +945,8 @@ async function runSchemaAndSeed(db: CodexDatabase): Promise<void> {
       requirements_nl TEXT NOT NULL DEFAULT '',
       requirements_en TEXT NOT NULL DEFAULT '',
       is_custom BOOLEAN NOT NULL DEFAULT FALSE,
+      call_id TEXT REFERENCES combat_calls(id) ON DELETE SET NULL,
+      category_group_def_id TEXT REFERENCES definitions(id) ON DELETE SET NULL,
       category_slug TEXT NOT NULL REFERENCES rule_categories(slug) ON DELETE RESTRICT,
       version_id TEXT NOT NULL REFERENCES ruleset_versions(id) ON DELETE RESTRICT,
       section_ref TEXT,
@@ -957,10 +959,18 @@ async function runSchemaAndSeed(db: CodexDatabase): Promise<void> {
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
       updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
+    ALTER TABLE imbues
+      ADD COLUMN IF NOT EXISTS call_id TEXT REFERENCES combat_calls(id) ON DELETE SET NULL;
+    ALTER TABLE imbues
+      ADD COLUMN IF NOT EXISTS category_group_def_id TEXT REFERENCES definitions(id) ON DELETE SET NULL;
     CREATE UNIQUE INDEX IF NOT EXISTS imbues_code_version_uidx
       ON imbues (lower(code), version_id);
     CREATE INDEX IF NOT EXISTS imbues_custom_idx
       ON imbues (is_custom);
+    CREATE INDEX IF NOT EXISTS imbues_call_id_idx
+      ON imbues (call_id);
+    CREATE INDEX IF NOT EXISTS imbues_category_group_def_id_idx
+      ON imbues (category_group_def_id);
 
     CREATE TABLE IF NOT EXISTS lands (
       id TEXT PRIMARY KEY,
@@ -2445,7 +2455,8 @@ async function seedMissingDomainCanon(db: CodexDatabase): Promise<{
       (upper.startsWith('VA-SPT-') ||
         upper.startsWith('VA-DEF-') ||
         upper.startsWith('VA-GENDEF-') ||
-        upper.startsWith('VA-SKDEF-')) &&
+        upper.startsWith('VA-SKDEF-') ||
+        upper.startsWith('VA-IMBDEF-')) &&
       !upper.endsWith('-DEL');
     if (!isSpellDefRow) continue;
 

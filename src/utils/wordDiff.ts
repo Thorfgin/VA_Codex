@@ -18,10 +18,12 @@ import {
 import { buildImbueCode, formatImbueProposalContent } from './imbues';
 import {
   GENERAL_DEFINITIONS,
+  IMBUE_DEFINITIONS,
   SPELL_DEFINITIONS,
   SPELL_TYPES,
   SpellTypeEntry,
   buildGeneralDefinitionCode,
+  buildImbueDefinitionCode,
   buildSpellDefinitionCode,
   buildSpellTypeCode,
 } from '../data/spellTypes';
@@ -223,6 +225,13 @@ export function resolveProposalBaseline(
             (d.definitionGroup ?? inferSpellDefinitionGroup(d.code)) === 'general_definition'
         )
       : GENERAL_DEFINITIONS;
+  const imbueDefsPool =
+    allDefinitionsPool.length > 0
+      ? allDefinitionsPool.filter(
+          (d) =>
+            (d.definitionGroup ?? inferSpellDefinitionGroup(d.code)) === 'imbue_definition'
+        )
+      : IMBUE_DEFINITIONS;
   const imbuesPool =
     domainData?.imbues && domainData.imbues.length > 0
       ? domainData.imbues
@@ -493,6 +502,25 @@ export function resolveProposalBaseline(
       return {
         beforeNl: generalDef.descriptionNl,
         beforeEn: generalDef.descriptionEn,
+      };
+    }
+  }
+
+  // 9d. Check matching Imbue Definition entry (ignore VA-IMBDEF-NEW- proposals)
+  if (baseCode.startsWith('VA-IMBDEF-') && !baseCode.startsWith('VA-IMBDEF-NEW-')) {
+    const imbueDef =
+      imbueDefsPool.find(
+        (st) =>
+          buildImbueDefinitionCode(st.name, false, st.ruleCategory) === baseCode
+      ) ??
+      imbueDefsPool.find((st) =>
+        item.tags.some((t) => t.toLowerCase() === st.name.toLowerCase())
+      ) ??
+      null;
+    if (imbueDef) {
+      return {
+        beforeNl: imbueDef.descriptionNl,
+        beforeEn: imbueDef.descriptionEn,
       };
     }
   }

@@ -42,6 +42,8 @@ export function formatImbueProposalContent(params: {
   requirementsNl: string;
   requirementsEn: string;
   isCustom?: boolean;
+  callLabel?: string | null;
+  categoryGroupLabel?: string | null;
 }): { contentNl: string; contentEn: string } {
   const {
     name,
@@ -53,18 +55,24 @@ export function formatImbueProposalContent(params: {
     requirementsNl,
     requirementsEn,
     isCustom,
+    callLabel,
+    categoryGroupLabel,
   } = params;
 
   const headerNl = [
     `${isCustom ? 'Custom Inscriptie' : 'Inscriptie'}: ${name}`,
     `Type: ${type}`,
     `Imbue-kosten: ${costText}`,
+    ...(callLabel ? [`Call: ${callLabel}`] : []),
+    ...(categoryGroupLabel ? [`Categoriegroep: ${categoryGroupLabel}`] : []),
   ].join('\n');
 
   const headerEn = [
     `${isCustom ? 'Custom Inscription' : 'Inscription'}: ${nameEn?.trim() || name}`,
     `Type: ${type}`,
     `Imbue cost: ${costText}`,
+    ...(callLabel ? [`Call: ${callLabel}`] : []),
+    ...(categoryGroupLabel ? [`Category Group: ${categoryGroupLabel}`] : []),
   ].join('\n');
 
   const contentNl = `${headerNl}\n\nEffect:\n${effectNl.trim()}\n\nVereisten:\n${

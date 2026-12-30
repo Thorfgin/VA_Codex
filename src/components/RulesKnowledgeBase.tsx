@@ -43,10 +43,12 @@ import {
 } from '../utils/paragraphMarkup';
 import {
   GENERAL_DEFINITIONS,
+  IMBUE_DEFINITIONS,
   SPELL_DEFINITIONS,
   SPELL_TYPES,
   SpellTypeEntry,
   buildGeneralDefinitionCode,
+  buildImbueDefinitionCode,
   buildSpellDefinitionCode,
   buildSpellTypeCode,
 } from '../data/spellTypes';
@@ -129,7 +131,6 @@ import {
   CRAFTING_MATERIALS,
   GAME_SIGNALS,
   HERBS_DATA,
-  IMBUE_EFFECT_GROUPS,
   IMBUE_INSCRIPTIONS,
   CUSTOM_IMBUE_INSCRIPTIONS,
   INITIAL_LANDS,
@@ -158,6 +159,10 @@ export type RulesSubTab =
   | 'alchemy'
   | 'crafting'
   | 'imbues'
+  | 'imbues-howto'
+  | 'imbues-definitions'
+  | 'imbues-basic'
+  | 'imbues-custom'
   | 'lands';
 
 interface RulesKnowledgeBaseProps {
@@ -290,7 +295,17 @@ const SUB_TAB_GROUPS: SubTabGroup[] = [
     items: [
       { id: 'alchemy', label: 'Alchemy & Herbs', icon: FlaskConical },
       { id: 'crafting', label: 'Crafting', icon: Hammer },
-      { id: 'imbues', label: 'Imbues', icon: Gem },
+      {
+        id: 'imbues',
+        label: 'Imbues',
+        icon: Gem,
+        children: [
+          { id: 'imbues-howto', label: 'How to...' },
+          { id: 'imbues-definitions', label: 'Definitions' },
+          { id: 'imbues-basic', label: 'Basic Imbues' },
+          { id: 'imbues-custom', label: 'Custom Imbues' },
+        ],
+      },
     ],
   },
   {
@@ -815,18 +830,32 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
         : GENERAL_DEFINITIONS,
     [spellDefinitions]
   );
+  const imbueDefsEntries = useMemo(
+    () =>
+      spellDefinitions
+        ? spellDefinitions.filter(
+            (d) =>
+              d.pageSlug === 'imbues-definitions' ||
+              (d.definitionGroup ?? inferSpellDefinitionGroup(d.code)) ===
+                'imbue_definition'
+          )
+        : IMBUE_DEFINITIONS,
+    [spellDefinitions]
+  );
   const allSpellDefinitions = useMemo(
     () => [
       ...spellTypesEntries,
       ...spellDefsEntries,
       ...skillDefsEntries,
       ...generalDefsEntries,
+      ...imbueDefsEntries,
     ],
     [
       spellTypesEntries,
       spellDefsEntries,
       skillDefsEntries,
       generalDefsEntries,
+      imbueDefsEntries,
     ]
   );
   const standardImbues = useMemo(
@@ -861,6 +890,12 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
       initialSubTab === 'spells-extra' ||
       initialSubTab === 'techniques-basic' ||
       initialSubTab === 'techniques-extra',
+    imbues:
+      initialSubTab === 'imbues' ||
+      initialSubTab === 'imbues-howto' ||
+      initialSubTab === 'imbues-definitions' ||
+      initialSubTab === 'imbues-basic' ||
+      initialSubTab === 'imbues-custom',
   }));
 
   useEffect(() => {
@@ -1917,6 +1952,8 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
   const [imbueEffectEn, setImbueEffectEn] = useState('');
   const [imbueReqNl, setImbueReqNl] = useState('');
   const [imbueReqEn, setImbueReqEn] = useState('');
+  const [imbueCallId, setImbueCallId] = useState('');
+  const [imbueCategoryGroupDefId, setImbueCategoryGroupDefId] = useState('');
 
   const openNewImbueModal = (isCustom: boolean) => {
     setImbueModal({ isCustom, isNew: true });
@@ -1928,6 +1965,8 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
     setImbueEffectEn('');
     setImbueReqNl('');
     setImbueReqEn('');
+    setImbueCallId('');
+    setImbueCategoryGroupDefId('');
     setImbueCode(isCustom ? 'VA-IMB-CUST-CUSTOM' : 'VA-IMB-NEW-CUSTOM');
     setImbueCodeTouched(false);
   };
@@ -1945,6 +1984,8 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
     setImbueEffectEn(ins.effectEn);
     setImbueReqNl(ins.requirementsNl);
     setImbueReqEn(ins.requirementsEn);
+    setImbueCallId(ins.callId ?? '');
+    setImbueCategoryGroupDefId(ins.categoryGroupDefId ?? '');
     setImbueCode(buildImbueCode(ins.name, { isCustom, isNew: false }));
     setImbueCodeTouched(true);
   };
@@ -2010,6 +2051,13 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
     const cleanReqNl = imbueReqNl.trim();
     const cleanReqEn = imbueReqEn.trim() || cleanReqNl;
 
+    const selectedCallObj = imbueCallId
+      ? combatCalls.find((c) => (c.itemId ?? c.name) === imbueCallId) ?? null
+      : null;
+    const selectedGroupDefObj = imbueCategoryGroupDefId
+      ? imbueDefsEntries.find((d) => d.id === imbueCategoryGroupDefId) ?? null
+      : null;
+
     const { contentNl, contentEn } = formatImbueProposalContent({
       name: cleanName,
       nameEn: cleanNameEn,
@@ -2020,6 +2068,8 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
       requirementsNl: cleanReqNl,
       requirementsEn: cleanReqEn,
       isCustom: imbueModal.isCustom,
+      callLabel: selectedCallObj?.name ?? null,
+      categoryGroupLabel: selectedGroupDefObj?.name ?? null,
     });
 
     const sourceLabel = imbueModal.isCustom
@@ -2618,14 +2668,18 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
     return pool.find((ins) => ins.name === selectedImbueName) ?? null;
   }, [selectedImbueName, isCommitteeUser, standardImbues, customImbues]);
 
-  const selectedImbueEffectGroups = useMemo(() => {
-    if (!selectedImbue) return [];
-    const text = `${selectedImbue.name} ${selectedImbue.costText} ${selectedImbue.effectNl}`.toLowerCase();
-    return IMBUE_EFFECT_GROUPS.filter((g) => {
-      const key = g.group.replace(/\*$/, '').toLowerCase();
-      return text.includes(key) || (key.startsWith('freedom') && text.includes('freedom'));
-    });
-  }, [selectedImbue]);
+  const selectedImbueLinkedCall = useMemo(() => {
+    if (!selectedImbue?.callId) return null;
+    return combatCalls.find((c) => c.itemId === selectedImbue.callId) ?? null;
+  }, [selectedImbue, combatCalls]);
+
+  const selectedImbueLinkedGroupDef = useMemo(() => {
+    if (!selectedImbue?.categoryGroupDefId) return null;
+    return (
+      imbueDefsEntries.find((d) => d.id === selectedImbue.categoryGroupDefId) ??
+      null
+    );
+  }, [selectedImbue, imbueDefsEntries]);
 
   const selectedImbueProposal = useMemo(() => {
     if (!selectedImbue) return null;
@@ -2903,11 +2957,13 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
                   {group.items.map(({ id, label, children }) =>
                     children && children.length > 0 ? (
                       <React.Fragment key={id}>
-                        {children.map((child) => (
-                          <option key={child.id} value={child.id}>
-                            {label} — {child.label}
-                          </option>
-                        ))}
+                        {children
+                          .filter((child) => child.id !== 'imbues-custom' || isCommitteeUser)
+                          .map((child) => (
+                            <option key={child.id} value={child.id}>
+                              {label} — {child.label}
+                            </option>
+                          ))}
                       </React.Fragment>
                     ) : (
                       <option key={id} value={id}>
@@ -3000,10 +3056,12 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
 
                         {hasChildren && isExpanded && children && (
                           <ul className="space-y-0.5 pl-6">
-                            {children.map((child) => {
-                              const childActive =
-                                subTab === child.id ||
-                                (subTab === id && child.id === children[0].id);
+                            {children
+                              .filter((child) => child.id !== 'imbues-custom' || isCommitteeUser)
+                              .map((child) => {
+                                const childActive =
+                                  subTab === child.id ||
+                                  (subTab === id && child.id === children[0].id);
                               return (
                                 <li key={child.id}>
                                   <button
@@ -3053,6 +3111,19 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
         />
       )}
 
+      {/* Imbues: How to... (uses same reusable content page template as Skill Points) */}
+      {(subTab === 'imbues' || subTab === 'imbues-howto') && (
+        <SkillPointsSection
+          pageSlug="imbues-howto"
+          currentUser={currentUser}
+          inspectableItems={inspectableItems}
+          contentPages={contentPages}
+          contentBlocks={contentBlocks}
+          onCreateItem={onCreateItem}
+          onOpenProposal={(ruleId) => setSelectedRuleId(ruleId)}
+        />
+      )}
+
       {/* Skills: Basic & Extra */}
       {subTab === 'skills-basic' && (
         <SkillsSection
@@ -3093,17 +3164,24 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
         subTab === 'skills-definitions' ||
         subTab === 'spells' ||
         subTab === 'spells-types' ||
-        subTab === 'spells-definitions') && (() => {
+        subTab === 'spells-definitions' ||
+        subTab === 'imbues-definitions') && (() => {
         const isGeneralDefinitions =
           subTab === 'general' || subTab === 'general-definitions';
         const isSkillDefinitions = subTab === 'skills-definitions';
         const isSpellDefinitions = subTab === 'spells-definitions';
+        const isImbueDefinitions = subTab === 'imbues-definitions';
         const isDefinitions =
-          isGeneralDefinitions || isSkillDefinitions || isSpellDefinitions;
+          isGeneralDefinitions ||
+          isSkillDefinitions ||
+          isSpellDefinitions ||
+          isImbueDefinitions;
         const activePageSlug = isGeneralDefinitions
           ? 'general-definitions'
           : isSkillDefinitions
           ? 'skills-definitions'
+          : isImbueDefinitions
+          ? 'imbues-definitions'
           : isSpellDefinitions
           ? 'spells-definitions'
           : 'spells-types';
@@ -3112,6 +3190,8 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
           ? 'General'
           : isSkillDefinitions
           ? 'Skills'
+          : isImbueDefinitions
+          ? 'Imbues'
           : 'Spells & Techniques';
         const sectionRuleCategory: RuleCategory =
           pageMeta?.categorySlug ??
@@ -3119,6 +3199,8 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
             ? 'Spelregels'
             : isSkillDefinitions
             ? 'Vaardigheden'
+            : isImbueDefinitions
+            ? 'Ambacht & Imbues'
             : 'Spreuken & Technieken');
         const sectionTitle =
           pageMeta?.titleEn || (isDefinitions ? 'Definitions' : 'Spell Casting');
@@ -3129,6 +3211,8 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
           ? generalDefsEntries
           : isSkillDefinitions
           ? skillDefsEntries
+          : isImbueDefinitions
+          ? imbueDefsEntries
           : isSpellDefinitions
           ? spellDefsEntries
           : spellTypesEntries;
@@ -3136,6 +3220,8 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
           ? buildGeneralDefinitionCode
           : isSkillDefinitions
           ? buildSkillDefinitionCode
+          : isImbueDefinitions
+          ? buildImbueDefinitionCode
           : isSpellDefinitions
           ? buildSpellDefinitionCode
           : buildSpellTypeCode;
@@ -3337,6 +3423,23 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
                       setPropContentNl('');
                       setPropContentEn('');
                       setPropTags('Definitions, Skill Definition, Vaardigheden, New Definition');
+                    } else if (isImbueDefinitions) {
+                      setProposingTarget({
+                        name: 'New Imbue Definition',
+                        descriptionNl: '',
+                        descriptionEn: '',
+                        sourceType: 'SpellType',
+                        category: 'Ambacht & Imbues',
+                        sourceBook: 'Imbues — Definitions V07-Draft',
+                        isNew: true,
+                      });
+                      setPropCode('VA-IMBDEF-NEW-ITEM');
+                      setPropCodeTouched(false);
+                      setPropTitleNl('');
+                      setPropTitleEn('');
+                      setPropContentNl('');
+                      setPropContentEn('');
+                      setPropTags('Definitions, Imbue Definition, Ambacht & Imbues, New Definition');
                     } else if (isSpellDefinitions) {
                       setPropDefCategory('Spell Type');
                       setProposingTarget({
@@ -6470,8 +6573,10 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
         </div>
       )}
 
-      {/* TAB 6: IMBUES */}
-      {subTab === 'imbues' && (() => {
+      {/* TAB 6: IMBUES (Basic & Custom Subcategories) */}
+      {(subTab === 'imbues-basic' || subTab === 'imbues-custom') && (() => {
+        const showBasicSection = subTab === 'imbues-basic';
+        const showCustomSection = subTab === 'imbues-custom';
         const isCommittee = Boolean(currentUser?.roles.includes('Committee'));
         const getImbueProposal = (name: string) => {
           const specificRule = findSpecificRuleItem(
@@ -6676,7 +6781,8 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
 
         return (
           <div className="space-y-6">
-            {/* Loresheet Imbue Inscriptions */}
+            {/* Loresheet Imbue Inscriptions (Basic) */}
+            {showBasicSection && (
             <div className="space-y-2.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
@@ -6921,9 +7027,10 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
                 </div>
               )}
             </div>
+            )}
 
             {/* Custom Imbue Inscriptions (Committee only) */}
-            {isCommittee && (
+            {showCustomSection && isCommittee && (
             <div className="space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
@@ -7150,6 +7257,11 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
                 </div>
               )}
             </div>
+            )}
+            {showCustomSection && !isCommittee && (
+              <div className="rounded-sm border border-[#EBE6DF] bg-[#FAF9F7] px-6 py-8 text-center text-xs text-[#6B6560]">
+                Custom Imbue Inscriptions are only visible to authorized Committee reviewers.
+              </div>
             )}
           </div>
         );
@@ -8555,21 +8667,38 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
                 </p>
               </div>
 
-              {selectedImbueEffectGroups.length > 0 && (
+              {(selectedImbueLinkedCall || selectedImbueLinkedGroupDef) && (
                 <div className="space-y-2 border-t border-[#EBE6DF] pt-4">
                   <p className="font-mono text-[10px] font-semibold uppercase tracking-wider text-[#6B6560]">
-                    Referenced Effect Groups
+                    Linked Call &amp; Category Group
                   </p>
                   <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                    {selectedImbueEffectGroups.map((g) => (
-                      <div
-                        key={g.group}
-                        className="rounded-sm border border-[#EBE6DF] bg-[#FAF9F7] px-3 py-2 text-xs"
-                      >
-                        <p className="font-mono font-semibold text-[#1C1917]">{g.group}</p>
-                        <p className="mt-0.5 text-[#444444]">{g.effects.join(', ')}</p>
+                    {selectedImbueLinkedCall && (
+                      <div className="rounded-sm border border-[#EBE6DF] bg-[#FAF9F7] px-3 py-2 text-xs">
+                        <p className="font-mono text-[10px] uppercase tracking-wider text-[#6B6560]">
+                          Linked Call
+                        </p>
+                        <p className="mt-0.5 font-mono font-semibold text-[#800020]">
+                          {selectedImbueLinkedCall.name}
+                        </p>
+                        <p className="mt-0.5 text-[#444444]">
+                          {selectedImbueLinkedCall.descriptionNl}
+                        </p>
                       </div>
-                    ))}
+                    )}
+                    {selectedImbueLinkedGroupDef && (
+                      <div className="rounded-sm border border-[#EBE6DF] bg-[#FAF9F7] px-3 py-2 text-xs">
+                        <p className="font-mono text-[10px] uppercase tracking-wider text-[#6B6560]">
+                          Imbue Category Group
+                        </p>
+                        <p className="mt-0.5 font-semibold text-[#1C1917]">
+                          {selectedImbueLinkedGroupDef.name}
+                        </p>
+                        <p className="mt-0.5 text-[#444444]">
+                          {selectedImbueLinkedGroupDef.summaryNl || selectedImbueLinkedGroupDef.descriptionNl}
+                        </p>
+                      </div>
+                    )}
                   </div>
                 </div>
               )}
@@ -8825,11 +8954,14 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
                         const slug = val.replace(/[^A-Za-z0-9]/g, '').toUpperCase().slice(0, 12);
                         const isGeneralDef = proposingTarget.name === 'New General Definition';
                         const isSkillDef = proposingTarget.name === 'New Skill Definition';
+                        const isImbueDef = proposingTarget.name === 'New Imbue Definition';
                         const isDef = proposingTarget.name === 'New Definition';
                         const prefix = isGeneralDef
                           ? 'VA-GENDEF-NEW-'
                           : isSkillDef
                           ? 'VA-SKDEF-NEW-'
+                          : isImbueDef
+                          ? 'VA-IMBDEF-NEW-'
                           : isDef
                           ? 'VA-DEF-NEW-'
                           : 'VA-SPT-NEW-';
@@ -8837,6 +8969,8 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
                           ? 'VA-GENDEF-NEW-ITEM'
                           : isSkillDef
                           ? 'VA-SKDEF-NEW-ITEM'
+                          : isImbueDef
+                          ? 'VA-IMBDEF-NEW-ITEM'
                           : isDef
                           ? 'VA-DEF-NEW-ITEM'
                           : 'VA-SPT-NEW-RULE';
@@ -10095,6 +10229,51 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
                     }}
                     className="w-full rounded-sm border border-[#EBE6DF] px-3 py-1.5 font-mono text-sm focus:border-[#800020] focus:outline-none"
                   />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-[#444444]">
+                    Linked Call (optional)
+                  </label>
+                  <select
+                    value={imbueCallId}
+                    onChange={(e) => setImbueCallId(e.target.value)}
+                    className="w-full rounded-sm border border-[#EBE6DF] bg-white px-3 py-1.5 text-sm focus:border-[#800020] focus:outline-none"
+                  >
+                    <option value="">None</option>
+                    {combatCalls.map((call) => {
+                      const val = call.itemId ?? call.name;
+                      return (
+                        <option key={val} value={val}>
+                          {call.name}
+                        </option>
+                      );
+                    })}
+                  </select>
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-[#444444]">
+                    Imbue Category Group (optional)
+                  </label>
+                  <select
+                    value={imbueCategoryGroupDefId}
+                    onChange={(e) => setImbueCategoryGroupDefId(e.target.value)}
+                    className="w-full rounded-sm border border-[#EBE6DF] bg-white px-3 py-1.5 text-sm focus:border-[#800020] focus:outline-none"
+                  >
+                    <option value="">None</option>
+                    {imbueDefsEntries.map((def) => (
+                      <option key={def.id} value={def.id}>
+                        {def.name}
+                      </option>
+                    ))}
+                  </select>
+                  {imbueDefsEntries.length === 0 && (
+                    <p className="mt-1 text-[11px] italic text-[#6B6560]">
+                      Add category groupings under Imbues → Definitions to select them here.
+                    </p>
+                  )}
                 </div>
               </div>
 

@@ -1194,6 +1194,8 @@ export function createApp() {
       contentEn: string;
       tags: string[];
       itemKind?: string;
+      callId?: string | null;
+      categoryGroupDefId?: string | null;
     }>;
 
     const code = typeof body.code === 'string' ? body.code.trim() : '';
@@ -1598,6 +1600,54 @@ export function createApp() {
       }
       storedContentNl = parsed.effectNl;
       storedContentEn = parsed.effectEn;
+      const [callRows, defRows] = await Promise.all([
+        ctx.db
+          .select({
+            id: combatCallsTable.id,
+            code: combatCallsTable.code,
+            name: combatCallsTable.name,
+          })
+          .from(combatCallsTable),
+        ctx.db
+          .select({
+            id: spellDefinitionsTable.id,
+            code: spellDefinitionsTable.code,
+            name: spellDefinitionsTable.name,
+            nameEn: spellDefinitionsTable.nameEn,
+            pageSlug: spellDefinitionsTable.pageSlug,
+          })
+          .from(spellDefinitionsTable),
+      ]);
+      let resolvedCallId: string | null = null;
+      if (typeof body.callId === 'string' && callRows.some((c) => c.id === body.callId)) {
+        resolvedCallId = body.callId;
+      } else if (parsed.callRef) {
+        const refLower = parsed.callRef.trim().toLowerCase();
+        const found = callRows.find(
+          (c) =>
+            c.id.toLowerCase() === refLower ||
+            c.code.toLowerCase() === refLower ||
+            c.name.trim().toLowerCase() === refLower
+        );
+        resolvedCallId = found?.id ?? null;
+      }
+      let resolvedCategoryGroupDefId: string | null = null;
+      if (
+        typeof body.categoryGroupDefId === 'string' &&
+        defRows.some((d) => d.id === body.categoryGroupDefId)
+      ) {
+        resolvedCategoryGroupDefId = body.categoryGroupDefId;
+      } else if (parsed.categoryGroupRef) {
+        const refLower = parsed.categoryGroupRef.trim().toLowerCase();
+        const found = defRows.find(
+          (d) =>
+            d.id.toLowerCase() === refLower ||
+            d.code.toLowerCase() === refLower ||
+            d.name.trim().toLowerCase() === refLower ||
+            (d.nameEn && d.nameEn.trim().toLowerCase() === refLower)
+        );
+        resolvedCategoryGroupDefId = found?.id ?? null;
+      }
       await ctx.db.insert(imbuesTable).values({
         id,
         code,
@@ -1610,6 +1660,8 @@ export function createApp() {
         requirementsNl: parsed.requirementsNl,
         requirementsEn: parsed.requirementsEn,
         isCustom: parsed.isCustom,
+        callId: resolvedCallId,
+        categoryGroupDefId: resolvedCategoryGroupDefId,
         categorySlug: category,
         versionId,
         sectionRef,
@@ -1785,6 +1837,8 @@ export function createApp() {
     const body = req.body as {
       updates?: Partial<RulesetItem>;
       changeSummary?: string;
+      callId?: string | null;
+      categoryGroupDefId?: string | null;
     };
     const updates = body.updates ?? {};
     const changeSummary =
@@ -2119,8 +2173,72 @@ export function createApp() {
           requirementsNl: located.imbueRow?.requirementsNl,
           requirementsEn: located.imbueRow?.requirementsEn,
           isCustom: located.imbueRow?.isCustom,
+          callId: located.imbueRow?.callId ?? null,
+          categoryGroupDefId: located.imbueRow?.categoryGroupDefId ?? null,
         }
       );
+      let nextCallId: string | null = located.imbueRow?.callId ?? null;
+      let nextCategoryGroupDefId: string | null =
+        located.imbueRow?.categoryGroupDefId ?? null;
+      if (body.callId !== undefined || parsed.callRef !== null || /^(?:Gekoppelde Call|Linked Call|Call):/im.test(`${nextContentNl}\n${nextContentEn}`)) {
+        const callRows = await ctx.db
+          .select({
+            id: combatCallsTable.id,
+            code: combatCallsTable.code,
+            name: combatCallsTable.name,
+          })
+          .from(combatCallsTable);
+        if (body.callId === null || body.callId === '') {
+          nextCallId = null;
+        } else if (typeof body.callId === 'string' && callRows.some((c) => c.id === body.callId)) {
+          nextCallId = body.callId;
+        } else if (parsed.callRef) {
+          const refLower = parsed.callRef.trim().toLowerCase();
+          nextCallId =
+            callRows.find(
+              (c) =>
+                c.id.toLowerCase() === refLower ||
+                c.code.toLowerCase() === refLower ||
+                c.name.trim().toLowerCase() === refLower
+            )?.id ?? null;
+        } else {
+          nextCallId = null;
+        }
+      }
+      if (
+        body.categoryGroupDefId !== undefined ||
+        parsed.categoryGroupRef !== null ||
+        /^(?:Categoriegroep|Imbue Category Group|Category Group):/im.test(`${nextContentNl}\n${nextContentEn}`)
+      ) {
+        const defRows = await ctx.db
+          .select({
+            id: spellDefinitionsTable.id,
+            code: spellDefinitionsTable.code,
+            name: spellDefinitionsTable.name,
+            nameEn: spellDefinitionsTable.nameEn,
+          })
+          .from(spellDefinitionsTable);
+        if (body.categoryGroupDefId === null || body.categoryGroupDefId === '') {
+          nextCategoryGroupDefId = null;
+        } else if (
+          typeof body.categoryGroupDefId === 'string' &&
+          defRows.some((d) => d.id === body.categoryGroupDefId)
+        ) {
+          nextCategoryGroupDefId = body.categoryGroupDefId;
+        } else if (parsed.categoryGroupRef) {
+          const refLower = parsed.categoryGroupRef.trim().toLowerCase();
+          nextCategoryGroupDefId =
+            defRows.find(
+              (d) =>
+                d.id.toLowerCase() === refLower ||
+                d.code.toLowerCase() === refLower ||
+                d.name.trim().toLowerCase() === refLower ||
+                (d.nameEn && d.nameEn.trim().toLowerCase() === refLower)
+            )?.id ?? null;
+        } else {
+          nextCategoryGroupDefId = null;
+        }
+      }
       await ctx.db
         .update(imbuesTable)
         .set({
@@ -2133,6 +2251,8 @@ export function createApp() {
           requirementsNl: parsed.requirementsNl,
           requirementsEn: parsed.requirementsEn,
           isCustom: parsed.isCustom,
+          callId: nextCallId,
+          categoryGroupDefId: nextCategoryGroupDefId,
           categorySlug: nextCategory,
           sectionRef: nextSectionRef,
           updatedAt: now,

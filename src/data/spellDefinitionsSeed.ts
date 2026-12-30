@@ -46,12 +46,14 @@ export function inferSpellDefinitionGroup(
   if (upper.startsWith('VA-SPT-')) return 'spell_casting';
   if (upper.startsWith('VA-GENDEF-')) return 'general_definition';
   if (upper.startsWith('VA-SKDEF-')) return 'skill_definition';
+  if (upper.startsWith('VA-IMBDEF-')) return 'imbue_definition';
   if (upper.startsWith('VA-DEF-')) return 'spell_definition';
 
   const book = (sourceBook ?? '').toLowerCase();
   if (book.includes('spell casting')) return 'spell_casting';
   if (book.includes('general definition')) return 'general_definition';
   if (book.includes('skill definition')) return 'skill_definition';
+  if (book.includes('imbue definition')) return 'imbue_definition';
   return 'spell_definition';
 }
 
@@ -65,7 +67,8 @@ export function buildSpellDefinitionItemId(idOrName: string, group?: SpellDefini
   if (
     clean.startsWith('spell-casting-') ||
     clean.startsWith('def-spell-') ||
-    clean.startsWith('spdef-')
+    clean.startsWith('spdef-') ||
+    clean.startsWith('imbdef-')
   ) {
     return clean;
   }
@@ -76,6 +79,8 @@ export function buildSpellDefinitionItemId(idOrName: string, group?: SpellDefini
       ? 'spdef-gen-'
       : group === 'skill_definition'
       ? 'spdef-skill-'
+      : group === 'imbue_definition'
+      ? 'imbdef-'
       : 'spdef-';
   return `${prefix}${clean || 'item'}`;
 }

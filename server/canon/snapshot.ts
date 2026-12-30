@@ -419,6 +419,8 @@ export async function buildCanonSnapshot(
       effectEn: i.effectEn,
       requirementsNl: i.requirementsNl,
       requirementsEn: i.requirementsEn,
+      callId: i.callId ?? null,
+      categoryGroupDefId: i.categoryGroupDefId ?? null,
       category: i.categorySlug as RuleCategory,
       version: catalog.versionLabelById.get(i.versionId) ?? i.versionId,
       sectionRef: i.sectionRef ?? undefined,
@@ -1256,6 +1258,8 @@ export function validateCanonSnapshotPayload(
       effectEn: typeof i['effectEn'] === 'string' ? i['effectEn'] : '',
       requirementsNl: typeof i['requirementsNl'] === 'string' ? i['requirementsNl'] : '',
       requirementsEn: typeof i['requirementsEn'] === 'string' ? i['requirementsEn'] : '',
+      callId: asNonEmptyString(i['callId']) || null,
+      categoryGroupDefId: asNonEmptyString(i['categoryGroupDefId']) || null,
       category,
       version: asNonEmptyString(i['version'], 'V06') || 'V06',
       sectionRef: asNonEmptyString(i['sectionRef']) || undefined,
@@ -3105,68 +3109,85 @@ export async function applyCanonSnapshot(
     }
 
     // Apply Imbues (always land as Draft)
-    for (const imb of incomingImbues) {
-      const match = imbueById.get(imb.id) ?? imbueByKey.get(codeVersionKey(imb.code, imb.version));
-      const versionId = await resolveVersionId(tx, imb.version);
-      if (!match) {
-        await tx
-          .insert(imbuesTable)
-          .values({
-            id: imb.id,
-            code: imb.code,
-            name: imb.name,
-            nameEn: imb.nameEn,
-            imbueType: imb.imbueType,
-            costText: imb.costText,
-            effectNl: imb.effectNl,
-            effectEn: imb.effectEn,
-            requirementsNl: imb.requirementsNl,
-            requirementsEn: imb.requirementsEn,
-            isCustom: imb.isCustom,
-            categorySlug: imb.category,
-            versionId,
-            sectionRef: imb.sectionRef ?? null,
-            status: 'Draft',
-            sortOrder: imb.sortOrder,
-            importBatchId,
-            createdById: actor.id,
-            updatedByName: actor.name,
-          })
-          .onConflictDoNothing();
-        await syncEntityTags(tx, 'imbue', imb.id, imb.tags);
-        await recordRev('imbue', imb.id, imb.code, imb.name, versionId, imb.version, false, null, imb.effectNl, null);
-      } else if (mode === 'upsert') {
-        await tx
-          .update(imbuesTable)
-          .set({
-            code: imb.code,
-            name: imb.name,
-            nameEn: imb.nameEn,
-            imbueType: imb.imbueType,
-            costText: imb.costText,
-            effectNl: imb.effectNl,
-            effectEn: imb.effectEn,
-            requirementsNl: imb.requirementsNl,
-            requirementsEn: imb.requirementsEn,
-            isCustom: imb.isCustom,
-            categorySlug: imb.category,
-            versionId,
-            sectionRef: imb.sectionRef ?? match.sectionRef,
-            status: 'Draft',
-            sortOrder: imb.sortOrder,
-            importBatchId,
-            updatedByName: actor.name,
-            updatedAt: new Date(),
-          })
-          .where(eq(imbuesTable.id, match.id));
-        await syncEntityTags(tx, 'imbue', match.id, imb.tags);
-        await recordRev('imbue', match.id, imb.code, imb.name, versionId, imb.version, true, match.effectNl, imb.effectNl, {
-          titleNl: match.name,
-          titleEn: match.nameEn || match.name,
-          contentNl: match.effectNl,
-          contentEn: match.effectEn,
-          status: match.status,
-        });
+    if (incomingImbues.length > 0) {
+      const [allCallIds, allDefIds] = await Promise.all([
+        tx.select({ id: combatCallsTable.id }).from(combatCallsTable),
+        tx.select({ id: spellDefinitionsTable.id }).from(spellDefinitionsTable),
+      ]);
+      const validCallIds = new Set(allCallIds.map((c) => c.id));
+      const validDefIds = new Set(allDefIds.map((d) => d.id));
+      for (const imb of incomingImbues) {
+        const match = imbueById.get(imb.id) ?? imbueByKey.get(codeVersionKey(imb.code, imb.version));
+        const versionId = await resolveVersionId(tx, imb.version);
+        const callId = imb.callId && validCallIds.has(imb.callId) ? imb.callId : null;
+        const categoryGroupDefId =
+          imb.categoryGroupDefId && validDefIds.has(imb.categoryGroupDefId)
+            ? imb.categoryGroupDefId
+            : null;
+        if (!match) {
+          await tx
+            .insert(imbuesTable)
+            .values({
+              id: imb.id,
+              code: imb.code,
+              name: imb.name,
+              nameEn: imb.nameEn,
+              imbueType: imb.imbueType,
+              costText: imb.costText,
+              effectNl: imb.effectNl,
+              effectEn: imb.effectEn,
+              requirementsNl: imb.requirementsNl,
+              requirementsEn: imb.requirementsEn,
+              isCustom: imb.isCustom,
+              callId,
+              categoryGroupDefId,
+              categorySlug: imb.category,
+              versionId,
+              sectionRef: imb.sectionRef ?? null,
+              status: 'Draft',
+              sortOrder: imb.sortOrder,
+              importBatchId,
+              createdById: actor.id,
+              updatedByName: actor.name,
+            })
+            .onConflictDoNothing();
+          await syncEntityTags(tx, 'imbue', imb.id, imb.tags);
+          await recordRev('imbue', imb.id, imb.code, imb.name, versionId, imb.version, false, null, imb.effectNl, null);
+        } else if (mode === 'upsert') {
+          await tx
+            .update(imbuesTable)
+            .set({
+              code: imb.code,
+              name: imb.name,
+              nameEn: imb.nameEn,
+              imbueType: imb.imbueType,
+              costText: imb.costText,
+              effectNl: imb.effectNl,
+              effectEn: imb.effectEn,
+              requirementsNl: imb.requirementsNl,
+              requirementsEn: imb.requirementsEn,
+              isCustom: imb.isCustom,
+              callId,
+              categoryGroupDefId,
+              categorySlug: imb.category,
+              versionId,
+              sectionRef: imb.sectionRef ?? match.sectionRef,
+              status: 'Draft',
+              sortOrder: imb.sortOrder,
+              importBatchId,
+              updatedByName: actor.name,
+              updatedAt: new Date(),
+            })
+            .where(eq(imbuesTable.id, match.id));
+          await syncEntityTags(tx, 'imbue', match.id, imb.tags);
+          await recordRev('imbue', match.id, imb.code, imb.name, versionId, imb.version, true, match.effectNl, imb.effectNl, {
+            titleNl: match.name,
+            titleEn: match.nameEn || match.name,
+            contentNl: match.effectNl,
+            contentEn: match.effectEn,
+            status: match.status,
+          });
+        }
       }
     }
 

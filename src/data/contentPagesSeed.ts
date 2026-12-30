@@ -65,6 +65,18 @@ export const INITIAL_CONTENT_PAGES: ContentPageEntry[] = [
     codePrefix: 'VA-SKPT',
     sortOrder: 1,
   },
+  {
+    slug: 'imbues-howto',
+    categorySlug: 'Ambacht & Imbues',
+    titleNl: 'Imbues — Hoe werkt het?',
+    titleEn: 'Imbues — How to...',
+    subtitleNl:
+      'Algemene uitleg, processtappen en loresheet-informatie voor het maken en gebruiken van imbues.',
+    subtitleEn:
+      'Explanatory guide, process rules, and loresheet context for creating and using imbues.',
+    codePrefix: 'VA-IMB-DOC',
+    sortOrder: 2,
+  },
 ];
 
 export function isContentBlockCode(code: string): boolean {
@@ -79,6 +91,7 @@ export function isContentBlockCode(code: string): boolean {
   return (
     upper.startsWith('VA-SKPT-HDR-') ||
     upper.startsWith('VA-SKPT-PAR-') ||
+    upper.startsWith('VA-IMB-DOC-') ||
     upper.startsWith('VA-BLK-') ||
     upper.startsWith('VA-DOC-')
   );
@@ -96,7 +109,9 @@ export function inferContentBlockPageSlug(
   }
   const upper = (code ?? '').trim().toUpperCase();
   if (upper.startsWith('VA-SKPT-')) return 'skills-points';
+  if (upper.startsWith('VA-IMB-DOC-')) return 'imbues-howto';
   const book = (sourceBook ?? '').toLowerCase();
+  if (book.includes('imbue')) return 'imbues-howto';
   if (book.includes('skill points')) return 'skills-points';
   return 'skills-points';
 }
