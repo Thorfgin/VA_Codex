@@ -74,7 +74,7 @@ Data is stored in normalized relational tables rather than a single monolithic t
 * **Reference & Editions:** `rule_categories`, `ruleset_versions`, `ruleset_changelogs`.
 * **Accounts & Roles:** `role_definitions`, `users`, `user_roles`, `user_sessions`.
 * **Import Tracking:** `import_batches`.
-* **Domain Tables:** `rules`, `skills`, `skill_prerequisites`, `combat_calls`, `game_signals`, `spell_definitions`, `spell_techniques`, `spell_technique_types`, `herbs`, `alchemy_recipes`, `alchemy_recipe_herbs`, `crafting_materials`, `crafting_recipes`, `crafting_recipe_materials`, `imbues`, `lands`, `land_produces`, `peoples`.
+* **Domain Tables:** `rules`, `content_pages`, `content_blocks`, `skills`, `skill_prerequisites`, `combat_calls`, `game_signals`, `spell_definitions`, `spell_techniques`, `spell_technique_types`, `herbs`, `alchemy_recipes`, `alchemy_recipe_herbs`, `crafting_materials`, `crafting_recipes`, `crafting_recipe_materials`, `imbues`, `lands`, `land_produces`, `peoples`.
 * **Governance & History:** `tags`, `entity_tags`, `review_votes`, `committee_comments`, `item_revisions`, and admin audit logs.
 
 ### 2.3 API Overview
@@ -126,7 +126,6 @@ Completed setup and migration work (Repository & Vercel Gatekeeper setup, initia
 ### Phase A — Complete Missing Rules & Tools Database Tables (Do First)
 Several pages and reference blocks under **Rules & Tools** still rely on static frontend data, empty baselines, or placeholder views rather than live PostgreSQL tables:
 
-- [ ] **Skills — Skill Points (Ordered Blocks):** Currently falls back to static `SKILL_POINTS_SEED_ITEMS` blocks that are not seeded into PostgreSQL by startup initialization. Persist these ordered header/paragraph blocks in the database (either seeded cleanly into `rules` or moved to a dedicated ordered content-blocks table instead of tag-based ordering).
 - [ ] **General → Definitions & Skills → Definitions (Baseline Entries):** The `spell_definitions` table already supports `general_definition` and `skill_definition` groups, but both currently have empty seed arrays and zero baseline rows in the database. Seed initial canon entries for both subcategories.
 - [ ] **Skills — Skill Domain Categories Lookup:** Move the static `SKILL_DOMAIN_CATEGORIES` grouping list into a database lookup table linked to `skills` so domain categories can be maintained without code edits.
 - [ ] **Imbues — Imbue Effect Groups:** Move the static `IMBUE_EFFECT_GROUPS` reference groupings (`Impairment*`, `Mind affecting*`, `Harden*`, `Freedom of movement*`) into PostgreSQL so they can be managed through the ruleset workflow.

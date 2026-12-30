@@ -41,11 +41,13 @@ import {
   formatSkillBaseline,
 } from '../data/skills';
 import { SKILL_POINTS_SEED_ITEMS } from '../data/skillPoints';
+import type { ContentBlockEntry } from '../data/contentPagesSeed';
 
 export interface ProposalBaselineDomainData {
   skills?: SkillEntry[];
   spellDefinitions?: SpellTypeEntry[];
   spellTechniques?: SpellTechniqueEntry[];
+  contentBlocks?: ContentBlockEntry[];
   imbues?: ImbueInscription[];
 }
 
@@ -542,8 +544,34 @@ export function resolveProposalBaseline(
     }
   }
 
-  // 12. Check Skill Points block Edit or Reorder proposals
-  const skillPointsPool = [...allItems, ...SKILL_POINTS_SEED_ITEMS];
+  // 12. Check Content Page block Edit or Reorder proposals (e.g. Skill Points)
+  const contentBlockFallbackItems: RulesetItem[] = (
+    domainData?.contentBlocks ?? []
+  ).map((b) => ({
+    id: b.id,
+    code: b.code,
+    titleNl: b.titleNl,
+    titleEn: b.titleEn,
+    category: b.categorySlug,
+    itemKind: 'content_block',
+    sourceBook: b.sectionRef ?? b.pageSlug,
+    version: b.version,
+    status: b.status,
+    contentNl: b.contentNl,
+    contentEn: b.contentEn,
+    tags: b.tags ?? [],
+    updatedAt: b.updatedAt ?? '',
+    updatedBy: b.updatedBy ?? 'Codex Canon',
+    votesFor: 0,
+    votesAgainst: 0,
+    votesAbstain: 0,
+    votedBy: {},
+  }));
+  const skillPointsPool = [
+    ...allItems,
+    ...contentBlockFallbackItems,
+    ...SKILL_POINTS_SEED_ITEMS,
+  ];
 
   if (baseCode.startsWith('VA-SKPT-EDIT-')) {
     const targetTag = item.tags.find((t) => t.startsWith('sp-target:'));

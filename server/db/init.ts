@@ -19,6 +19,13 @@ import {
   inferSpellTechniqueKind,
   inferSpellTechniqueTier,
 } from '../../src/data/spellTechniquesSeed.js';
+import {
+  INITIAL_CONTENT_PAGES,
+  buildContentBlockSeeds,
+  inferContentBlockPageSlug,
+  inferContentBlockType,
+  isContentBlockCode,
+} from '../../src/data/contentPagesSeed.js';
 import { buildImbueSeeds } from '../../src/data/imbuesSeed.js';
 import { buildLandSeeds, buildPeopleSeeds } from '../../src/data/landsPeoplesSeed.js';
 import {
@@ -34,6 +41,8 @@ import {
   alchemyRecipesTable,
   combatCallsTable,
   committeeCommentsTable,
+  contentBlocksTable,
+  contentPagesTable,
   craftingMaterialsTable,
   craftingRecipesTable,
   gameSignalsTable,
@@ -102,7 +111,7 @@ const CANONICAL_CATEGORIES = [
   },
 ];
 
-const SCHEMA_SEED_VERSION = '2026-12-30-spell-techniques-v1';
+const SCHEMA_SEED_VERSION = '2026-12-30-content-pages-v1';
 
 interface MaintenanceState {
   activeCount: number;
@@ -788,6 +797,47 @@ async function runSchemaAndSeed(db: CodexDatabase): Promise<void> {
     CREATE INDEX IF NOT EXISTS spell_technique_types_def_idx
       ON spell_technique_types (definition_id);
 
+    CREATE TABLE IF NOT EXISTS content_pages (
+      slug TEXT PRIMARY KEY,
+      category_slug TEXT NOT NULL REFERENCES rule_categories(slug) ON DELETE RESTRICT,
+      title_nl TEXT NOT NULL,
+      title_en TEXT NOT NULL DEFAULT '',
+      subtitle_nl TEXT NOT NULL DEFAULT '',
+      subtitle_en TEXT NOT NULL DEFAULT '',
+      code_prefix TEXT NOT NULL DEFAULT 'VA-DOC',
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+
+    CREATE TABLE IF NOT EXISTS content_blocks (
+      id TEXT PRIMARY KEY,
+      page_slug TEXT NOT NULL REFERENCES content_pages(slug) ON DELETE CASCADE,
+      code TEXT NOT NULL,
+      block_type TEXT NOT NULL DEFAULT 'paragraph'
+        CHECK (block_type IN ('header', 'paragraph', 'callout', 'note', 'list')),
+      title_nl TEXT NOT NULL,
+      title_en TEXT NOT NULL DEFAULT '',
+      content_nl TEXT NOT NULL DEFAULT '',
+      content_en TEXT NOT NULL DEFAULT '',
+      category_slug TEXT NOT NULL REFERENCES rule_categories(slug) ON DELETE RESTRICT,
+      version_id TEXT NOT NULL REFERENCES ruleset_versions(id) ON DELETE RESTRICT,
+      section_ref TEXT,
+      status TEXT NOT NULL DEFAULT 'Draft'
+        CHECK (status IN ('Draft', 'Under Review', 'Approved', 'Published', 'Archived')),
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      insert_after_code TEXT,
+      import_batch_id TEXT REFERENCES import_batches(id) ON DELETE SET NULL,
+      created_by_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+      updated_by_name TEXT NOT NULL,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS content_blocks_code_version_uidx
+      ON content_blocks (lower(code), version_id);
+    CREATE INDEX IF NOT EXISTS content_blocks_page_sort_idx
+      ON content_blocks (page_slug, sort_order);
+
     CREATE TABLE IF NOT EXISTS imbues (
       id TEXT PRIMARY KEY,
       code TEXT NOT NULL,
@@ -878,14 +928,14 @@ async function runSchemaAndSeed(db: CodexDatabase): Promise<void> {
     );
 
     CREATE TABLE IF NOT EXISTS entity_tags (
-      entity_type TEXT NOT NULL CHECK (entity_type IN ('rule', 'skill', 'combat_call', 'game_signal', 'spell_definition', 'spell_technique', 'herb', 'alchemy_recipe', 'crafting_material', 'crafting_recipe', 'imbue', 'land', 'people')),
+      entity_type TEXT NOT NULL CHECK (entity_type IN ('rule', 'skill', 'combat_call', 'game_signal', 'spell_definition', 'spell_technique', 'content_block', 'herb', 'alchemy_recipe', 'crafting_material', 'crafting_recipe', 'imbue', 'land', 'people')),
       entity_id TEXT NOT NULL,
       tag_id TEXT NOT NULL REFERENCES tags(id) ON DELETE CASCADE,
       PRIMARY KEY (entity_type, entity_id, tag_id)
     );
 
     CREATE TABLE IF NOT EXISTS review_votes (
-      entity_type TEXT NOT NULL CHECK (entity_type IN ('rule', 'skill', 'combat_call', 'game_signal', 'spell_definition', 'spell_technique', 'herb', 'alchemy_recipe', 'crafting_material', 'crafting_recipe', 'imbue', 'land', 'people')),
+      entity_type TEXT NOT NULL CHECK (entity_type IN ('rule', 'skill', 'combat_call', 'game_signal', 'spell_definition', 'spell_technique', 'content_block', 'herb', 'alchemy_recipe', 'crafting_material', 'crafting_recipe', 'imbue', 'land', 'people')),
       entity_id TEXT NOT NULL,
       user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       vote TEXT NOT NULL CHECK (vote IN ('for', 'against', 'abstain')),
@@ -896,7 +946,7 @@ async function runSchemaAndSeed(db: CodexDatabase): Promise<void> {
 
     CREATE TABLE IF NOT EXISTS committee_comments (
       id TEXT PRIMARY KEY,
-      entity_type TEXT NOT NULL CHECK (entity_type IN ('rule', 'skill', 'combat_call', 'game_signal', 'spell_definition', 'spell_technique', 'herb', 'alchemy_recipe', 'crafting_material', 'crafting_recipe', 'imbue', 'land', 'people')),
+      entity_type TEXT NOT NULL CHECK (entity_type IN ('rule', 'skill', 'combat_call', 'game_signal', 'spell_definition', 'spell_technique', 'content_block', 'herb', 'alchemy_recipe', 'crafting_material', 'crafting_recipe', 'imbue', 'land', 'people')),
       entity_id TEXT NOT NULL,
       author_id TEXT REFERENCES users(id) ON DELETE SET NULL,
       author_name TEXT NOT NULL,
@@ -912,7 +962,7 @@ async function runSchemaAndSeed(db: CodexDatabase): Promise<void> {
 
     CREATE TABLE IF NOT EXISTS item_revisions (
       id TEXT PRIMARY KEY,
-      entity_type TEXT NOT NULL CHECK (entity_type IN ('rule', 'skill', 'combat_call', 'game_signal', 'spell_definition', 'spell_technique', 'herb', 'alchemy_recipe', 'crafting_material', 'crafting_recipe', 'imbue', 'land', 'people')),
+      entity_type TEXT NOT NULL CHECK (entity_type IN ('rule', 'skill', 'combat_call', 'game_signal', 'spell_definition', 'spell_technique', 'content_block', 'herb', 'alchemy_recipe', 'crafting_material', 'crafting_recipe', 'imbue', 'land', 'people')),
       entity_id TEXT NOT NULL,
       item_code TEXT NOT NULL,
       item_title TEXT NOT NULL,
@@ -947,7 +997,7 @@ async function runSchemaAndSeed(db: CodexDatabase): Promise<void> {
           WHERE conrelid = ('public.' || tbl)::regclass
             AND contype = 'c'
             AND pg_get_constraintdef(oid) LIKE '%entity_type%'
-            AND pg_get_constraintdef(oid) LIKE '%spell_technique%'
+            AND pg_get_constraintdef(oid) LIKE '%content_block%'
         ) THEN
           FOR con IN
             SELECT conname FROM pg_constraint
@@ -958,7 +1008,7 @@ async function runSchemaAndSeed(db: CodexDatabase): Promise<void> {
             EXECUTE format('ALTER TABLE public.%I DROP CONSTRAINT %I', tbl, con.conname);
           END LOOP;
           EXECUTE format(
-            'ALTER TABLE public.%I ADD CONSTRAINT %I CHECK (entity_type IN (''rule'', ''skill'', ''combat_call'', ''game_signal'', ''spell_definition'', ''spell_technique'', ''herb'', ''alchemy_recipe'', ''crafting_material'', ''crafting_recipe'', ''imbue'', ''land'', ''people''))',
+            'ALTER TABLE public.%I ADD CONSTRAINT %I CHECK (entity_type IN (''rule'', ''skill'', ''combat_call'', ''game_signal'', ''spell_definition'', ''spell_technique'', ''content_block'', ''herb'', ''alchemy_recipe'', ''crafting_material'', ''crafting_recipe'', ''imbue'', ''land'', ''people''))',
             tbl, tbl || '_entity_type_check'
           );
         END IF;
@@ -2584,6 +2634,133 @@ async function seedMissingDomainCanon(db: CodexDatabase): Promise<{
     await syncEntityTags(db, 'spell_technique', seed.id, seed.tags);
     existingSpellTechIds.add(seed.id);
     existingSpellTechKeys.add(k);
+    itemsAdded += 1;
+  }
+
+  // Always ensure baseline Content Pages (e.g. skills-points) and ordered Content Blocks exist
+  // and promote any existing content block rows (VA-SKPT-HDR/PAR, VA-BLK, VA-DOC) out of rules
+  for (const page of INITIAL_CONTENT_PAGES) {
+    await db
+      .insert(contentPagesTable)
+      .values({
+        slug: page.slug,
+        categorySlug: page.categorySlug,
+        titleNl: page.titleNl,
+        titleEn: page.titleEn,
+        subtitleNl: page.subtitleNl,
+        subtitleEn: page.subtitleEn,
+        codePrefix: page.codePrefix,
+        sortOrder: page.sortOrder,
+      })
+      .onConflictDoNothing();
+  }
+
+  const contentPageSlugs = new Set(
+    (await db.select({ slug: contentPagesTable.slug }).from(contentPagesTable)).map(
+      (p) => p.slug
+    )
+  );
+  const contentBlockSeeds = buildContentBlockSeeds();
+  const contentBlockSeedByCode = new Map(
+    contentBlockSeeds.map((s) => [s.code.toLowerCase(), s])
+  );
+
+  for (const r of allRuleRows) {
+    if (!isContentBlockCode(r.code)) continue;
+    const upper = r.code.trim().toUpperCase();
+    const seedFallback = contentBlockSeedByCode.get(upper.toLowerCase());
+    const inferredPage =
+      seedFallback?.pageSlug ?? inferContentBlockPageSlug(r.code, [], r.sectionRef ?? undefined);
+    const pageSlug = contentPageSlugs.has(inferredPage) ? inferredPage : 'skills-points';
+    const blockType = seedFallback?.blockType ?? inferContentBlockType(r.code, []);
+
+    await db
+      .insert(contentBlocksTable)
+      .values({
+        id: r.id,
+        pageSlug,
+        code: r.code,
+        blockType,
+        titleNl: r.titleNl,
+        titleEn: r.titleEn || r.titleNl,
+        contentNl: r.bodyNl,
+        contentEn: r.bodyEn,
+        categorySlug: r.categorySlug,
+        versionId: r.versionId,
+        sectionRef: r.sectionRef,
+        status: r.status,
+        sortOrder: seedFallback?.sortOrder ?? 999,
+        insertAfterCode: null,
+        importBatchId: r.importBatchId,
+        createdById: r.createdById,
+        updatedByName: r.updatedByName,
+        createdAt: r.createdAt,
+        updatedAt: r.updatedAt,
+      })
+      .onConflictDoNothing();
+
+    const pool = getPool();
+    if (pool) {
+      await pool.query(
+        `UPDATE entity_tags SET entity_type = 'content_block' WHERE entity_id = $1 AND entity_type = 'rule'`,
+        [r.id]
+      );
+      await pool.query(
+        `UPDATE review_votes SET entity_type = 'content_block' WHERE entity_id = $1 AND entity_type = 'rule'`,
+        [r.id]
+      );
+      await pool.query(
+        `UPDATE committee_comments SET entity_type = 'content_block' WHERE entity_id = $1 AND entity_type = 'rule'`,
+        [r.id]
+      );
+      await pool.query(
+        `UPDATE item_revisions SET entity_type = 'content_block' WHERE entity_id = $1 AND entity_type = 'rule'`,
+        [r.id]
+      );
+    }
+    await db.delete(rulesTable).where(eq(rulesTable.id, r.id));
+  }
+
+  const existingContentBlocks = await db
+    .select({
+      id: contentBlocksTable.id,
+      code: contentBlocksTable.code,
+      versionId: contentBlocksTable.versionId,
+    })
+    .from(contentBlocksTable);
+  const existingContentBlockIds = new Set(existingContentBlocks.map((b) => b.id));
+  const existingContentBlockKeys = new Set(
+    existingContentBlocks.map((b) => `${b.code.trim().toLowerCase()}::${b.versionId}`)
+  );
+
+  for (const seed of contentBlockSeeds) {
+    const versionId = await getVersionId(seed.version);
+    const k = `${seed.code.trim().toLowerCase()}::${versionId}`;
+    if (existingContentBlockIds.has(seed.id) || existingContentBlockKeys.has(k)) continue;
+    if (!contentPageSlugs.has(seed.pageSlug)) continue;
+    await db
+      .insert(contentBlocksTable)
+      .values({
+        id: seed.id,
+        pageSlug: seed.pageSlug,
+        code: seed.code,
+        blockType: seed.blockType,
+        titleNl: seed.titleNl,
+        titleEn: seed.titleEn,
+        contentNl: seed.contentNl,
+        contentEn: seed.contentEn,
+        categorySlug: seed.categorySlug,
+        versionId,
+        sectionRef: seed.sectionRef,
+        status: seed.status,
+        sortOrder: seed.sortOrder,
+        insertAfterCode: seed.insertAfterCode,
+        updatedByName: 'Codex Canon',
+      })
+      .onConflictDoNothing();
+    await syncEntityTags(db, 'content_block', seed.id, seed.tags);
+    existingContentBlockIds.add(seed.id);
+    existingContentBlockKeys.add(k);
     itemsAdded += 1;
   }
 

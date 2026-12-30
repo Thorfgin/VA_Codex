@@ -49,6 +49,12 @@ import {
   INITIAL_SPELL_TECHNIQUES,
   SpellTechniqueEntry,
 } from './data/spellTechniquesSeed';
+import {
+  ContentBlockEntry,
+  ContentPageEntry,
+  INITIAL_CONTENT_PAGES,
+  buildDefaultContentBlockEntries,
+} from './data/contentPagesSeed';
 import type { SpellTypeEntry } from './data/spellTypes';
 import { NavTab, Navbar } from './components/Navbar';
 import { DashboardView } from './components/DashboardView';
@@ -92,6 +98,8 @@ interface AppState {
   skills: SkillEntry[];
   spellDefinitions: SpellTypeEntry[];
   spellTechniques: SpellTechniqueEntry[];
+  contentPages: ContentPageEntry[];
+  contentBlocks: ContentBlockEntry[];
   imbues: ImbueInscription[];
   lands: LandInfo[];
   peoples: PeopleInfo[];
@@ -141,6 +149,8 @@ function createInitialState(): AppState {
     skills: MOCK_SKILLS,
     spellDefinitions: DEFAULT_SPELL_DEFINITION_ENTRIES,
     spellTechniques: INITIAL_SPELL_TECHNIQUES,
+    contentPages: INITIAL_CONTENT_PAGES,
+    contentBlocks: buildDefaultContentBlockEntries(),
     imbues: IMBUE_INSCRIPTIONS,
     lands: INITIAL_LANDS,
     peoples: INITIAL_PEOPLES,
@@ -314,6 +324,12 @@ export default function App() {
         spellTechniques: Array.isArray(data.spellTechniques)
           ? data.spellTechniques
           : INITIAL_SPELL_TECHNIQUES,
+        contentPages: Array.isArray(data.contentPages)
+          ? data.contentPages
+          : INITIAL_CONTENT_PAGES,
+        contentBlocks: Array.isArray(data.contentBlocks)
+          ? data.contentBlocks
+          : buildDefaultContentBlockEntries(),
         imbues: Array.isArray(data.imbues) ? data.imbues : IMBUE_INSCRIPTIONS,
         lands: Array.isArray(data.lands) ? data.lands : INITIAL_LANDS,
         peoples: Array.isArray(data.peoples) ? data.peoples : INITIAL_PEOPLES,
@@ -748,6 +764,7 @@ export default function App() {
           skills: state.skills,
           spellDefinitions: state.spellDefinitions,
           spellTechniques: state.spellTechniques,
+          contentBlocks: state.contentBlocks,
           imbues: state.imbues,
         })
       : null;
@@ -1358,6 +1375,8 @@ export default function App() {
                 skills={state.skills}
                 spellDefinitions={state.spellDefinitions}
                 spellTechniques={state.spellTechniques}
+                contentPages={state.contentPages}
+                contentBlocks={state.contentBlocks}
                 imbues={state.imbues}
                 lands={state.lands}
                 peoples={state.peoples}
@@ -1390,6 +1409,7 @@ export default function App() {
                     skills: state.skills,
                     spellDefinitions: state.spellDefinitions,
                     spellTechniques: state.spellTechniques,
+                    contentBlocks: state.contentBlocks,
                     imbues: state.imbues,
                   }}
                   onCreateItem={handleCreateItem}
@@ -1419,6 +1439,7 @@ export default function App() {
                     skills: state.skills,
                     spellDefinitions: state.spellDefinitions,
                     spellTechniques: state.spellTechniques,
+                    contentBlocks: state.contentBlocks,
                     imbues: state.imbues,
                   }}
                   onRevertRevision={handleRevertRevision}

@@ -427,6 +427,7 @@ export type RuleItemKind =
   | 'game_signal'
   | 'spell_definition'
   | 'spell_technique'
+  | 'content_block'
   | 'herb'
   | 'alchemy_recipe'
   | 'crafting_material'
@@ -919,6 +920,35 @@ export interface SpellTechniqueSnapshot {
   tags: string[];
 }
 
+export interface ContentPageSnapshot {
+  slug: string;
+  category: RuleCategory;
+  titleNl: string;
+  titleEn: string;
+  subtitleNl: string;
+  subtitleEn: string;
+  codePrefix: string;
+  sortOrder: number;
+}
+
+export interface ContentBlockSnapshot {
+  id: string;
+  pageSlug: string;
+  code: string;
+  blockType: 'header' | 'paragraph' | 'callout' | 'note' | 'list';
+  titleNl: string;
+  titleEn: string;
+  contentNl: string;
+  contentEn: string;
+  category: RuleCategory;
+  version: string;
+  sectionRef?: string;
+  status: RuleStatus;
+  sortOrder: number;
+  insertAfterCode?: string | null;
+  tags: string[];
+}
+
 export interface ImbueSnapshot {
   id: string;
   code: string;
@@ -992,6 +1022,8 @@ export interface CodexCanonSnapshot {
     skills?: SkillSnapshot[];
     spellDefinitions?: SpellDefinitionSnapshot[];
     spellTechniques?: SpellTechniqueSnapshot[];
+    contentPages?: ContentPageSnapshot[];
+    contentBlocks?: ContentBlockSnapshot[];
     imbues?: ImbueSnapshot[];
     lands?: LandSnapshot[];
     peoples?: PeopleSnapshot[];

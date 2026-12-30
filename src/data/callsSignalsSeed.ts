@@ -127,6 +127,7 @@ export function inferEntityType(
   | 'game_signal'
   | 'spell_definition'
   | 'spell_technique'
+  | 'content_block'
   | 'herb'
   | 'alchemy_recipe'
   | 'crafting_material'
@@ -139,6 +140,7 @@ export function inferEntityType(
   if (explicitKind === 'game_signal') return 'game_signal';
   if (explicitKind === 'spell_definition') return 'spell_definition';
   if (explicitKind === 'spell_technique') return 'spell_technique';
+  if (explicitKind === 'content_block') return 'content_block';
   if (explicitKind === 'herb') return 'herb';
   if (explicitKind === 'alchemy_recipe') return 'alchemy_recipe';
   if (explicitKind === 'crafting_material') return 'crafting_material';
@@ -169,6 +171,17 @@ export function inferEntityType(
   }
   if (upper.startsWith('VA-TEC-') && !upper.endsWith('-DEL')) {
     return 'spell_technique';
+  }
+  if (
+    !upper.endsWith('-DEL') &&
+    !upper.includes('-EDIT-') &&
+    !upper.includes('-REORDER-') &&
+    (upper.startsWith('VA-SKPT-HDR-') ||
+      upper.startsWith('VA-SKPT-PAR-') ||
+      upper.startsWith('VA-BLK-') ||
+      upper.startsWith('VA-DOC-'))
+  ) {
+    return 'content_block';
   }
   if (upper.startsWith('VA-HERB-') && !upper.endsWith('-DEL')) return 'herb';
   if (upper.startsWith('VA-MAT-') && !upper.endsWith('-DEL')) return 'crafting_material';

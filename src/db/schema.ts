@@ -29,6 +29,7 @@ import type {
   AbilityLevel,
   AbilityTier,
 } from '../data/spellTechniquesSeed.js';
+import type { ContentBlockType } from '../data/contentPagesSeed.js';
 
 // ---------------------------------------------------------------------------
 // 1. Reference & Edition Tables
@@ -610,6 +611,53 @@ export const peoplesTable = pgTable('peoples', {
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 });
 
+export const contentPagesTable = pgTable('content_pages', {
+  slug: text('slug').primaryKey(),
+  categorySlug: text('category_slug')
+    .notNull()
+    .references(() => ruleCategoriesTable.slug, { onDelete: 'restrict' }),
+  titleNl: text('title_nl').notNull(),
+  titleEn: text('title_en').notNull().default(''),
+  subtitleNl: text('subtitle_nl').notNull().default(''),
+  subtitleEn: text('subtitle_en').notNull().default(''),
+  codePrefix: text('code_prefix').notNull().default('VA-DOC'),
+  sortOrder: integer('sort_order').notNull().default(0),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const contentBlocksTable = pgTable('content_blocks', {
+  id: text('id').primaryKey(),
+  pageSlug: text('page_slug')
+    .notNull()
+    .references(() => contentPagesTable.slug, { onDelete: 'cascade' }),
+  code: text('code').notNull(),
+  blockType: text('block_type').$type<ContentBlockType>().notNull().default('paragraph'),
+  titleNl: text('title_nl').notNull(),
+  titleEn: text('title_en').notNull().default(''),
+  contentNl: text('content_nl').notNull().default(''),
+  contentEn: text('content_en').notNull().default(''),
+  categorySlug: text('category_slug')
+    .notNull()
+    .references(() => ruleCategoriesTable.slug, { onDelete: 'restrict' }),
+  versionId: text('version_id')
+    .notNull()
+    .references(() => rulesetVersionsTable.id, { onDelete: 'restrict' }),
+  sectionRef: text('section_ref'),
+  status: text('status').$type<RuleStatus>().notNull().default('Draft'),
+  sortOrder: integer('sort_order').notNull().default(0),
+  insertAfterCode: text('insert_after_code'),
+  importBatchId: text('import_batch_id').references(() => importBatchesTable.id, {
+    onDelete: 'set null',
+  }),
+  createdById: text('created_by_id').references(() => usersTable.id, {
+    onDelete: 'set null',
+  }),
+  updatedByName: text('updated_by_name').notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
 // ---------------------------------------------------------------------------
 // 5. Normalized Tagging
 // ---------------------------------------------------------------------------
@@ -621,6 +669,7 @@ export type DomainEntityType =
   | 'game_signal'
   | 'spell_definition'
   | 'spell_technique'
+  | 'content_block'
   | 'herb'
   | 'alchemy_recipe'
   | 'crafting_material'

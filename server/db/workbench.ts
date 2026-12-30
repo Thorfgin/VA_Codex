@@ -39,6 +39,7 @@ const VALID_ENTITY_TYPES: readonly DomainEntityType[] = [
   'game_signal',
   'spell_definition',
   'spell_technique',
+  'content_block',
   'herb',
   'alchemy_recipe',
   'crafting_material',
@@ -287,6 +288,28 @@ export const UNIFIED_ITEMS_CTE = `
       name_nl AS default_tie,
       FALSE AS is_custom_imbue
     FROM spell_techniques
+    UNION ALL
+    SELECT
+      id,
+      code,
+      title_nl,
+      COALESCE(NULLIF(title_en, ''), title_nl) AS title_en,
+      content_nl,
+      content_en,
+      category_slug,
+      'content_block'::text AS entity_type,
+      14 AS kind_rank,
+      COALESCE(NULLIF(section_ref, ''), page_slug) AS source_book,
+      import_batch_id,
+      version_id,
+      status,
+      sort_order,
+      created_by_id,
+      updated_by_name,
+      updated_at,
+      title_nl AS default_tie,
+      FALSE AS is_custom_imbue
+    FROM content_blocks
     UNION ALL
     SELECT
       id,
@@ -833,6 +856,28 @@ export async function queryPaginatedWorkbenchItems(
       FROM spell_techniques st
       UNION ALL
       SELECT
+        cb.id,
+        cb.code,
+        cb.title_nl,
+        COALESCE(NULLIF(cb.title_en, ''), cb.title_nl) AS title_en,
+        cb.content_nl,
+        cb.content_en,
+        cb.category_slug,
+        'content_block'::text AS entity_type,
+        14 AS kind_rank,
+        COALESCE(NULLIF(cb.section_ref, ''), cb.page_slug) AS source_book,
+        cb.import_batch_id,
+        cb.version_id,
+        cb.status,
+        cb.sort_order,
+        cb.created_by_id,
+        cb.updated_by_name,
+        cb.updated_at,
+        cb.title_nl AS default_tie,
+        FALSE AS is_custom_imbue
+      FROM content_blocks cb
+      UNION ALL
+      SELECT
         im.id,
         im.code,
         im.name AS title_nl,
@@ -941,6 +986,8 @@ export async function queryPaginatedWorkbenchItems(
       SELECT id, code, 'spell_definition'::text AS entity_type, version_id, status, created_by_id, updated_by_name, FALSE AS is_custom_imbue FROM spell_definitions
       UNION ALL
       SELECT id, code, 'spell_technique'::text AS entity_type, version_id, status, created_by_id, updated_by_name, FALSE AS is_custom_imbue FROM spell_techniques
+      UNION ALL
+      SELECT id, code, 'content_block'::text AS entity_type, version_id, status, created_by_id, updated_by_name, FALSE AS is_custom_imbue FROM content_blocks
       UNION ALL
       SELECT id, code, 'imbue'::text AS entity_type, version_id, status, created_by_id, updated_by_name, is_custom AS is_custom_imbue FROM imbues
       UNION ALL

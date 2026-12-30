@@ -14,7 +14,13 @@ import {
   X,
 } from 'lucide-react';
 import { RuleCategory, RulesetItem, User } from '../types';
-import { SKILL_POINTS_SEED_ITEMS } from '../data/skillPoints';
+import {
+  ContentBlockEntry,
+  ContentPageEntry,
+  INITIAL_CONTENT_PAGES,
+  buildDefaultContentBlockEntries,
+  inferContentBlockPageSlug,
+} from '../data/contentPagesSeed';
 import {
   renderFormattedParagraph,
   stripParagraphMarkup,
@@ -43,8 +49,11 @@ export interface SkillPointBlock {
 }
 
 interface SkillPointsSectionProps {
+  pageSlug?: string;
   currentUser: User | null;
   inspectableItems: RulesetItem[];
+  contentPages?: ContentPageEntry[];
+  contentBlocks?: ContentBlockEntry[];
   onCreateItem: (draft: {
     code: string;
     titleNl: string;
@@ -96,12 +105,34 @@ export function formatSkillPointsOrderList(
     .join('\n\n');
 }
 
-export const SkillPointsSection: React.FC<SkillPointsSectionProps> = ({
+export const ContentBlocksSection: React.FC<SkillPointsSectionProps> = ({
+  pageSlug = 'skills-points',
   currentUser,
   inspectableItems,
+  contentPages = INITIAL_CONTENT_PAGES,
+  contentBlocks,
   onCreateItem,
   onOpenProposal,
 }) => {
+  const activePage = useMemo<ContentPageEntry>(
+    () =>
+      contentPages.find((p) => p.slug === pageSlug) ??
+      INITIAL_CONTENT_PAGES.find((p) => p.slug === pageSlug) ?? {
+        slug: pageSlug,
+        categorySlug: 'Vaardigheden',
+        titleNl: pageSlug,
+        titleEn: pageSlug,
+        subtitleNl: '',
+        subtitleEn: '',
+        codePrefix: 'VA-DOC',
+        sortOrder: 99,
+      },
+    [contentPages, pageSlug]
+  );
+  const pagePrefix = activePage.codePrefix.toUpperCase();
+  const pageCategory = activePage.categorySlug;
+  const pageLabel = activePage.titleEn || activePage.titleNl;
+  const pageTag = `page:${pageSlug}`;
   const [lang, setLang] = useState<'nl' | 'en'>('nl');
   const [modal, setModal] = useState<BlockModalState | null>(null);
   const [isReorderMode, setIsReorderMode] = useState(false);
@@ -135,12 +166,17 @@ export const SkillPointsSection: React.FC<SkillPointsSectionProps> = ({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [modal]);
 
-  // Build ordered Skill Points blocks (both pending New Proposals & Approved/Published blocks)
+  // Build ordered blocks for this page from live content_blocks + active proposal overlays
   const { orderedBlocks, pendingReorderProposals } = useMemo(() => {
+    const hdrPrefix = `${pagePrefix}-HDR-`;
+    const parPrefix = `${pagePrefix}-PAR-`;
+    const editPrefix = `${pagePrefix}-EDIT-`;
+    const reorderPrefix = `${pagePrefix}-REORDER-`;
+
     const deletionProposals = inspectableItems.filter((item) => {
       const code = item.code.toUpperCase();
       return (
-        (code.startsWith('VA-SKPT-HDR-') || code.startsWith('VA-SKPT-PAR-')) &&
+        (code.startsWith(hdrPrefix) || code.startsWith(parPrefix)) &&
         code.endsWith('-DEL') &&
         item.status !== 'Archived'
       );
@@ -148,13 +184,13 @@ export const SkillPointsSection: React.FC<SkillPointsSectionProps> = ({
 
     const editProposals = inspectableItems.filter(
       (item) =>
-        item.code.toUpperCase().startsWith('VA-SKPT-EDIT-') &&
+        item.code.toUpperCase().startsWith(editPrefix) &&
         item.status !== 'Archived'
     );
 
     const reorderProposals = inspectableItems.filter(
       (item) =>
-        item.code.toUpperCase().startsWith('VA-SKPT-REORDER-') &&
+        item.code.toUpperCase().startsWith(reorderPrefix) &&
         item.status !== 'Archived'
     );
 
@@ -172,20 +208,68 @@ export const SkillPointsSection: React.FC<SkillPointsSectionProps> = ({
         return seqB - seqA;
       })[0];
 
+    const liveDbBlocks = (
+      contentBlocks && contentBlocks.length > 0
+        ? contentBlocks
+        : pageSlug === 'skills-points'
+        ? buildDefaultContentBlockEntries()
+        : []
+    ).filter((b) => b.pageSlug === pageSlug);
+
+    const sortOrderByCode = new Map<string, number>();
+    const insertAfterByCode = new Map<string, string>();
+    const dbBlockItems: RulesetItem[] = liveDbBlocks.map((b) => {
+      sortOrderByCode.set(b.code.toUpperCase(), b.sortOrder);
+      if (b.insertAfterCode) {
+        insertAfterByCode.set(b.code.toUpperCase(), b.insertAfterCode);
+      }
+      return {
+        id: b.id,
+        code: b.code,
+        titleNl: b.titleNl,
+        titleEn: b.titleEn || b.titleNl,
+        category: b.categorySlug,
+        itemKind: 'content_block',
+        sourceBook: b.sectionRef || pageLabel,
+        version: b.version,
+        status: b.status,
+        contentNl: b.contentNl,
+        contentEn: b.contentEn,
+        tags: Array.from(
+          new Set([
+            ...(b.tags ?? []),
+            pageTag,
+            b.blockType === 'header' ? 'Header' : 'Paragraph',
+          ])
+        ),
+        updatedAt: b.updatedAt ?? '',
+        updatedBy: b.updatedBy ?? 'Codex Canon',
+        votesFor: 0,
+        votesAgainst: 0,
+        votesAbstain: 0,
+        votedBy: {},
+      };
+    });
+
     const inspectableCodes = new Set(
       inspectableItems.map((item) => item.code.toUpperCase())
     );
     const mergedRawBlocks = [
-      ...inspectableItems,
-      ...SKILL_POINTS_SEED_ITEMS.filter(
-        (seed) => !inspectableCodes.has(seed.code.toUpperCase())
+      ...inspectableItems.filter((item) => {
+        if (item.itemKind === 'content_block') {
+          return inferContentBlockPageSlug(item.code, item.tags, item.sourceBook) === pageSlug;
+        }
+        return true;
+      }),
+      ...dbBlockItems.filter(
+        (b) => !inspectableCodes.has(b.code.toUpperCase())
       ),
     ];
 
     const rawBlocks = mergedRawBlocks.filter((item) => {
       const code = item.code.toUpperCase();
       if (
-        (!code.startsWith('VA-SKPT-HDR-') && !code.startsWith('VA-SKPT-PAR-')) ||
+        (!code.startsWith(hdrPrefix) && !code.startsWith(parPrefix)) ||
         code.endsWith('-DEL') ||
         item.status === 'Archived'
       ) {
@@ -232,15 +316,18 @@ export const SkillPointsSection: React.FC<SkillPointsSectionProps> = ({
         : null;
 
       const effectiveSource = approvedEdit ?? item;
+      const dbOrder = sortOrderByCode.get(codeUpper);
       const seqTag = Number(getTagValue(item.tags, 'sp-seq:') ?? 0);
-      const idNum = Number(item.id.replace(/\D/g, '') || 0);
-      const seq = seqTag || idNum || rawBlocks.length - index;
-      const insertAfter = getTagValue(item.tags, 'sp-after:') ?? '__end__';
+      const seq = dbOrder ?? (seqTag || index + 1);
+      const insertAfter =
+        insertAfterByCode.get(codeUpper) ??
+        getTagValue(item.tags, 'sp-after:') ??
+        '__end__';
 
       resolvedBlocks.push({
         item,
         code: item.code,
-        blockType: codeUpper.startsWith('VA-SKPT-HDR-') ? 'header' : 'paragraph',
+        blockType: codeUpper.startsWith(hdrPrefix) ? 'header' : 'paragraph',
         isPendingNew: item.status === 'Draft' || item.status === 'Under Review',
         seq,
         insertAfter,
@@ -253,7 +340,7 @@ export const SkillPointsSection: React.FC<SkillPointsSectionProps> = ({
       });
     });
 
-    // Sort chronologically ascending so initial placement resolves naturally
+    // Sort by persisted DB sort_order (and proposal timestamp for brand-new drafts)
     resolvedBlocks.sort((a, b) => a.seq - b.seq);
 
     const arranged: SkillPointBlock[] = [];
@@ -311,7 +398,7 @@ export const SkillPointsSection: React.FC<SkillPointsSectionProps> = ({
       orderedBlocks: arranged,
       pendingReorderProposals: activeReorder,
     };
-  }, [inspectableItems, canViewProposals]);
+  }, [inspectableItems, contentBlocks, pageSlug, pagePrefix, pageLabel, pageTag, canViewProposals]);
 
   const orderedParagraphs = useMemo(
     () => orderedBlocks.filter((b) => b.blockType === 'paragraph'),
@@ -442,19 +529,19 @@ export const SkillPointsSection: React.FC<SkillPointsSectionProps> = ({
       .join('\n\n');
 
     onCreateItem({
-      code: `VA-SKPT-REORDER-${String(stamp).slice(-6)}`,
-      titleNl: 'Volgordevoorstel: Skill Points paragrafen',
-      titleEn: 'Reorder proposal: Skill Points paragraphs',
-      category: 'Vaardigheden',
-      sourceBook: 'Skills — Skill Points Reorder V07-Draft',
+      code: `${pagePrefix}-REORDER-${String(stamp).slice(-6)}`,
+      titleNl: `Volgordevoorstel: ${activePage.titleNl} paragrafen`,
+      titleEn: `Reorder proposal: ${pageLabel} paragraphs`,
+      category: pageCategory,
+      sourceBook: `${pageLabel} Reorder V07-Draft`,
       version: 'V07-Draft',
       contentNl: afterNl,
       contentEn: afterEn,
       tags: [
-        'Skill Points',
-        'Skill Points Reorder',
+        pageLabel,
+        pageTag,
         'Reorder Proposal',
-        'Vaardigheden',
+        pageCategory,
         `sp-seq:${stamp}`,
         `sp-before-order:${currentParagraphCodes.join('|')}`,
         `sp-after-order:${draftParagraphOrder.join('|')}`,
@@ -478,21 +565,21 @@ export const SkillPointsSection: React.FC<SkillPointsSectionProps> = ({
         .replace(/[^A-Za-z0-9]/g, '')
         .toUpperCase()
         .slice(0, 8);
-      const code = `VA-SKPT-HDR-${slug || 'SECTION'}-${shortId.slice(-4)}`;
+      const code = `${pagePrefix}-HDR-${slug || 'SECTION'}-${shortId.slice(-4)}`;
       onCreateItem({
         code,
         titleNl: formTitleNl.trim(),
         titleEn: formTitleEn.trim(),
-        category: 'Vaardigheden',
-        sourceBook: 'Skills — Skill Points Header V07-Draft',
+        category: pageCategory,
+        sourceBook: `${pageLabel} Header V07-Draft`,
         version: 'V07-Draft',
         contentNl: formTitleNl.trim(),
         contentEn: formTitleEn.trim(),
         tags: [
-          'Skill Points',
-          'Skill Points Block',
+          pageLabel,
+          pageTag,
           'Header',
-          'Vaardigheden',
+          pageCategory,
           `sp-seq:${stamp}`,
           `sp-after:${formPlacement}`,
         ],
@@ -503,21 +590,21 @@ export const SkillPointsSection: React.FC<SkillPointsSectionProps> = ({
 
     if (modal.mode === 'new-paragraph') {
       if (!formContentNl.trim() || !formContentEn.trim()) return;
-      const code = `VA-SKPT-PAR-${shortId}`;
+      const code = `${pagePrefix}-PAR-${shortId}`;
       onCreateItem({
         code,
         titleNl: summarizeText(formContentNl.trim(), 48),
         titleEn: summarizeText(formContentEn.trim(), 48),
-        category: 'Vaardigheden',
-        sourceBook: 'Skills — Skill Points Paragraph V07-Draft',
+        category: pageCategory,
+        sourceBook: `${pageLabel} Paragraph V07-Draft`,
         version: 'V07-Draft',
         contentNl: formContentNl.trim(),
         contentEn: formContentEn.trim(),
         tags: [
-          'Skill Points',
-          'Skill Points Block',
+          pageLabel,
+          pageTag,
           'Paragraph',
-          'Vaardigheden',
+          pageCategory,
           `sp-seq:${stamp}`,
           `sp-after:${formPlacement}`,
         ],
@@ -533,29 +620,29 @@ export const SkillPointsSection: React.FC<SkillPointsSectionProps> = ({
       if (!isHeader && (!formContentNl.trim() || !formContentEn.trim())) return;
 
       const targetShort = target.code
-        .replace(/^VA-SKPT-(HDR|PAR)-/i, '')
+        .replace(new RegExp(`^${pagePrefix}-(HDR|PAR)-`, 'i'), '')
         .replace(/[^A-Za-z0-9]/g, '')
         .toUpperCase()
         .slice(0, 12);
 
       onCreateItem({
-        code: `VA-SKPT-EDIT-${targetShort}-${shortId.slice(-4)}`,
+        code: `${pagePrefix}-EDIT-${targetShort}-${shortId.slice(-4)}`,
         titleNl: isHeader
           ? formTitleNl.trim()
           : summarizeText(formContentNl.trim(), 48),
         titleEn: isHeader
           ? formTitleEn.trim()
           : summarizeText(formContentEn.trim(), 48),
-        category: 'Vaardigheden',
-        sourceBook: `Skills — Skill Points Edit (${target.code}) V07-Draft`,
+        category: pageCategory,
+        sourceBook: `${pageLabel} Edit (${target.code}) V07-Draft`,
         version: 'V07-Draft',
         contentNl: isHeader ? formTitleNl.trim() : formContentNl.trim(),
         contentEn: isHeader ? formTitleEn.trim() : formContentEn.trim(),
         tags: [
-          'Skill Points',
-          'Skill Points Edit',
+          pageLabel,
+          pageTag,
           isHeader ? 'Header' : 'Paragraph',
-          'Vaardigheden',
+          pageCategory,
           `sp-target:${target.code}`,
         ],
       });
@@ -585,8 +672,8 @@ export const SkillPointsSection: React.FC<SkillPointsSectionProps> = ({
             ? target.titleEn || target.titleNl
             : summarizeText(target.contentEn || target.contentNl, 40)
         }`,
-        category: 'Vaardigheden',
-        sourceBook: `Skills — Skill Points Removal (${target.code}) V07-Draft`,
+        category: pageCategory,
+        sourceBook: `${pageLabel} Removal (${target.code}) V07-Draft`,
         version: 'V07-Draft',
         contentNl: `${
           rationaleNl
@@ -599,11 +686,11 @@ export const SkillPointsSection: React.FC<SkillPointsSectionProps> = ({
             : `Proposal to remove this ${isHeader ? 'header' : 'paragraph'} block.\n\n`
         }Current text:\n${previewEn}`,
         tags: [
-          'Skill Points',
-          'Skill Points Removal',
+          pageLabel,
+          pageTag,
           'Removal Proposal',
           isHeader ? 'Header' : 'Paragraph',
-          'Vaardigheden',
+          pageCategory,
           `sp-target:${target.code}`,
         ],
       });
@@ -618,17 +705,18 @@ export const SkillPointsSection: React.FC<SkillPointsSectionProps> = ({
         <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-end">
           <div className="space-y-1">
             <p className="font-mono text-[11px] uppercase tracking-[0.14em] text-[#800020]">
-              01 · Core Rules · Skills
+              {pageCategory}
             </p>
             <h2 className="font-serif text-3xl font-semibold text-[#1C1917]">
-              Skill Points
+              {pageLabel}
             </h2>
             <p className="text-xs text-[#6B6560]">
               {canAuthor
                 ? 'Build this page with Header and Paragraph proposals. Use the flag toggle to switch paragraph text between Dutch and English.'
                 : canViewProposals
                 ? 'Review published rules and active proposals below. Use the flag toggle to switch paragraph text between Dutch and English.'
-                : 'Rules for earning and spending skill points (XP). Use the flag toggle to switch paragraph text between Dutch and English.'}
+                : (lang === 'en' ? activePage.subtitleEn || activePage.subtitleNl : activePage.subtitleNl || activePage.subtitleEn) ||
+                  'Use the flag toggle to switch paragraph text between Dutch and English.'}
             </p>
           </div>
 
@@ -1351,3 +1439,7 @@ export const SkillPointsSection: React.FC<SkillPointsSectionProps> = ({
     </div>
   );
 };
+
+export const SkillPointsSection: React.FC<SkillPointsSectionProps> = (props) => (
+  <ContentBlocksSection pageSlug="skills-points" {...props} />
+);

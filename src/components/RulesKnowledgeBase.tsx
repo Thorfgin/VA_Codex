@@ -63,6 +63,10 @@ import {
   MOCK_SPELL_TECHNIQUES,
   SpellTechniqueEntry,
 } from './SpellsTechniquesSection';
+import type {
+  ContentBlockEntry,
+  ContentPageEntry,
+} from '../data/contentPagesSeed';
 import {
   MaterialDetailModal,
   MundaneRecipeDetailModal,
@@ -166,6 +170,8 @@ interface RulesKnowledgeBaseProps {
   skills?: SkillEntry[];
   spellDefinitions?: SpellTypeEntry[];
   spellTechniques?: SpellTechniqueEntry[];
+  contentPages?: ContentPageEntry[];
+  contentBlocks?: ContentBlockEntry[];
   imbues?: ImbueInscription[];
   lands?: LandInfo[];
   peoples?: PeopleInfo[];
@@ -739,6 +745,8 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
   skills = MOCK_SKILLS,
   spellDefinitions,
   spellTechniques = MOCK_SPELL_TECHNIQUES,
+  contentPages,
+  contentBlocks,
   imbues,
   lands = INITIAL_LANDS,
   peoples = INITIAL_PEOPLES,
@@ -3028,8 +3036,11 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
       {/* Skills: Skill Points (block-based composer & proposals) */}
       {(subTab === 'skills' || subTab === 'skills-points') && (
         <SkillPointsSection
+          pageSlug="skills-points"
           currentUser={currentUser}
           inspectableItems={inspectableItems}
+          contentPages={contentPages}
+          contentBlocks={contentBlocks}
           onCreateItem={onCreateItem}
           onOpenProposal={(ruleId) => setSelectedRuleId(ruleId)}
         />

@@ -19,6 +19,8 @@ import {
   alchemyRecipeHerbsTable,
   alchemyRecipesTable,
   combatCallsTable,
+  contentBlocksTable,
+  contentPagesTable,
   craftingMaterialsTable,
   craftingRecipeMaterialsTable,
   craftingRecipesTable,
@@ -71,6 +73,13 @@ import {
   inferSpellTechniqueKind,
   inferSpellTechniqueTier,
 } from '../../src/data/spellTechniquesSeed.js';
+import {
+  ContentBlockEntry,
+  ContentBlockType,
+  ContentPageEntry,
+  inferContentBlockPageSlug,
+  inferContentBlockType,
+} from '../../src/data/contentPagesSeed.js';
 import type { CodexDatabase } from './client.js';
 
 type DbExecutor = Pick<
@@ -1234,6 +1243,8 @@ export interface LoadedDomainCatalog {
   gameSignals: GameSignal[];
   spellDefinitions: SpellTypeEntry[];
   spellTechniques: SpellTechniqueEntry[];
+  contentPages: ContentPageEntry[];
+  contentBlocks: ContentBlockEntry[];
   herbs: HerbInfo[];
   alchemyRecipes: AlchemyRecipe[];
   craftingMaterials: CraftingMaterial[];
@@ -1251,6 +1262,8 @@ export interface LoadedDomainCatalog {
   rawSpellDefinitions: (typeof spellDefinitionsTable.$inferSelect)[];
   rawSpellTechniques: (typeof spellTechniquesTable.$inferSelect)[];
   spellTechniqueTypesById: Map<string, string[]>;
+  rawContentPages: (typeof contentPagesTable.$inferSelect)[];
+  rawContentBlocks: (typeof contentBlocksTable.$inferSelect)[];
   rawHerbs: (typeof herbsTable.$inferSelect)[];
   rawRecipes: (typeof alchemyRecipesTable.$inferSelect)[];
   rawMaterials: (typeof craftingMaterialsTable.$inferSelect)[];
@@ -1275,6 +1288,8 @@ export async function loadDomainCatalog(db: CodexDatabase): Promise<LoadedDomain
     spellDefRows,
     spellTechniqueRows,
     spellTechniqueTypeRows,
+    contentPageRows,
+    contentBlockRows,
     herbRows,
     recipeRows,
     recipeHerbRows,
@@ -1298,6 +1313,8 @@ export async function loadDomainCatalog(db: CodexDatabase): Promise<LoadedDomain
     db.select().from(spellDefinitionsTable),
     db.select().from(spellTechniquesTable),
     db.select().from(spellTechniqueTypesTable),
+    db.select().from(contentPagesTable),
+    db.select().from(contentBlocksTable),
     db.select().from(herbsTable),
     db.select().from(alchemyRecipesTable),
     db.select().from(alchemyRecipeHerbsTable),
@@ -1990,6 +2007,80 @@ export async function loadDomainCatalog(db: CodexDatabase): Promise<LoadedDomain
       durationEn: row.durationEn,
     }));
 
+  const sortedContentPages = contentPageRows
+    .slice()
+    .sort((a, b) => a.sortOrder - b.sortOrder || a.slug.localeCompare(b.slug));
+
+  const contentPages: ContentPageEntry[] = sortedContentPages.map((row) => ({
+    slug: row.slug,
+    categorySlug: row.categorySlug as RuleCategory,
+    titleNl: row.titleNl,
+    titleEn: row.titleEn || row.titleNl,
+    subtitleNl: row.subtitleNl,
+    subtitleEn: row.subtitleEn,
+    codePrefix: row.codePrefix,
+    sortOrder: row.sortOrder,
+  }));
+
+  const sortedContentBlocks = contentBlockRows
+    .slice()
+    .sort(
+      (a, b) =>
+        a.pageSlug.localeCompare(b.pageSlug) ||
+        a.sortOrder - b.sortOrder ||
+        a.code.localeCompare(b.code)
+    );
+
+  const contentBlockItems: RulesetItem[] = sortedContentBlocks.map((row) => {
+    entityTypeById.set(row.id, 'content_block');
+    const k = entityKey('content_block', row.id);
+    const votes = votesByEntity.get(k);
+    return {
+      id: row.id,
+      code: row.code,
+      titleNl: row.titleNl,
+      titleEn: row.titleEn || row.titleNl,
+      category: row.categorySlug as RuleCategory,
+      itemKind: 'content_block',
+      sourceBook: row.sectionRef || row.pageSlug,
+      importBatchId: row.importBatchId ?? undefined,
+      version: versionLabelById.get(row.versionId) ?? row.versionId,
+      status: row.status,
+      contentNl: row.contentNl,
+      contentEn: row.contentEn,
+      tags: tagsByEntity.get(k) ?? [],
+      updatedAt: formatDateOnly(row.updatedAt),
+      updatedBy: row.updatedByName,
+      createdById: row.createdById ?? undefined,
+      votesFor: votes?.votesFor ?? 0,
+      votesAgainst: votes?.votesAgainst ?? 0,
+      votesAbstain: votes?.votesAbstain ?? 0,
+      votedBy: votes?.votedBy ?? {},
+    };
+  });
+
+  const contentBlocks: ContentBlockEntry[] = sortedContentBlocks
+    .filter((row) => row.status === 'Published')
+    .map((row) => ({
+      id: row.id,
+      pageSlug: row.pageSlug,
+      code: row.code,
+      blockType: row.blockType,
+      titleNl: row.titleNl,
+      titleEn: row.titleEn || row.titleNl,
+      contentNl: row.contentNl,
+      contentEn: row.contentEn,
+      categorySlug: row.categorySlug as RuleCategory,
+      version: versionLabelById.get(row.versionId) ?? row.versionId,
+      sectionRef: row.sectionRef ?? undefined,
+      status: row.status,
+      sortOrder: row.sortOrder,
+      insertAfterCode: row.insertAfterCode,
+      tags: tagsByEntity.get(entityKey('content_block', row.id)) ?? [],
+      updatedAt: formatDateOnly(row.updatedAt),
+      updatedBy: row.updatedByName,
+    }));
+
   const imbues: ImbueInscription[] = sortedImbues
     .filter((row) => row.status === 'Published')
     .map((row) => ({
@@ -2045,6 +2136,7 @@ export async function loadDomainCatalog(db: CodexDatabase): Promise<LoadedDomain
       ...signalItems,
       ...spellDefinitionItems,
       ...spellTechniqueItems,
+      ...contentBlockItems,
       ...herbItems,
       ...recipeItems,
       ...materialItems,
@@ -2058,6 +2150,8 @@ export async function loadDomainCatalog(db: CodexDatabase): Promise<LoadedDomain
     gameSignals,
     spellDefinitions,
     spellTechniques,
+    contentPages,
+    contentBlocks,
     herbs,
     alchemyRecipes,
     craftingMaterials,
@@ -2075,6 +2169,8 @@ export async function loadDomainCatalog(db: CodexDatabase): Promise<LoadedDomain
     rawSpellDefinitions: sortedSpellDefs,
     rawSpellTechniques: sortedSpellTechniques,
     spellTechniqueTypesById,
+    rawContentPages: sortedContentPages,
+    rawContentBlocks: sortedContentBlocks,
     rawHerbs: sortedHerbs,
     rawRecipes: sortedRecipes,
     rawMaterials: sortedMaterials,
@@ -2101,6 +2197,7 @@ export interface LocatedDomainEntity {
   spellDefinitionRow?: typeof spellDefinitionsTable.$inferSelect;
   spellTechniqueRow?: typeof spellTechniquesTable.$inferSelect;
   spellTypes?: string[];
+  contentBlockRow?: typeof contentBlocksTable.$inferSelect;
   herbRow?: typeof herbsTable.$inferSelect;
   recipeRow?: typeof alchemyRecipesTable.$inferSelect;
   materialRow?: typeof craftingMaterialsTable.$inferSelect;
@@ -2196,6 +2293,8 @@ export async function findDomainEntityById(
     (await db.select().from(spellDefinitionsTable).where(eq(spellDefinitionsTable.id, trimmedId)))[0] ?? null;
   const trySpellTechnique = async () =>
     (await db.select().from(spellTechniquesTable).where(eq(spellTechniquesTable.id, trimmedId)))[0] ?? null;
+  const tryContentBlock = async () =>
+    (await db.select().from(contentBlocksTable).where(eq(contentBlocksTable.id, trimmedId)))[0] ?? null;
   const tryHerb = async () =>
     (await db.select().from(herbsTable).where(eq(herbsTable.id, trimmedId)))[0] ?? null;
   const tryRecipe = async () =>
@@ -2217,6 +2316,7 @@ export async function findDomainEntityById(
   let signalRow: typeof gameSignalsTable.$inferSelect | null = null;
   let spellDefinitionRow: typeof spellDefinitionsTable.$inferSelect | null = null;
   let spellTechniqueRow: typeof spellTechniquesTable.$inferSelect | null = null;
+  let contentBlockRow: typeof contentBlocksTable.$inferSelect | null = null;
   let herbRow: typeof herbsTable.$inferSelect | null = null;
   let recipeRow: typeof alchemyRecipesTable.$inferSelect | null = null;
   let materialRow: typeof craftingMaterialsTable.$inferSelect | null = null;
@@ -2246,6 +2346,11 @@ export async function findDomainEntityById(
     trimmedId.startsWith('st-')
   )
     spellTechniqueRow = await trySpellTechnique();
+  else if (
+    trimmedId.startsWith('skpt-seed-') ||
+    trimmedId.startsWith('cblk-')
+  )
+    contentBlockRow = await tryContentBlock();
   else if (trimmedId.startsWith('herb-')) herbRow = await tryHerb();
   else if (trimmedId.startsWith('alc-')) recipeRow = await tryRecipe();
   else if (trimmedId.startsWith('mat-')) materialRow = await tryMaterial();
@@ -2261,6 +2366,7 @@ export async function findDomainEntityById(
     !signalRow &&
     !spellDefinitionRow &&
     !spellTechniqueRow &&
+    !contentBlockRow &&
     !herbRow &&
     !recipeRow &&
     !materialRow &&
@@ -2276,6 +2382,7 @@ export async function findDomainEntityById(
       signalRow,
       spellDefinitionRow,
       spellTechniqueRow,
+      contentBlockRow,
       herbRow,
       recipeRow,
       materialRow,
@@ -2290,6 +2397,7 @@ export async function findDomainEntityById(
       trySignal(),
       trySpellDef(),
       trySpellTechnique(),
+      tryContentBlock(),
       tryHerb(),
       tryRecipe(),
       tryMaterial(),
@@ -2665,6 +2773,43 @@ export async function findDomainEntityById(
     };
   }
 
+  if (contentBlockRow) {
+    const meta = await loadSingleEntityMeta(
+      db,
+      'content_block',
+      contentBlockRow.id,
+      contentBlockRow.versionId
+    );
+    return {
+      entityType: 'content_block',
+      id: contentBlockRow.id,
+      versionId: contentBlockRow.versionId,
+      contentBlockRow,
+      item: {
+        id: contentBlockRow.id,
+        code: contentBlockRow.code,
+        titleNl: contentBlockRow.titleNl,
+        titleEn: contentBlockRow.titleEn || contentBlockRow.titleNl,
+        category: contentBlockRow.categorySlug as RuleCategory,
+        itemKind: 'content_block',
+        sourceBook: contentBlockRow.sectionRef || contentBlockRow.pageSlug,
+        importBatchId: contentBlockRow.importBatchId ?? undefined,
+        version: meta.versionLabel,
+        status: contentBlockRow.status,
+        contentNl: contentBlockRow.contentNl,
+        contentEn: contentBlockRow.contentEn,
+        tags: meta.tags,
+        updatedAt: formatDateOnly(contentBlockRow.updatedAt),
+        updatedBy: contentBlockRow.updatedByName,
+        createdById: contentBlockRow.createdById ?? undefined,
+        votesFor: meta.votesFor,
+        votesAgainst: meta.votesAgainst,
+        votesAbstain: meta.votesAbstain,
+        votedBy: meta.votedBy,
+      },
+    };
+  }
+
   if (imbueRow) {
     const meta = await loadSingleEntityMeta(db, 'imbue', imbueRow.id, imbueRow.versionId);
     return {
@@ -2841,6 +2986,11 @@ export async function updateDomainStatus(
       .update(spellTechniquesTable)
       .set({ status, updatedByName, updatedAt: now })
       .where(eq(spellTechniquesTable.id, id));
+  } else if (entityType === 'content_block') {
+    await db
+      .update(contentBlocksTable)
+      .set({ status, updatedByName, updatedAt: now })
+      .where(eq(contentBlocksTable.id, id));
   } else if (entityType === 'herb') {
     await db
       .update(herbsTable)
@@ -2899,6 +3049,8 @@ export async function deleteDomainEntity(
     await db.delete(spellDefinitionsTable).where(eq(spellDefinitionsTable.id, id));
   } else if (entityType === 'spell_technique') {
     await db.delete(spellTechniquesTable).where(eq(spellTechniquesTable.id, id));
+  } else if (entityType === 'content_block') {
+    await db.delete(contentBlocksTable).where(eq(contentBlocksTable.id, id));
   } else if (entityType === 'herb') {
     await db.delete(herbsTable).where(eq(herbsTable.id, id));
   } else if (entityType === 'alchemy_recipe') {

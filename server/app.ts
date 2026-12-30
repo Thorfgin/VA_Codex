@@ -48,12 +48,20 @@ import {
 import { MOCK_SKILLS, SKILL_DEFINITIONS } from '../src/data/skills.js';
 import { GENERAL_DEFINITIONS, SPELL_DEFINITIONS, SPELL_TYPES } from '../src/data/spellTypes.js';
 import { INITIAL_SPELL_TECHNIQUES } from '../src/data/spellTechniquesSeed.js';
+import {
+  INITIAL_CONTENT_PAGES,
+  buildDefaultContentBlockEntries,
+  inferContentBlockPageSlug,
+  inferContentBlockType,
+} from '../src/data/contentPagesSeed.js';
 import { inferEntityType } from '../src/data/callsSignalsSeed.js';
 import {
   adminAuditLogsTable,
   alchemyRecipesTable,
   combatCallsTable,
   committeeCommentsTable,
+  contentBlocksTable,
+  contentPagesTable,
   craftingMaterialsTable,
   craftingRecipesTable,
   gameSignalsTable,
@@ -733,6 +741,8 @@ export function createApp() {
         gameSignals: GAME_SIGNALS,
         spellDefinitions: fallbackSpellDefinitions,
         spellTechniques: INITIAL_SPELL_TECHNIQUES,
+        contentPages: INITIAL_CONTENT_PAGES,
+        contentBlocks: buildDefaultContentBlockEntries(),
         herbs: HERBS_DATA,
         alchemyRecipes: ALCHEMY_RECIPES,
         craftingMaterials: CRAFTING_MATERIALS,
@@ -827,6 +837,8 @@ export function createApp() {
         gameSignals: catalog.gameSignals,
         spellDefinitions: catalog.spellDefinitions,
         spellTechniques: catalog.spellTechniques,
+        contentPages: catalog.contentPages,
+        contentBlocks: catalog.contentBlocks,
         herbs: catalog.herbs,
         alchemyRecipes: catalog.alchemyRecipes,
         craftingMaterials: catalog.craftingMaterials,
@@ -1203,6 +1215,8 @@ export function createApp() {
         ? 'spdef'
         : entityType === 'spell_technique'
         ? 'st'
+        : entityType === 'content_block'
+        ? 'cblk'
         : entityType === 'herb'
         ? 'herb'
         : entityType === 'alchemy_recipe'
@@ -1507,6 +1521,50 @@ export function createApp() {
         updatedAt: now,
       });
       await syncSpellTechniqueTypes(ctx.db, id, parsed.spellTypes, defIdByName);
+    } else if (entityType === 'content_block') {
+      const requestedPage = inferContentBlockPageSlug(code, tags, sectionRef);
+      const pageRows = await ctx.db
+        .select({ slug: contentPagesTable.slug })
+        .from(contentPagesTable);
+      const validSlugs = new Set(pageRows.map((p) => p.slug));
+      const pageSlug = validSlugs.has(requestedPage)
+        ? requestedPage
+        : validSlugs.has('skills-points')
+        ? 'skills-points'
+        : null;
+      if (!pageSlug) {
+        res.status(400).json({ error: `Unknown content page "${requestedPage}".` });
+        return;
+      }
+      const existingBlocks = await ctx.db
+        .select({ sortOrder: contentBlocksTable.sortOrder })
+        .from(contentBlocksTable)
+        .where(eq(contentBlocksTable.pageSlug, pageSlug));
+      const maxOrder = existingBlocks.reduce((acc, b) => Math.max(acc, b.sortOrder), 0);
+      const seqTag = tags.find((t) => t.startsWith('sp-seq:'));
+      const afterTag = tags.find((t) => t.startsWith('sp-after:'));
+      const insertAfterCode = afterTag ? afterTag.slice('sp-after:'.length).trim() || null : null;
+      const blockType = inferContentBlockType(code, tags);
+      await ctx.db.insert(contentBlocksTable).values({
+        id,
+        pageSlug,
+        code,
+        blockType,
+        titleNl,
+        titleEn: titleEn || titleNl,
+        contentNl: storedContentNl,
+        contentEn: storedContentEn,
+        categorySlug: category,
+        versionId,
+        sectionRef,
+        status: 'Draft',
+        sortOrder: seqTag ? maxOrder + 1 : maxOrder + 1,
+        insertAfterCode,
+        createdById: ctx.user.id,
+        updatedByName: ctx.user.name,
+        createdAt: now,
+        updatedAt: now,
+      });
     } else if (entityType === 'imbue') {
       const parsed = parseImbueMetaFromText(code, tags, titleNl, titleEn, contentNl, contentEn);
       if (parsed.isCustom && !canInspectCustomImbues(ctx.user, ctx.roleDefinitions)) {
@@ -1994,6 +2052,28 @@ export function createApp() {
         })
         .where(eq(spellTechniquesTable.id, itemId));
       await syncSpellTechniqueTypes(ctx.db, itemId, parsed.spellTypes);
+    } else if (entityType === 'content_block') {
+      const nextBlockType =
+        located.contentBlockRow?.blockType ?? inferContentBlockType(target.code, nextTags);
+      const afterTag = nextTags.find((t) => t.startsWith('sp-after:'));
+      const nextInsertAfter = afterTag
+        ? afterTag.slice('sp-after:'.length).trim() || null
+        : located.contentBlockRow?.insertAfterCode ?? null;
+      await ctx.db
+        .update(contentBlocksTable)
+        .set({
+          blockType: nextBlockType,
+          titleNl: nextTitleNl,
+          titleEn: nextTitleEn || nextTitleNl,
+          contentNl: nextContentNl,
+          contentEn: nextContentEn,
+          categorySlug: nextCategory,
+          sectionRef: nextSectionRef,
+          insertAfterCode: nextInsertAfter,
+          updatedAt: now,
+          updatedByName: ctx.user.name,
+        })
+        .where(eq(contentBlocksTable.id, itemId));
     } else if (entityType === 'imbue') {
       const parsed = parseImbueMetaFromText(
         target.code,
@@ -2716,6 +2796,19 @@ export function createApp() {
           updatedByName: ctx.user.name,
         })
         .where(eq(spellTechniquesTable.id, targetRevRow.entityId));
+    } else if (entityType === 'content_block') {
+      await ctx.db
+        .update(contentBlocksTable)
+        .set({
+          ...(snap.titleNl !== undefined ? { titleNl: snap.titleNl } : {}),
+          ...(snap.titleEn !== undefined ? { titleEn: snap.titleEn } : {}),
+          ...(snap.contentNl !== undefined ? { contentNl: snap.contentNl } : {}),
+          ...(snap.contentEn !== undefined ? { contentEn: snap.contentEn } : {}),
+          ...(snap.status !== undefined ? { status: snap.status } : {}),
+          updatedAt: now,
+          updatedByName: ctx.user.name,
+        })
+        .where(eq(contentBlocksTable.id, targetRevRow.entityId));
     } else if (entityType === 'imbue') {
       await ctx.db
         .update(imbuesTable)
@@ -3548,6 +3641,200 @@ export function createApp() {
       );
     }
     res.json(report);
+  });
+
+  // ------------------------------------------------------------------
+  // Reusable Explanatory Content Pages & Block Ordering
+  // ------------------------------------------------------------------
+  app.get('/api/content-pages', async (_req, res) => {
+    const db = getDb();
+    if (!db) {
+      res.json({ pages: INITIAL_CONTENT_PAGES });
+      return;
+    }
+    try {
+      await ensureSchemaAndSeed(db);
+      const rows = await db.select().from(contentPagesTable);
+      rows.sort((a, b) => a.sortOrder - b.sortOrder || a.slug.localeCompare(b.slug));
+      res.json({
+        pages: rows.map((row) => ({
+          slug: row.slug,
+          categorySlug: row.categorySlug as RuleCategory,
+          titleNl: row.titleNl,
+          titleEn: row.titleEn || row.titleNl,
+          subtitleNl: row.subtitleNl,
+          subtitleEn: row.subtitleEn,
+          codePrefix: row.codePrefix,
+          sortOrder: row.sortOrder,
+        })),
+      });
+    } catch (err) {
+      console.error('List content pages error:', err);
+      res.status(500).json({ error: 'Failed to load content pages.' });
+    }
+  });
+
+  app.post('/api/content-pages', async (req, res) => {
+    const ctx = await requireAuthedContext(req, res);
+    if (!ctx) return;
+    const canManage =
+      hasPermission(ctx.user, 'edit_rules', ctx.roleDefinitions) ||
+      hasPermission(ctx.user, 'manage_users', ctx.roleDefinitions);
+    if (!canManage) {
+      res.status(403).json({ error: 'Only Committee or Administrators may create content pages.' });
+      return;
+    }
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const rawSlug = typeof body.slug === 'string' ? body.slug.trim().toLowerCase() : '';
+    const slug = rawSlug.replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 64);
+    const titleNl = typeof body.titleNl === 'string' ? body.titleNl.trim() : '';
+    const titleEn = typeof body.titleEn === 'string' ? body.titleEn.trim() : titleNl;
+    const subtitleNl = typeof body.subtitleNl === 'string' ? body.subtitleNl.trim() : '';
+    const subtitleEn = typeof body.subtitleEn === 'string' ? body.subtitleEn.trim() : '';
+    const categorySlug = body.categorySlug as RuleCategory;
+    const rawPrefix =
+      typeof body.codePrefix === 'string' ? body.codePrefix.trim().toUpperCase() : 'VA-DOC';
+    const codePrefix = rawPrefix.replace(/[^A-Z0-9-]+/g, '').slice(0, 16) || 'VA-DOC';
+    const sortOrder =
+      typeof body.sortOrder === 'number' && Number.isFinite(body.sortOrder)
+        ? Math.floor(body.sortOrder)
+        : 100;
+
+    if (!slug || !titleNl || !ALL_RULE_CATEGORIES.includes(categorySlug)) {
+      res.status(400).json({ error: 'Valid slug, titleNl, and categorySlug are required.' });
+      return;
+    }
+
+    const existing = await ctx.db
+      .select({ slug: contentPagesTable.slug })
+      .from(contentPagesTable)
+      .where(eq(contentPagesTable.slug, slug));
+    if (existing.length > 0) {
+      res.status(409).json({ error: `Content page "${slug}" already exists.` });
+      return;
+    }
+
+    await ctx.db.insert(contentPagesTable).values({
+      slug,
+      categorySlug,
+      titleNl,
+      titleEn: titleEn || titleNl,
+      subtitleNl,
+      subtitleEn,
+      codePrefix,
+      sortOrder,
+    });
+    res.status(201).json({
+      page: { slug, categorySlug, titleNl, titleEn: titleEn || titleNl, subtitleNl, subtitleEn, codePrefix, sortOrder },
+    });
+  });
+
+  app.patch('/api/content-pages/:slug', async (req, res) => {
+    const ctx = await requireAuthedContext(req, res);
+    if (!ctx) return;
+    const canManage =
+      hasPermission(ctx.user, 'edit_rules', ctx.roleDefinitions) ||
+      hasPermission(ctx.user, 'manage_users', ctx.roleDefinitions);
+    if (!canManage) {
+      res.status(403).json({ error: 'Only Committee or Administrators may update content pages.' });
+      return;
+    }
+    const slug = String(req.params.slug ?? '').trim().toLowerCase();
+    const existing = (
+      await ctx.db.select().from(contentPagesTable).where(eq(contentPagesTable.slug, slug))
+    )[0];
+    if (!existing) {
+      res.status(404).json({ error: 'Content page not found.' });
+      return;
+    }
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const nextCategory =
+      typeof body.categorySlug === 'string' &&
+      ALL_RULE_CATEGORIES.includes(body.categorySlug as RuleCategory)
+        ? (body.categorySlug as RuleCategory)
+        : existing.categorySlug;
+    const nextTitleNl =
+      typeof body.titleNl === 'string' && body.titleNl.trim()
+        ? body.titleNl.trim()
+        : existing.titleNl;
+    const nextTitleEn =
+      typeof body.titleEn === 'string' ? body.titleEn.trim() || nextTitleNl : existing.titleEn;
+    const nextSubtitleNl =
+      typeof body.subtitleNl === 'string' ? body.subtitleNl.trim() : existing.subtitleNl;
+    const nextSubtitleEn =
+      typeof body.subtitleEn === 'string' ? body.subtitleEn.trim() : existing.subtitleEn;
+    const nextPrefix =
+      typeof body.codePrefix === 'string' && body.codePrefix.trim()
+        ? body.codePrefix.trim().toUpperCase().replace(/[^A-Z0-9-]+/g, '').slice(0, 16) || existing.codePrefix
+        : existing.codePrefix;
+    const nextSort =
+      typeof body.sortOrder === 'number' && Number.isFinite(body.sortOrder)
+        ? Math.floor(body.sortOrder)
+        : existing.sortOrder;
+
+    await ctx.db
+      .update(contentPagesTable)
+      .set({
+        categorySlug: nextCategory,
+        titleNl: nextTitleNl,
+        titleEn: nextTitleEn,
+        subtitleNl: nextSubtitleNl,
+        subtitleEn: nextSubtitleEn,
+        codePrefix: nextPrefix,
+        sortOrder: nextSort,
+        updatedAt: new Date(),
+      })
+      .where(eq(contentPagesTable.slug, slug));
+    res.json({
+      page: {
+        slug,
+        categorySlug: nextCategory as RuleCategory,
+        titleNl: nextTitleNl,
+        titleEn: nextTitleEn,
+        subtitleNl: nextSubtitleNl,
+        subtitleEn: nextSubtitleEn,
+        codePrefix: nextPrefix,
+        sortOrder: nextSort,
+      },
+    });
+  });
+
+  app.patch('/api/content-pages/:slug/reorder', async (req, res) => {
+    const ctx = await requireAuthedContext(req, res);
+    if (!ctx) return;
+    const canManage =
+      hasPermission(ctx.user, 'edit_rules', ctx.roleDefinitions) ||
+      hasPermission(ctx.user, 'manage_users', ctx.roleDefinitions);
+    if (!canManage) {
+      res.status(403).json({ error: 'Only Committee or Administrators may reorder content blocks.' });
+      return;
+    }
+    const slug = String(req.params.slug ?? '').trim().toLowerCase();
+    const orderedIds = Array.isArray((req.body as Record<string, unknown> | undefined)?.orderedIds)
+      ? ((req.body as Record<string, unknown>).orderedIds as unknown[]).filter(
+          (id): id is string => typeof id === 'string' && id.trim().length > 0
+        )
+      : [];
+    if (orderedIds.length === 0) {
+      res.status(400).json({ error: 'orderedIds array is required.' });
+      return;
+    }
+
+    const now = new Date();
+    await ctx.db.transaction(async (tx) => {
+      for (let i = 0; i < orderedIds.length; i += 1) {
+        await tx
+          .update(contentBlocksTable)
+          .set({ sortOrder: i + 1, updatedAt: now, updatedByName: ctx.user.name })
+          .where(
+            and(
+              eq(contentBlocksTable.id, orderedIds[i]),
+              eq(contentBlocksTable.pageSlug, slug)
+            )
+          );
+      }
+    });
+    res.json({ ok: true, count: orderedIds.length });
   });
 
   // Global JSON error fallback for /api/*

@@ -32,12 +32,16 @@ import {
   SkillSnapshot,
   SpellDefinitionSnapshot,
   SpellTechniqueSnapshot,
+  ContentBlockSnapshot,
+  ContentPageSnapshot,
   User,
 } from '../../src/types.js';
 import {
   DomainEntityType,
   alchemyRecipesTable,
   combatCallsTable,
+  contentBlocksTable,
+  contentPagesTable,
   craftingMaterialsTable,
   craftingRecipesTable,
   gameSignalsTable,
@@ -74,6 +78,11 @@ import {
   inferSpellTechniqueKind,
   inferSpellTechniqueTier,
 } from '../../src/data/spellTechniquesSeed.js';
+import {
+  ContentBlockType,
+  inferContentBlockPageSlug,
+  inferContentBlockType,
+} from '../../src/data/contentPagesSeed.js';
 import type { CodexDatabase } from '../db/client.js';
 import {
   formatDateOnly,
@@ -342,6 +351,37 @@ export async function buildCanonSnapshot(
       tags: catalog.tagsByEntity.get(`spell_technique::${st.id}`) ?? [],
     }));
 
+  const contentPages: ContentPageSnapshot[] = catalog.rawContentPages.map((p) => ({
+    slug: p.slug,
+    category: p.categorySlug as RuleCategory,
+    titleNl: p.titleNl,
+    titleEn: p.titleEn || p.titleNl,
+    subtitleNl: p.subtitleNl,
+    subtitleEn: p.subtitleEn,
+    codePrefix: p.codePrefix,
+    sortOrder: p.sortOrder,
+  }));
+
+  const contentBlocks: ContentBlockSnapshot[] = catalog.rawContentBlocks
+    .filter((b) => filterStatus(b.status))
+    .map((b) => ({
+      id: b.id,
+      pageSlug: b.pageSlug,
+      code: b.code,
+      blockType: b.blockType,
+      titleNl: b.titleNl,
+      titleEn: b.titleEn || b.titleNl,
+      contentNl: b.contentNl,
+      contentEn: b.contentEn,
+      category: b.categorySlug as RuleCategory,
+      version: catalog.versionLabelById.get(b.versionId) ?? b.versionId,
+      sectionRef: b.sectionRef ?? undefined,
+      status: b.status,
+      sortOrder: b.sortOrder,
+      insertAfterCode: b.insertAfterCode,
+      tags: catalog.tagsByEntity.get(`content_block::${b.id}`) ?? [],
+    }));
+
   const imbues: ImbueSnapshot[] = catalog.rawImbues
     .filter((i) => filterStatus(i.status))
     .map((i) => ({
@@ -449,6 +489,8 @@ export async function buildCanonSnapshot(
       skills,
       spellDefinitions,
       spellTechniques,
+      contentPages,
+      contentBlocks,
       imbues,
       lands,
       peoples,
@@ -487,6 +529,8 @@ export function validateCanonSnapshotPayload(
   const rawSkills = Array.isArray(data['skills']) ? data['skills'] : [];
   const rawSpellDefinitions = Array.isArray(data['spellDefinitions']) ? data['spellDefinitions'] : [];
   const rawSpellTechniques = Array.isArray(data['spellTechniques']) ? data['spellTechniques'] : [];
+  const rawContentPages = Array.isArray(data['contentPages']) ? data['contentPages'] : [];
+  const rawContentBlocks = Array.isArray(data['contentBlocks']) ? data['contentBlocks'] : [];
   const rawImbues = Array.isArray(data['imbues']) ? data['imbues'] : [];
   const rawLands = Array.isArray(data['lands']) ? data['lands'] : [];
   const rawPeoples = Array.isArray(data['peoples']) ? data['peoples'] : [];
@@ -495,6 +539,7 @@ export function validateCanonSnapshotPayload(
     rawRoles.length > MAX_META_ROWS ||
     rawVersions.length > MAX_META_ROWS ||
     rawChangelogs.length > MAX_META_ROWS ||
+    rawContentPages.length > MAX_META_ROWS ||
     rawItems.length +
       rawCalls.length +
       rawSignals.length +
@@ -505,6 +550,7 @@ export function validateCanonSnapshotPayload(
       rawSkills.length +
       rawSpellDefinitions.length +
       rawSpellTechniques.length +
+      rawContentBlocks.length +
       rawImbues.length +
       rawLands.length +
       rawPeoples.length >
@@ -1069,6 +1115,71 @@ export function validateCanonSnapshotPayload(
     });
   }
 
+  const contentPages: ContentPageSnapshot[] = [];
+  for (const entry of rawContentPages) {
+    if (!entry || typeof entry !== 'object') continue;
+    const p = entry as Record<string, unknown>;
+    const slug = asNonEmptyString(p['slug']).toLowerCase();
+    const titleNl = asNonEmptyString(p['titleNl']);
+    const category = (p['category'] ?? 'Vaardigheden') as RuleCategory;
+    if (!slug || !titleNl || !ALL_RULE_CATEGORIES.includes(category)) continue;
+    contentPages.push({
+      slug,
+      category,
+      titleNl,
+      titleEn: asNonEmptyString(p['titleEn']) || titleNl,
+      subtitleNl: typeof p['subtitleNl'] === 'string' ? p['subtitleNl'] : '',
+      subtitleEn: typeof p['subtitleEn'] === 'string' ? p['subtitleEn'] : '',
+      codePrefix: asNonEmptyString(p['codePrefix'], 'VA-DOC') || 'VA-DOC',
+      sortOrder:
+        typeof p['sortOrder'] === 'number' && Number.isFinite(p['sortOrder']) ? p['sortOrder'] : 0,
+    });
+  }
+
+  const contentBlocks: ContentBlockSnapshot[] = [];
+  for (const entry of rawContentBlocks) {
+    if (!entry || typeof entry !== 'object') continue;
+    const b = entry as Record<string, unknown>;
+    const id = asNonEmptyString(b['id']);
+    const code = asNonEmptyString(b['code']);
+    const titleNl = asNonEmptyString(b['titleNl']);
+    const category = (b['category'] ?? 'Vaardigheden') as RuleCategory;
+    if (!id || !code || !titleNl || !ALL_RULE_CATEGORIES.includes(category)) continue;
+    const tags = asStringArray(b['tags']);
+    const pageSlug =
+      asNonEmptyString(b['pageSlug']).toLowerCase() ||
+      inferContentBlockPageSlug(code, tags, asNonEmptyString(b['sectionRef']));
+    const rawType = b['blockType'];
+    const blockType: ContentBlockType =
+      rawType === 'header' ||
+      rawType === 'paragraph' ||
+      rawType === 'callout' ||
+      rawType === 'note' ||
+      rawType === 'list'
+        ? rawType
+        : inferContentBlockType(code, tags);
+    contentBlocks.push({
+      id,
+      pageSlug,
+      code,
+      blockType,
+      titleNl,
+      titleEn: asNonEmptyString(b['titleEn']) || titleNl,
+      contentNl: typeof b['contentNl'] === 'string' ? b['contentNl'] : '',
+      contentEn: typeof b['contentEn'] === 'string' ? b['contentEn'] : '',
+      category,
+      version: asNonEmptyString(b['version'], 'V07-Draft') || 'V07-Draft',
+      sectionRef: asNonEmptyString(b['sectionRef']) || undefined,
+      status: ALL_RULE_STATUSES.includes(b['status'] as RuleStatus)
+        ? (b['status'] as RuleStatus)
+        : 'Draft',
+      sortOrder:
+        typeof b['sortOrder'] === 'number' && Number.isFinite(b['sortOrder']) ? b['sortOrder'] : 0,
+      insertAfterCode: asNonEmptyString(b['insertAfterCode']) || null,
+      tags,
+    });
+  }
+
   const imbues: ImbueSnapshot[] = [];
   for (const entry of rawImbues) {
     if (!entry || typeof entry !== 'object') continue;
@@ -1186,6 +1297,8 @@ export function validateCanonSnapshotPayload(
         ...(skills.length > 0 ? { skills } : {}),
         ...(spellDefinitions.length > 0 ? { spellDefinitions } : {}),
         ...(spellTechniques.length > 0 ? { spellTechniques } : {}),
+        ...(contentPages.length > 0 ? { contentPages } : {}),
+        ...(contentBlocks.length > 0 ? { contentBlocks } : {}),
         ...(imbues.length > 0 ? { imbues } : {}),
         ...(lands.length > 0 ? { lands } : {}),
         ...(peoples.length > 0 ? { peoples } : {}),
@@ -1292,6 +1405,13 @@ export async function applyCanonSnapshot(
       st,
     ])
   );
+  const contentBlockById = new Map(catalog.rawContentBlocks.map((b) => [b.id, b]));
+  const contentBlockByKey = new Map(
+    catalog.rawContentBlocks.map((b) => [
+      codeVersionKey(b.code, catalog.versionLabelById.get(b.versionId) ?? b.versionId),
+      b,
+    ])
+  );
   const imbueById = new Map(catalog.rawImbues.map((i) => [i.id, i]));
   const imbueByKey = new Map(
     catalog.rawImbues.map((i) => [
@@ -1332,6 +1452,12 @@ export async function applyCanonSnapshot(
   ];
   const incomingSpellTechs: SpellTechniqueSnapshot[] = [
     ...(snapshot.data.spellTechniques ?? []),
+  ];
+  const incomingContentPages: ContentPageSnapshot[] = [
+    ...(snapshot.data.contentPages ?? []),
+  ];
+  const incomingContentBlocks: ContentBlockSnapshot[] = [
+    ...(snapshot.data.contentBlocks ?? []),
   ];
   const incomingImbues: ImbueSnapshot[] = [...(snapshot.data.imbues ?? [])];
   const incomingLands: LandSnapshot[] = [...(snapshot.data.lands ?? [])];
@@ -1566,6 +1692,25 @@ export async function applyCanonSnapshot(
         sortOrder: 0,
         tags: item.tags,
       });
+    } else if (et === 'content_block') {
+      const afterTag = item.tags.find((t) => t.startsWith('sp-after:'));
+      incomingContentBlocks.push({
+        id: item.id,
+        pageSlug: inferContentBlockPageSlug(item.code, item.tags, item.sourceBook),
+        code: item.code,
+        blockType: inferContentBlockType(item.code, item.tags),
+        titleNl: item.titleNl,
+        titleEn: item.titleEn || item.titleNl,
+        contentNl: item.contentNl,
+        contentEn: item.contentEn,
+        category: item.category,
+        version: item.version,
+        sectionRef: item.sourceBook,
+        status: 'Draft',
+        sortOrder: 0,
+        insertAfterCode: afterTag ? afterTag.slice('sp-after:'.length).trim() || null : null,
+        tags: item.tags,
+      });
     } else if (et === 'imbue') {
       const parsed = parseImbueMetaFromText(
         item.code,
@@ -1730,6 +1875,14 @@ export async function applyCanonSnapshot(
   for (const st of incomingSpellTechs) {
     const match =
       spellTechById.get(st.id) ?? spellTechByKey.get(codeVersionKey(st.code, st.version));
+    if (!match) summary.itemsAdded += 1;
+    else if (mode === 'upsert') summary.itemsUpdated += 1;
+    else summary.itemsSkipped += 1;
+  }
+  for (const cb of incomingContentBlocks) {
+    const match =
+      contentBlockById.get(cb.id) ??
+      contentBlockByKey.get(codeVersionKey(cb.code, cb.version));
     if (!match) summary.itemsAdded += 1;
     else if (mode === 'upsert') summary.itemsUpdated += 1;
     else summary.itemsSkipped += 1;
@@ -2705,6 +2858,141 @@ export async function applyCanonSnapshot(
               titleEn: match.nameEn || match.nameNl,
               contentNl: match.descriptionNl,
               contentEn: match.descriptionEn,
+              status: match.status,
+            }
+          );
+        }
+      }
+    }
+
+    // Apply Content Pages & Content Blocks (blocks always land as Draft)
+    if (incomingContentPages.length > 0) {
+      for (const p of incomingContentPages) {
+        const existingPage = (
+          await tx
+            .select({ slug: contentPagesTable.slug })
+            .from(contentPagesTable)
+            .where(eq(contentPagesTable.slug, p.slug))
+        )[0];
+        if (!existingPage) {
+          await tx
+            .insert(contentPagesTable)
+            .values({
+              slug: p.slug,
+              categorySlug: p.category,
+              titleNl: p.titleNl,
+              titleEn: p.titleEn,
+              subtitleNl: p.subtitleNl,
+              subtitleEn: p.subtitleEn,
+              codePrefix: p.codePrefix,
+              sortOrder: p.sortOrder,
+            })
+            .onConflictDoNothing();
+        } else if (mode === 'upsert') {
+          await tx
+            .update(contentPagesTable)
+            .set({
+              categorySlug: p.category,
+              titleNl: p.titleNl,
+              titleEn: p.titleEn,
+              subtitleNl: p.subtitleNl,
+              subtitleEn: p.subtitleEn,
+              codePrefix: p.codePrefix,
+              sortOrder: p.sortOrder,
+              updatedAt: new Date(),
+            })
+            .where(eq(contentPagesTable.slug, p.slug));
+        }
+      }
+    }
+
+    if (incomingContentBlocks.length > 0) {
+      const validSlugs = new Set(
+        (await tx.select({ slug: contentPagesTable.slug }).from(contentPagesTable)).map(
+          (r) => r.slug
+        )
+      );
+      for (const cb of incomingContentBlocks) {
+        const pageSlug = validSlugs.has(cb.pageSlug) ? cb.pageSlug : 'skills-points';
+        if (!validSlugs.has(pageSlug)) continue;
+        const match =
+          contentBlockById.get(cb.id) ??
+          contentBlockByKey.get(codeVersionKey(cb.code, cb.version));
+        const versionId = await resolveVersionId(tx, cb.version);
+        if (!match) {
+          await tx
+            .insert(contentBlocksTable)
+            .values({
+              id: cb.id,
+              pageSlug,
+              code: cb.code,
+              blockType: cb.blockType,
+              titleNl: cb.titleNl,
+              titleEn: cb.titleEn,
+              contentNl: cb.contentNl,
+              contentEn: cb.contentEn,
+              categorySlug: cb.category,
+              versionId,
+              sectionRef: cb.sectionRef ?? null,
+              status: 'Draft',
+              sortOrder: cb.sortOrder,
+              insertAfterCode: cb.insertAfterCode ?? null,
+              importBatchId,
+              createdById: actor.id,
+              updatedByName: actor.name,
+            })
+            .onConflictDoNothing();
+          await syncEntityTags(tx, 'content_block', cb.id, cb.tags);
+          await recordRev(
+            'content_block',
+            cb.id,
+            cb.code,
+            cb.titleNl,
+            versionId,
+            cb.version,
+            false,
+            null,
+            cb.contentNl,
+            null
+          );
+        } else if (mode === 'upsert') {
+          await tx
+            .update(contentBlocksTable)
+            .set({
+              pageSlug,
+              code: cb.code,
+              blockType: cb.blockType,
+              titleNl: cb.titleNl,
+              titleEn: cb.titleEn,
+              contentNl: cb.contentNl,
+              contentEn: cb.contentEn,
+              categorySlug: cb.category,
+              versionId,
+              sectionRef: cb.sectionRef ?? match.sectionRef,
+              status: 'Draft',
+              sortOrder: cb.sortOrder,
+              insertAfterCode: cb.insertAfterCode ?? match.insertAfterCode,
+              importBatchId,
+              updatedByName: actor.name,
+              updatedAt: new Date(),
+            })
+            .where(eq(contentBlocksTable.id, match.id));
+          await syncEntityTags(tx, 'content_block', match.id, cb.tags);
+          await recordRev(
+            'content_block',
+            match.id,
+            cb.code,
+            cb.titleNl,
+            versionId,
+            cb.version,
+            true,
+            match.contentNl,
+            cb.contentNl,
+            {
+              titleNl: match.titleNl,
+              titleEn: match.titleEn || match.titleNl,
+              contentNl: match.contentNl,
+              contentEn: match.contentEn,
               status: match.status,
             }
           );
