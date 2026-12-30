@@ -9,6 +9,10 @@ import {
   type SpellTypeEntry,
 } from './spellTypes.js';
 import { buildSkillDefinitionCode, SKILL_DEFINITIONS } from './skills.js';
+import {
+  definitionGroupToPageSlug,
+  resolveDefinitionCategorySlug,
+} from './definitionPagesSeed.js';
 
 export const SPELL_DEFINITIONS_VERSION = 'V06';
 export const SPELL_DEFINITIONS_SECTION_REF = 'Spreuken & Definities Referentie V06';
@@ -17,6 +21,7 @@ export const SPELL_DEFINITIONS_CATEGORY_SLUG = 'Spreuken & Technieken';
 export interface StandaloneSpellDefinitionSeed {
   id: string;
   code: string;
+  pageSlug: string;
   definitionGroup: SpellDefinitionGroup;
   name: string;
   nameEn: string;
@@ -103,35 +108,41 @@ export function buildSpellDefinitionSeeds(): StandaloneSpellDefinitionSeed[] {
     })),
   ];
 
-  return rows.map(({ entry, group, code, sectionRef }, idx) => ({
-    id: entry.id || buildSpellDefinitionItemId(entry.name, group),
-    code,
-    definitionGroup: group,
-    name: entry.name,
-    nameEn: entry.nameEn ?? entry.name,
-    ruleCategory: entry.ruleCategory,
-    summaryNl: entry.summaryNl,
-    summaryEn: entry.summaryEn,
-    descriptionNl: entry.descriptionNl,
-    descriptionEn: entry.descriptionEn,
-    categorySlug: SPELL_DEFINITIONS_CATEGORY_SLUG,
-    version: SPELL_DEFINITIONS_VERSION,
-    sectionRef,
-    status: 'Published',
-    sortOrder: idx + 1,
-    tags: Array.from(
-      new Set([
-        entry.name,
-        entry.ruleCategory,
-        group === 'spell_casting'
-          ? 'Spell Casting'
-          : group === 'general_definition'
-          ? 'General Definitions'
-          : group === 'skill_definition'
-          ? 'Skill Definitions'
-          : 'Spell Definitions',
-        SPELL_DEFINITIONS_CATEGORY_SLUG,
-      ])
-    ),
-  }));
+  return rows.map(({ entry, group, code, sectionRef }, idx) => {
+    const categorySlug = resolveDefinitionCategorySlug(group);
+    const pageSlug = entry.pageSlug || definitionGroupToPageSlug(group);
+    return {
+      id: entry.id || buildSpellDefinitionItemId(entry.name, group),
+      code,
+      pageSlug,
+      definitionGroup: group,
+      name: entry.name,
+      nameEn: entry.nameEn ?? entry.name,
+      ruleCategory: entry.ruleCategory,
+      summaryNl: entry.summaryNl,
+      summaryEn: entry.summaryEn,
+      descriptionNl: entry.descriptionNl,
+      descriptionEn: entry.descriptionEn,
+      categorySlug,
+      version: SPELL_DEFINITIONS_VERSION,
+      sectionRef,
+      status: 'Published',
+      sortOrder: idx + 1,
+      tags: Array.from(
+        new Set([
+          entry.name,
+          entry.ruleCategory,
+          group === 'spell_casting'
+            ? 'Spell Casting'
+            : group === 'general_definition'
+            ? 'General Definitions'
+            : group === 'skill_definition'
+            ? 'Skill Definitions'
+            : 'Spell Definitions',
+          categorySlug,
+          `page:${pageSlug}`,
+        ])
+      ),
+    };
+  });
 }

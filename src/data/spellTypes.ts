@@ -2,13 +2,15 @@ export type SpellDefinitionGroup =
   | 'spell_casting'
   | 'spell_definition'
   | 'general_definition'
-  | 'skill_definition';
+  | 'skill_definition'
+  | (string & {});
 
 export interface SpellTypeEntry {
   itemId?: string;
   code?: string;
   status?: 'Draft' | 'Under Review' | 'Approved' | 'Published' | 'Archived';
   definitionGroup?: SpellDefinitionGroup;
+  pageSlug?: string;
   id: string;
   name: string;
   nameEn?: string;

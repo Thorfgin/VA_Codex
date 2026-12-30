@@ -37,6 +37,7 @@ import {
   rulesetVersionsTable,
   skillPrerequisitesTable,
   skillsTable,
+  definitionPagesTable,
   spellDefinitionsTable,
   spellTechniqueTypesTable,
   spellTechniquesTable,
@@ -64,6 +65,10 @@ import {
   splitSkillName,
 } from '../../src/data/skills.js';
 import type { SpellDefinitionGroup, SpellTypeEntry } from '../../src/data/spellTypes.js';
+import {
+  DefinitionPageEntry,
+  inferDefinitionPageSlug,
+} from '../../src/data/definitionPagesSeed.js';
 import { inferSpellDefinitionGroup } from '../../src/data/spellDefinitionsSeed.js';
 import {
   AbilityKind,
@@ -1241,6 +1246,7 @@ export interface LoadedDomainCatalog {
   skills: SkillEntry[];
   combatCalls: CombatCall[];
   gameSignals: GameSignal[];
+  definitionPages: DefinitionPageEntry[];
   spellDefinitions: SpellTypeEntry[];
   spellTechniques: SpellTechniqueEntry[];
   contentPages: ContentPageEntry[];
@@ -1259,6 +1265,7 @@ export interface LoadedDomainCatalog {
   skillPrereqsById: Map<string, string[]>;
   rawCalls: (typeof combatCallsTable.$inferSelect)[];
   rawSignals: (typeof gameSignalsTable.$inferSelect)[];
+  rawDefinitionPages: (typeof definitionPagesTable.$inferSelect)[];
   rawSpellDefinitions: (typeof spellDefinitionsTable.$inferSelect)[];
   rawSpellTechniques: (typeof spellTechniquesTable.$inferSelect)[];
   spellTechniqueTypesById: Map<string, string[]>;
@@ -1285,6 +1292,7 @@ export async function loadDomainCatalog(db: CodexDatabase): Promise<LoadedDomain
     skillPrereqRows,
     callRows,
     signalRows,
+    definitionPageRows,
     spellDefRows,
     spellTechniqueRows,
     spellTechniqueTypeRows,
@@ -1310,6 +1318,7 @@ export async function loadDomainCatalog(db: CodexDatabase): Promise<LoadedDomain
     db.select().from(skillPrerequisitesTable),
     db.select().from(combatCallsTable),
     db.select().from(gameSignalsTable),
+    db.select().from(definitionPagesTable),
     db.select().from(spellDefinitionsTable),
     db.select().from(spellTechniquesTable),
     db.select().from(spellTechniqueTypesTable),
@@ -1965,6 +1974,22 @@ export async function loadDomainCatalog(db: CodexDatabase): Promise<LoadedDomain
       descriptionEn: row.descriptionEn,
     }));
 
+  const sortedDefinitionPages = definitionPageRows
+    .slice()
+    .sort((a, b) => a.sortOrder - b.sortOrder || a.slug.localeCompare(b.slug));
+
+  const definitionPages: DefinitionPageEntry[] = sortedDefinitionPages.map((row) => ({
+    slug: row.slug,
+    definitionGroup: row.definitionGroup,
+    categorySlug: row.categorySlug as RuleCategory,
+    titleNl: row.titleNl,
+    titleEn: row.titleEn || row.titleNl,
+    subtitleNl: row.subtitleNl,
+    subtitleEn: row.subtitleEn,
+    codePrefix: row.codePrefix,
+    sortOrder: row.sortOrder,
+  }));
+
   const spellDefinitions: SpellTypeEntry[] = sortedSpellDefs
     .filter((row) => row.status === 'Published')
     .map((row) => ({
@@ -1972,6 +1997,9 @@ export async function loadDomainCatalog(db: CodexDatabase): Promise<LoadedDomain
       code: row.code,
       status: row.status,
       definitionGroup: row.definitionGroup,
+      pageSlug:
+        row.pageSlug ||
+        inferDefinitionPageSlug(row.code, row.sectionRef ?? undefined, row.definitionGroup),
       id: row.id,
       name: row.name,
       nameEn: row.nameEn || undefined,
@@ -2148,6 +2176,7 @@ export async function loadDomainCatalog(db: CodexDatabase): Promise<LoadedDomain
     skills,
     combatCalls,
     gameSignals,
+    definitionPages,
     spellDefinitions,
     spellTechniques,
     contentPages,
@@ -2166,6 +2195,7 @@ export async function loadDomainCatalog(db: CodexDatabase): Promise<LoadedDomain
     skillPrereqsById,
     rawCalls: sortedCalls,
     rawSignals: sortedSignals,
+    rawDefinitionPages: sortedDefinitionPages,
     rawSpellDefinitions: sortedSpellDefs,
     rawSpellTechniques: sortedSpellTechniques,
     spellTechniqueTypesById,

@@ -67,6 +67,7 @@ import type {
   ContentBlockEntry,
   ContentPageEntry,
 } from '../data/contentPagesSeed';
+import type { DefinitionPageEntry } from '../data/definitionPagesSeed';
 import {
   MaterialDetailModal,
   MundaneRecipeDetailModal,
@@ -168,6 +169,7 @@ interface RulesKnowledgeBaseProps {
   craftingMaterials?: CraftingMaterial[];
   craftingRecipes?: MundaneCraftRecipe[];
   skills?: SkillEntry[];
+  definitionPages?: DefinitionPageEntry[];
   spellDefinitions?: SpellTypeEntry[];
   spellTechniques?: SpellTechniqueEntry[];
   contentPages?: ContentPageEntry[];
@@ -743,6 +745,7 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
   craftingMaterials = CRAFTING_MATERIALS,
   craftingRecipes = MUNDANE_CRAFT_RECIPES,
   skills = MOCK_SKILLS,
+  definitionPages,
   spellDefinitions,
   spellTechniques = MOCK_SPELL_TECHNIQUES,
   contentPages,
@@ -769,8 +772,9 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
       spellDefinitions
         ? spellDefinitions.filter(
             (d) =>
+              d.pageSlug === 'spells-types' ||
               (d.definitionGroup ?? inferSpellDefinitionGroup(d.code)) ===
-              'spell_casting'
+                'spell_casting'
           )
         : SPELL_TYPES,
     [spellDefinitions]
@@ -780,8 +784,9 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
       spellDefinitions
         ? spellDefinitions.filter(
             (d) =>
+              d.pageSlug === 'spells-definitions' ||
               (d.definitionGroup ?? inferSpellDefinitionGroup(d.code)) ===
-              'spell_definition'
+                'spell_definition'
           )
         : SPELL_DEFINITIONS,
     [spellDefinitions]
@@ -791,8 +796,9 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
       spellDefinitions
         ? spellDefinitions.filter(
             (d) =>
+              d.pageSlug === 'skills-definitions' ||
               (d.definitionGroup ?? inferSpellDefinitionGroup(d.code)) ===
-              'skill_definition'
+                'skill_definition'
           )
         : SKILL_DEFINITIONS,
     [spellDefinitions]
@@ -802,8 +808,9 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
       spellDefinitions
         ? spellDefinitions.filter(
             (d) =>
+              d.pageSlug === 'general-definitions' ||
               (d.definitionGroup ?? inferSpellDefinitionGroup(d.code)) ===
-              'general_definition'
+                'general_definition'
           )
         : GENERAL_DEFINITIONS,
     [spellDefinitions]
@@ -3093,17 +3100,31 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
         const isSpellDefinitions = subTab === 'spells-definitions';
         const isDefinitions =
           isGeneralDefinitions || isSkillDefinitions || isSpellDefinitions;
+        const activePageSlug = isGeneralDefinitions
+          ? 'general-definitions'
+          : isSkillDefinitions
+          ? 'skills-definitions'
+          : isSpellDefinitions
+          ? 'spells-definitions'
+          : 'spells-types';
+        const pageMeta = definitionPages?.find((p) => p.slug === activePageSlug) ?? null;
         const sectionCategoryLabel = isGeneralDefinitions
           ? 'General'
           : isSkillDefinitions
           ? 'Skills'
           : 'Spells & Techniques';
-        const sectionRuleCategory: RuleCategory = isGeneralDefinitions
-          ? 'Spelregels'
-          : isSkillDefinitions
-          ? 'Vaardigheden'
-          : 'Spreuken & Technieken';
-        const sectionTitle = isDefinitions ? 'Definitions' : 'Spell Casting';
+        const sectionRuleCategory: RuleCategory =
+          pageMeta?.categorySlug ??
+          (isGeneralDefinitions
+            ? 'Spelregels'
+            : isSkillDefinitions
+            ? 'Vaardigheden'
+            : 'Spreuken & Technieken');
+        const sectionTitle =
+          pageMeta?.titleEn || (isDefinitions ? 'Definitions' : 'Spell Casting');
+        const sectionSubtitle =
+          pageMeta?.subtitleEn ||
+          'Select any row for full bilingual text. Click column headers to sort, or right-click for grouping & options.';
         const entries = isGeneralDefinitions
           ? generalDefsEntries
           : isSkillDefinitions
@@ -3275,7 +3296,7 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
                   {sectionTitle}
                 </h2>
                 <p className="mt-1 text-xs text-[#6B6560]">
-                  Select any row for full bilingual text. Click column headers to sort, or right-click for grouping &amp; options.
+                  {sectionSubtitle}
                 </p>
               </div>
               {canPropose && (

@@ -55,6 +55,10 @@ import {
   INITIAL_CONTENT_PAGES,
   buildDefaultContentBlockEntries,
 } from './data/contentPagesSeed';
+import {
+  DefinitionPageEntry,
+  INITIAL_DEFINITION_PAGES,
+} from './data/definitionPagesSeed';
 import type { SpellTypeEntry } from './data/spellTypes';
 import { NavTab, Navbar } from './components/Navbar';
 import { DashboardView } from './components/DashboardView';
@@ -96,6 +100,7 @@ interface AppState {
   craftingMaterials: CraftingMaterial[];
   craftingRecipes: MundaneCraftRecipe[];
   skills: SkillEntry[];
+  definitionPages: DefinitionPageEntry[];
   spellDefinitions: SpellTypeEntry[];
   spellTechniques: SpellTechniqueEntry[];
   contentPages: ContentPageEntry[];
@@ -147,6 +152,7 @@ function createInitialState(): AppState {
     craftingMaterials: CRAFTING_MATERIALS,
     craftingRecipes: MUNDANE_CRAFT_RECIPES,
     skills: MOCK_SKILLS,
+    definitionPages: INITIAL_DEFINITION_PAGES,
     spellDefinitions: DEFAULT_SPELL_DEFINITION_ENTRIES,
     spellTechniques: INITIAL_SPELL_TECHNIQUES,
     contentPages: INITIAL_CONTENT_PAGES,
@@ -318,6 +324,9 @@ export default function App() {
           ? data.craftingRecipes
           : MUNDANE_CRAFT_RECIPES,
         skills: Array.isArray(data.skills) ? data.skills : MOCK_SKILLS,
+        definitionPages: Array.isArray(data.definitionPages)
+          ? data.definitionPages
+          : INITIAL_DEFINITION_PAGES,
         spellDefinitions: Array.isArray(data.spellDefinitions)
           ? data.spellDefinitions
           : DEFAULT_SPELL_DEFINITION_ENTRIES,
@@ -1373,6 +1382,7 @@ export default function App() {
                 craftingMaterials={state.craftingMaterials}
                 craftingRecipes={state.craftingRecipes}
                 skills={state.skills}
+                definitionPages={state.definitionPages}
                 spellDefinitions={state.spellDefinitions}
                 spellTechniques={state.spellTechniques}
                 contentPages={state.contentPages}

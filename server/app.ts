@@ -54,6 +54,13 @@ import {
   inferContentBlockPageSlug,
   inferContentBlockType,
 } from '../src/data/contentPagesSeed.js';
+import {
+  INITIAL_DEFINITION_PAGES,
+  definitionGroupToPageSlug,
+  inferDefinitionPageSlug,
+  pageSlugToDefinitionGroup,
+  resolveDefinitionCategorySlug,
+} from '../src/data/definitionPagesSeed.js';
 import { inferEntityType } from '../src/data/callsSignalsSeed.js';
 import {
   adminAuditLogsTable,
@@ -64,6 +71,7 @@ import {
   contentPagesTable,
   craftingMaterialsTable,
   craftingRecipesTable,
+  definitionPagesTable,
   gameSignalsTable,
   herbsTable,
   imbuesTable,
@@ -739,6 +747,7 @@ export function createApp() {
         skills: MOCK_SKILLS,
         combatCalls: COMBAT_CALLS,
         gameSignals: GAME_SIGNALS,
+        definitionPages: INITIAL_DEFINITION_PAGES,
         spellDefinitions: fallbackSpellDefinitions,
         spellTechniques: INITIAL_SPELL_TECHNIQUES,
         contentPages: INITIAL_CONTENT_PAGES,
@@ -835,6 +844,7 @@ export function createApp() {
         skills: catalog.skills,
         combatCalls: catalog.combatCalls,
         gameSignals: catalog.gameSignals,
+        definitionPages: catalog.definitionPages,
         spellDefinitions: catalog.spellDefinitions,
         spellTechniques: catalog.spellTechniques,
         contentPages: catalog.contentPages,
@@ -1428,9 +1438,24 @@ export function createApp() {
       );
       storedContentNl = parsed.descriptionNl;
       storedContentEn = parsed.descriptionEn;
+      const requestedPageSlug = inferDefinitionPageSlug(
+        code,
+        sectionRef,
+        parsed.definitionGroup
+      );
+      const defPageRows = await ctx.db
+        .select({ slug: definitionPagesTable.slug })
+        .from(definitionPagesTable);
+      const validDefPageSlugs = new Set(defPageRows.map((p) => p.slug));
+      const resolvedPageSlug = validDefPageSlugs.has(requestedPageSlug)
+        ? requestedPageSlug
+        : definitionGroupToPageSlug(parsed.definitionGroup);
+      const resolvedCategory =
+        category || resolveDefinitionCategorySlug(parsed.definitionGroup);
       await ctx.db.insert(spellDefinitionsTable).values({
         id,
         code,
+        pageSlug: resolvedPageSlug,
         definitionGroup: parsed.definitionGroup,
         name: parsed.name,
         nameEn: parsed.nameEn,
@@ -1439,7 +1464,7 @@ export function createApp() {
         summaryEn: parsed.summaryEn,
         descriptionNl: storedContentNl,
         descriptionEn: storedContentEn,
-        categorySlug: category,
+        categorySlug: resolvedCategory,
         versionId,
         sectionRef,
         status: 'Draft',
@@ -1981,9 +2006,13 @@ export function createApp() {
           summaryEn: located.spellDefinitionRow?.summaryEn,
         }
       );
+      const nextPageSlug =
+        located.spellDefinitionRow?.pageSlug ||
+        inferDefinitionPageSlug(target.code, nextSectionRef, parsed.definitionGroup);
       await ctx.db
         .update(spellDefinitionsTable)
         .set({
+          pageSlug: nextPageSlug,
           definitionGroup: parsed.definitionGroup,
           name: parsed.name,
           nameEn: parsed.nameEn,
@@ -3835,6 +3864,184 @@ export function createApp() {
       }
     });
     res.json({ ok: true, count: orderedIds.length });
+  });
+
+  // ------------------------------------------------------------------
+  // Reusable Definition Pages Registry Endpoints (General, Skills, Spells, Casting + Future Pages)
+  // ------------------------------------------------------------------
+  app.get('/api/definition-pages', async (_req, res) => {
+    const db = getDb();
+    if (!db) {
+      res.json({ pages: INITIAL_DEFINITION_PAGES });
+      return;
+    }
+    try {
+      await ensureSchemaAndSeed(db);
+      const rows = await db.select().from(definitionPagesTable);
+      rows.sort((a, b) => a.sortOrder - b.sortOrder || a.slug.localeCompare(b.slug));
+      res.json({
+        pages: rows.map((row) => ({
+          slug: row.slug,
+          definitionGroup: row.definitionGroup,
+          categorySlug: row.categorySlug as RuleCategory,
+          titleNl: row.titleNl,
+          titleEn: row.titleEn || row.titleNl,
+          subtitleNl: row.subtitleNl,
+          subtitleEn: row.subtitleEn,
+          codePrefix: row.codePrefix,
+          sortOrder: row.sortOrder,
+        })),
+      });
+    } catch (err) {
+      console.error('List definition pages error:', err);
+      res.status(500).json({ error: 'Failed to load definition pages.' });
+    }
+  });
+
+  app.post('/api/definition-pages', async (req, res) => {
+    const ctx = await requireAuthedContext(req, res);
+    if (!ctx) return;
+    const canManage =
+      hasPermission(ctx.user, 'edit_rules', ctx.roleDefinitions) ||
+      hasPermission(ctx.user, 'manage_users', ctx.roleDefinitions);
+    if (!canManage) {
+      res.status(403).json({ error: 'Only Committee or Administrators may create definition pages.' });
+      return;
+    }
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const rawSlug = typeof body.slug === 'string' ? body.slug.trim().toLowerCase() : '';
+    const slug = rawSlug.replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 64);
+    const definitionGroup =
+      typeof body.definitionGroup === 'string' && body.definitionGroup.trim()
+        ? body.definitionGroup
+            .trim()
+            .toLowerCase()
+            .replace(/[^a-z0-9_]+/g, '_')
+            .replace(/^_+|_+$/g, '')
+            .slice(0, 64)
+        : pageSlugToDefinitionGroup(slug);
+    const titleNl = typeof body.titleNl === 'string' ? body.titleNl.trim() : '';
+    const titleEn = typeof body.titleEn === 'string' ? body.titleEn.trim() : titleNl;
+    const subtitleNl = typeof body.subtitleNl === 'string' ? body.subtitleNl.trim() : '';
+    const subtitleEn = typeof body.subtitleEn === 'string' ? body.subtitleEn.trim() : '';
+    const categorySlug = body.categorySlug as RuleCategory;
+    const rawPrefix =
+      typeof body.codePrefix === 'string' ? body.codePrefix.trim().toUpperCase() : 'VA-DEF';
+    const codePrefix = rawPrefix.replace(/[^A-Z0-9-]+/g, '').slice(0, 16) || 'VA-DEF';
+    const sortOrder =
+      typeof body.sortOrder === 'number' && Number.isFinite(body.sortOrder)
+        ? Math.floor(body.sortOrder)
+        : 100;
+
+    if (!slug || !definitionGroup || !titleNl || !ALL_RULE_CATEGORIES.includes(categorySlug)) {
+      res.status(400).json({ error: 'Valid slug, titleNl, and categorySlug are required.' });
+      return;
+    }
+
+    const existing = await ctx.db
+      .select({ slug: definitionPagesTable.slug })
+      .from(definitionPagesTable)
+      .where(eq(definitionPagesTable.slug, slug));
+    if (existing.length > 0) {
+      res.status(409).json({ error: `Definition page "${slug}" already exists.` });
+      return;
+    }
+
+    await ctx.db.insert(definitionPagesTable).values({
+      slug,
+      definitionGroup,
+      categorySlug,
+      titleNl,
+      titleEn: titleEn || titleNl,
+      subtitleNl,
+      subtitleEn,
+      codePrefix,
+      sortOrder,
+    });
+    res.status(201).json({
+      page: {
+        slug,
+        definitionGroup,
+        categorySlug,
+        titleNl,
+        titleEn: titleEn || titleNl,
+        subtitleNl,
+        subtitleEn,
+        codePrefix,
+        sortOrder,
+      },
+    });
+  });
+
+  app.patch('/api/definition-pages/:slug', async (req, res) => {
+    const ctx = await requireAuthedContext(req, res);
+    if (!ctx) return;
+    const canManage =
+      hasPermission(ctx.user, 'edit_rules', ctx.roleDefinitions) ||
+      hasPermission(ctx.user, 'manage_users', ctx.roleDefinitions);
+    if (!canManage) {
+      res.status(403).json({ error: 'Only Committee or Administrators may update definition pages.' });
+      return;
+    }
+    const slug = String(req.params.slug ?? '').trim().toLowerCase();
+    const existing = (
+      await ctx.db.select().from(definitionPagesTable).where(eq(definitionPagesTable.slug, slug))
+    )[0];
+    if (!existing) {
+      res.status(404).json({ error: 'Definition page not found.' });
+      return;
+    }
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const nextCategory =
+      typeof body.categorySlug === 'string' &&
+      ALL_RULE_CATEGORIES.includes(body.categorySlug as RuleCategory)
+        ? (body.categorySlug as RuleCategory)
+        : existing.categorySlug;
+    const nextTitleNl =
+      typeof body.titleNl === 'string' && body.titleNl.trim()
+        ? body.titleNl.trim()
+        : existing.titleNl;
+    const nextTitleEn =
+      typeof body.titleEn === 'string' ? body.titleEn.trim() || nextTitleNl : existing.titleEn;
+    const nextSubtitleNl =
+      typeof body.subtitleNl === 'string' ? body.subtitleNl.trim() : existing.subtitleNl;
+    const nextSubtitleEn =
+      typeof body.subtitleEn === 'string' ? body.subtitleEn.trim() : existing.subtitleEn;
+    const nextPrefix =
+      typeof body.codePrefix === 'string' && body.codePrefix.trim()
+        ? body.codePrefix.trim().toUpperCase().replace(/[^A-Z0-9-]+/g, '').slice(0, 16) || existing.codePrefix
+        : existing.codePrefix;
+    const nextSort =
+      typeof body.sortOrder === 'number' && Number.isFinite(body.sortOrder)
+        ? Math.floor(body.sortOrder)
+        : existing.sortOrder;
+
+    await ctx.db
+      .update(definitionPagesTable)
+      .set({
+        categorySlug: nextCategory,
+        titleNl: nextTitleNl,
+        titleEn: nextTitleEn,
+        subtitleNl: nextSubtitleNl,
+        subtitleEn: nextSubtitleEn,
+        codePrefix: nextPrefix,
+        sortOrder: nextSort,
+        updatedAt: new Date(),
+      })
+      .where(eq(definitionPagesTable.slug, slug));
+    res.json({
+      page: {
+        slug,
+        definitionGroup: existing.definitionGroup,
+        categorySlug: nextCategory as RuleCategory,
+        titleNl: nextTitleNl,
+        titleEn: nextTitleEn,
+        subtitleNl: nextSubtitleNl,
+        subtitleEn: nextSubtitleEn,
+        codePrefix: nextPrefix,
+        sortOrder: nextSort,
+      },
+    });
   });
 
   // Global JSON error fallback for /api/*

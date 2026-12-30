@@ -417,9 +417,31 @@ export const skillPrerequisitesTable = pgTable(
   (table) => [primaryKey({ columns: [table.skillId, table.prerequisiteSkillId] })]
 );
 
-export const spellDefinitionsTable = pgTable('spell_definitions', {
+export const definitionPagesTable = pgTable('definition_pages', {
+  slug: text('slug').primaryKey(),
+  definitionGroup: text('definition_group')
+    .$type<SpellDefinitionGroup>()
+    .notNull()
+    .unique(),
+  categorySlug: text('category_slug')
+    .notNull()
+    .references(() => ruleCategoriesTable.slug, { onDelete: 'restrict' }),
+  titleNl: text('title_nl').notNull(),
+  titleEn: text('title_en').notNull().default(''),
+  subtitleNl: text('subtitle_nl').notNull().default(''),
+  subtitleEn: text('subtitle_en').notNull().default(''),
+  codePrefix: text('code_prefix').notNull().default('VA-DEF'),
+  sortOrder: integer('sort_order').notNull().default(0),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const definitionsTable = pgTable('definitions', {
   id: text('id').primaryKey(),
   code: text('code').notNull(),
+  pageSlug: text('page_slug')
+    .notNull()
+    .references(() => definitionPagesTable.slug, { onDelete: 'cascade' }),
   definitionGroup: text('definition_group')
     .$type<SpellDefinitionGroup>()
     .notNull()
@@ -450,6 +472,9 @@ export const spellDefinitionsTable = pgTable('spell_definitions', {
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 });
+
+// Alias kept for existing imports across backend modules
+export const spellDefinitionsTable = definitionsTable;
 
 export const spellTechniquesTable = pgTable('spell_techniques', {
   id: text('id').primaryKey(),

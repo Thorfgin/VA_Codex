@@ -74,7 +74,7 @@ Data is stored in normalized relational tables rather than a single monolithic t
 * **Reference & Editions:** `rule_categories`, `ruleset_versions`, `ruleset_changelogs`.
 * **Accounts & Roles:** `role_definitions`, `users`, `user_roles`, `user_sessions`.
 * **Import Tracking:** `import_batches`.
-* **Domain Tables:** `rules`, `content_pages`, `content_blocks`, `skills`, `skill_prerequisites`, `combat_calls`, `game_signals`, `spell_definitions`, `spell_techniques`, `spell_technique_types`, `herbs`, `alchemy_recipes`, `alchemy_recipe_herbs`, `crafting_materials`, `crafting_recipes`, `crafting_recipe_materials`, `imbues`, `lands`, `land_produces`, `peoples`.
+* **Domain Tables:** `rules`, `content_pages`, `content_blocks`, `definition_pages`, `definitions`, `skills`, `skill_prerequisites`, `combat_calls`, `game_signals`, `spell_techniques`, `spell_technique_types`, `herbs`, `alchemy_recipes`, `alchemy_recipe_herbs`, `crafting_materials`, `crafting_recipes`, `crafting_recipe_materials`, `imbues`, `lands`, `land_produces`, `peoples`.
 * **Governance & History:** `tags`, `entity_tags`, `review_votes`, `committee_comments`, `item_revisions`, and admin audit logs.
 
 ### 2.3 API Overview
@@ -126,7 +126,7 @@ Completed setup and migration work (Repository & Vercel Gatekeeper setup, initia
 ### Phase A — Complete Missing Rules & Tools Database Tables (Do First)
 Several pages and reference blocks under **Rules & Tools** still rely on static frontend data, empty baselines, or placeholder views rather than live PostgreSQL tables:
 
-- [ ] **General → Definitions & Skills → Definitions (Baseline Entries):** The `spell_definitions` table already supports `general_definition` and `skill_definition` groups, but both currently have empty seed arrays and zero baseline rows in the database. Seed initial canon entries for both subcategories.
+- [ ] **General → Definitions & Skills → Definitions (Baseline Entries):** All definitions pages (`general-definitions`, `skills-definitions`, `spells-definitions`, `spells-types`) now share the reusable `definition_pages` + `definitions` tables (matching the `content_pages` + `content_blocks` pattern). Populate initial canon entries for General and Skill Definitions once drafted.
 - [ ] **Skills — Skill Domain Categories Lookup:** Move the static `SKILL_DOMAIN_CATEGORIES` grouping list into a database lookup table linked to `skills` so domain categories can be maintained without code edits.
 - [ ] **Imbues — Imbue Effect Groups:** Move the static `IMBUE_EFFECT_GROUPS` reference groupings (`Impairment*`, `Mind affecting*`, `Harden*`, `Freedom of movement*`) into PostgreSQL so they can be managed through the ruleset workflow.
 - [ ] **Lands & Armies — Army Mechanics:** Move the static `ARMY_MECHANICS` phase rules (downtime orders, supply & tax, Moots treaties) into PostgreSQL (either a dedicated table or seeded `rules` rows) so updates follow the standard proposal/review flow.

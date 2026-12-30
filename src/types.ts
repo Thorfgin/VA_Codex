@@ -872,10 +872,23 @@ export interface SkillSnapshot {
   tags: string[];
 }
 
+export interface DefinitionPageSnapshot {
+  slug: string;
+  definitionGroup: string;
+  category: RuleCategory;
+  titleNl: string;
+  titleEn: string;
+  subtitleNl: string;
+  subtitleEn: string;
+  codePrefix: string;
+  sortOrder: number;
+}
+
 export interface SpellDefinitionSnapshot {
   id: string;
   code: string;
-  definitionGroup: 'spell_casting' | 'spell_definition' | 'general_definition' | 'skill_definition';
+  pageSlug?: string;
+  definitionGroup: string;
   name: string;
   nameEn?: string;
   ruleCategory: string;
@@ -1020,6 +1033,8 @@ export interface CodexCanonSnapshot {
     craftingMaterials?: CraftingMaterialSnapshot[];
     craftingRecipes?: CraftingRecipeSnapshot[];
     skills?: SkillSnapshot[];
+    definitionPages?: DefinitionPageSnapshot[];
+    definitions?: SpellDefinitionSnapshot[];
     spellDefinitions?: SpellDefinitionSnapshot[];
     spellTechniques?: SpellTechniqueSnapshot[];
     contentPages?: ContentPageSnapshot[];

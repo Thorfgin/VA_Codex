@@ -30,6 +30,7 @@ import {
   RulesetItem,
   RulesetVersion,
   SkillSnapshot,
+  DefinitionPageSnapshot,
   SpellDefinitionSnapshot,
   SpellTechniqueSnapshot,
   ContentBlockSnapshot,
@@ -56,6 +57,7 @@ import {
   rulesetChangelogsTable,
   rulesetVersionsTable,
   skillsTable,
+  definitionPagesTable,
   spellDefinitionsTable,
   spellTechniquesTable,
 } from '../../src/db/schema.js';
@@ -83,6 +85,12 @@ import {
   inferContentBlockPageSlug,
   inferContentBlockType,
 } from '../../src/data/contentPagesSeed.js';
+import {
+  definitionGroupToPageSlug,
+  inferDefinitionPageSlug,
+  pageSlugToDefinitionGroup,
+  resolveDefinitionCategorySlug,
+} from '../../src/data/definitionPagesSeed.js';
 import type { CodexDatabase } from '../db/client.js';
 import {
   formatDateOnly,
@@ -299,11 +307,26 @@ export async function buildCanonSnapshot(
       tags: catalog.tagsByEntity.get(`skill::${s.id}`) ?? [],
     }));
 
+  const definitionPages: DefinitionPageSnapshot[] = catalog.rawDefinitionPages.map((p) => ({
+    slug: p.slug,
+    definitionGroup: p.definitionGroup,
+    category: p.categorySlug as RuleCategory,
+    titleNl: p.titleNl,
+    titleEn: p.titleEn || p.titleNl,
+    subtitleNl: p.subtitleNl,
+    subtitleEn: p.subtitleEn,
+    codePrefix: p.codePrefix,
+    sortOrder: p.sortOrder,
+  }));
+
   const spellDefinitions: SpellDefinitionSnapshot[] = catalog.rawSpellDefinitions
     .filter((d) => filterStatus(d.status))
     .map((d) => ({
       id: d.id,
       code: d.code,
+      pageSlug:
+        d.pageSlug ||
+        inferDefinitionPageSlug(d.code, d.sectionRef ?? undefined, d.definitionGroup),
       definitionGroup: d.definitionGroup,
       name: d.name,
       nameEn: d.nameEn || undefined,
@@ -487,6 +510,7 @@ export async function buildCanonSnapshot(
       craftingMaterials,
       craftingRecipes,
       skills,
+      definitionPages,
       spellDefinitions,
       spellTechniques,
       contentPages,
@@ -527,7 +551,12 @@ export function validateCanonSnapshotPayload(
   const rawMaterials = Array.isArray(data['craftingMaterials']) ? data['craftingMaterials'] : [];
   const rawCraftingRecipes = Array.isArray(data['craftingRecipes']) ? data['craftingRecipes'] : [];
   const rawSkills = Array.isArray(data['skills']) ? data['skills'] : [];
-  const rawSpellDefinitions = Array.isArray(data['spellDefinitions']) ? data['spellDefinitions'] : [];
+  const rawDefinitionPages = Array.isArray(data['definitionPages']) ? data['definitionPages'] : [];
+  const rawSpellDefinitions = Array.isArray(data['definitions'])
+    ? data['definitions']
+    : Array.isArray(data['spellDefinitions'])
+    ? data['spellDefinitions']
+    : [];
   const rawSpellTechniques = Array.isArray(data['spellTechniques']) ? data['spellTechniques'] : [];
   const rawContentPages = Array.isArray(data['contentPages']) ? data['contentPages'] : [];
   const rawContentBlocks = Array.isArray(data['contentBlocks']) ? data['contentBlocks'] : [];
@@ -1014,6 +1043,30 @@ export function validateCanonSnapshotPayload(
     });
   }
 
+  const definitionPages: DefinitionPageSnapshot[] = [];
+  for (const entry of rawDefinitionPages) {
+    if (!entry || typeof entry !== 'object') continue;
+    const p = entry as Record<string, unknown>;
+    const slug = asNonEmptyString(p['slug']).toLowerCase();
+    const titleNl = asNonEmptyString(p['titleNl']);
+    const category = (p['category'] ?? 'Spelregels') as RuleCategory;
+    if (!slug || !titleNl || !ALL_RULE_CATEGORIES.includes(category)) continue;
+    const definitionGroup =
+      asNonEmptyString(p['definitionGroup']).toLowerCase() || pageSlugToDefinitionGroup(slug);
+    definitionPages.push({
+      slug,
+      definitionGroup,
+      category,
+      titleNl,
+      titleEn: asNonEmptyString(p['titleEn']) || titleNl,
+      subtitleNl: typeof p['subtitleNl'] === 'string' ? p['subtitleNl'] : '',
+      subtitleEn: typeof p['subtitleEn'] === 'string' ? p['subtitleEn'] : '',
+      codePrefix: asNonEmptyString(p['codePrefix'], 'VA-DEF') || 'VA-DEF',
+      sortOrder:
+        typeof p['sortOrder'] === 'number' && Number.isFinite(p['sortOrder']) ? p['sortOrder'] : 0,
+    });
+  }
+
   const spellDefinitions: SpellDefinitionSnapshot[] = [];
   for (const entry of rawSpellDefinitions) {
     if (!entry || typeof entry !== 'object') continue;
@@ -1021,19 +1074,18 @@ export function validateCanonSnapshotPayload(
     const id = asNonEmptyString(d['id']);
     const code = asNonEmptyString(d['code']);
     const name = asNonEmptyString(d['name']);
-    const category = (d['category'] ?? 'Spreuken & Technieken') as RuleCategory;
+    const dgRaw = asNonEmptyString(d['definitionGroup']);
+    const definitionGroup: SpellDefinitionGroup = dgRaw || 'spell_definition';
+    const category = (d['category'] ??
+      resolveDefinitionCategorySlug(definitionGroup)) as RuleCategory;
     if (!id || !code || !name || !ALL_RULE_CATEGORIES.includes(category)) continue;
-    const dgRaw = d['definitionGroup'];
-    const definitionGroup: SpellDefinitionGroup =
-      dgRaw === 'spell_casting' ||
-      dgRaw === 'spell_definition' ||
-      dgRaw === 'general_definition' ||
-      dgRaw === 'skill_definition'
-        ? dgRaw
-        : 'spell_definition';
+    const pageSlug =
+      asNonEmptyString(d['pageSlug']).toLowerCase() ||
+      inferDefinitionPageSlug(code, asNonEmptyString(d['sectionRef']), definitionGroup);
     spellDefinitions.push({
       id,
       code,
+      pageSlug,
       definitionGroup,
       name,
       nameEn: asNonEmptyString(d['nameEn']) || undefined,
@@ -1295,6 +1347,7 @@ export function validateCanonSnapshotPayload(
         ...(craftingMaterials.length > 0 ? { craftingMaterials } : {}),
         ...(craftingRecipes.length > 0 ? { craftingRecipes } : {}),
         ...(skills.length > 0 ? { skills } : {}),
+        ...(definitionPages.length > 0 ? { definitionPages } : {}),
         ...(spellDefinitions.length > 0 ? { spellDefinitions } : {}),
         ...(spellTechniques.length > 0 ? { spellTechniques } : {}),
         ...(contentPages.length > 0 ? { contentPages } : {}),
@@ -1447,7 +1500,11 @@ export async function applyCanonSnapshot(
     ...(snapshot.data.craftingRecipes ?? []),
   ];
   const incomingSkills: SkillSnapshot[] = [...(snapshot.data.skills ?? [])];
+  const incomingDefinitionPages: DefinitionPageSnapshot[] = [
+    ...(snapshot.data.definitionPages ?? []),
+  ];
   const incomingSpellDefs: SpellDefinitionSnapshot[] = [
+    ...(snapshot.data.definitions ?? []),
     ...(snapshot.data.spellDefinitions ?? []),
   ];
   const incomingSpellTechs: SpellTechniqueSnapshot[] = [
@@ -2645,17 +2702,63 @@ export async function applyCanonSnapshot(
       await syncSkillPrerequisites(tx, q.id, q.prereqIds, q.reqNl);
     }
 
-    // Apply Spell Definitions (always land as Draft)
+    // Apply Definition Pages & Definitions (definitions always land as Draft)
+    if (incomingDefinitionPages.length > 0) {
+      for (const p of incomingDefinitionPages) {
+        const existingPage = (
+          await tx
+            .select({ slug: definitionPagesTable.slug })
+            .from(definitionPagesTable)
+            .where(eq(definitionPagesTable.slug, p.slug))
+        )[0];
+        if (!existingPage) {
+          await tx
+            .insert(definitionPagesTable)
+            .values({
+              slug: p.slug,
+              definitionGroup: p.definitionGroup,
+              categorySlug: p.category,
+              titleNl: p.titleNl,
+              titleEn: p.titleEn,
+              subtitleNl: p.subtitleNl,
+              subtitleEn: p.subtitleEn,
+              codePrefix: p.codePrefix,
+              sortOrder: p.sortOrder,
+            })
+            .onConflictDoNothing();
+        } else if (mode === 'upsert') {
+          await tx
+            .update(definitionPagesTable)
+            .set({
+              categorySlug: p.category,
+              titleNl: p.titleNl,
+              titleEn: p.titleEn,
+              subtitleNl: p.subtitleNl,
+              subtitleEn: p.subtitleEn,
+              codePrefix: p.codePrefix,
+              sortOrder: p.sortOrder,
+              updatedAt: new Date(),
+            })
+            .where(eq(definitionPagesTable.slug, p.slug));
+        }
+      }
+    }
+
     for (const sd of incomingSpellDefs) {
       const match =
         spellDefById.get(sd.id) ?? spellDefByKey.get(codeVersionKey(sd.code, sd.version));
       const versionId = await resolveVersionId(tx, sd.version);
+      const pageSlug =
+        sd.pageSlug ||
+        inferDefinitionPageSlug(sd.code, sd.sectionRef, sd.definitionGroup) ||
+        definitionGroupToPageSlug(sd.definitionGroup);
       if (!match) {
         await tx
           .insert(spellDefinitionsTable)
           .values({
             id: sd.id,
             code: sd.code,
+            pageSlug,
             definitionGroup: sd.definitionGroup,
             name: sd.name,
             nameEn: sd.nameEn ?? sd.name,
@@ -2692,6 +2795,7 @@ export async function applyCanonSnapshot(
           .update(spellDefinitionsTable)
           .set({
             code: sd.code,
+            pageSlug,
             definitionGroup: sd.definitionGroup,
             name: sd.name,
             nameEn: sd.nameEn ?? sd.name,

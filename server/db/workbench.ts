@@ -257,7 +257,7 @@ export const UNIFIED_ITEMS_CTE = `
       updated_at,
       name AS default_tie,
       FALSE AS is_custom_imbue
-    FROM spell_definitions
+    FROM definitions
     UNION ALL
     SELECT
       id,
@@ -823,7 +823,7 @@ export async function queryPaginatedWorkbenchItems(
         sd.updated_at,
         sd.name AS default_tie,
         FALSE AS is_custom_imbue
-      FROM spell_definitions sd
+      FROM definitions sd
       UNION ALL
       SELECT
         st.id,
@@ -983,7 +983,7 @@ export async function queryPaginatedWorkbenchItems(
       UNION ALL
       SELECT id, code, 'skill'::text AS entity_type, version_id, status, created_by_id, updated_by_name, FALSE AS is_custom_imbue FROM skills
       UNION ALL
-      SELECT id, code, 'spell_definition'::text AS entity_type, version_id, status, created_by_id, updated_by_name, FALSE AS is_custom_imbue FROM spell_definitions
+      SELECT id, code, 'spell_definition'::text AS entity_type, version_id, status, created_by_id, updated_by_name, FALSE AS is_custom_imbue FROM definitions
       UNION ALL
       SELECT id, code, 'spell_technique'::text AS entity_type, version_id, status, created_by_id, updated_by_name, FALSE AS is_custom_imbue FROM spell_techniques
       UNION ALL

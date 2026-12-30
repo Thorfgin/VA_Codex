@@ -11,6 +11,11 @@ import { buildCraftingMaterialSeeds } from '../../src/data/craftingMaterialsSeed
 import { buildCraftingRecipeSeeds } from '../../src/data/craftingRecipesSeed.js';
 import { buildSkillSeeds } from '../../src/data/skillsSeed.js';
 import {
+  INITIAL_DEFINITION_PAGES,
+  inferDefinitionPageSlug,
+  resolveDefinitionCategorySlug,
+} from '../../src/data/definitionPagesSeed.js';
+import {
   buildSpellDefinitionSeeds,
   inferSpellDefinitionGroup,
 } from '../../src/data/spellDefinitionsSeed.js';
@@ -58,6 +63,7 @@ import {
   rulesetChangelogsTable,
   rulesetVersionsTable,
   skillsTable,
+  definitionPagesTable,
   spellDefinitionsTable,
   spellTechniquesTable,
   userRolesTable,
@@ -111,7 +117,7 @@ const CANONICAL_CATEGORIES = [
   },
 ];
 
-const SCHEMA_SEED_VERSION = '2026-12-30-content-pages-v1';
+const SCHEMA_SEED_VERSION = '2026-12-30-definition-pages-v1';
 
 interface MaintenanceState {
   activeCount: number;
@@ -717,11 +723,34 @@ async function runSchemaAndSeed(db: CodexDatabase): Promise<void> {
     CREATE INDEX IF NOT EXISTS skill_prerequisites_prereq_idx
       ON skill_prerequisites (prerequisite_skill_id);
 
-    CREATE TABLE IF NOT EXISTS spell_definitions (
+    CREATE TABLE IF NOT EXISTS definition_pages (
+      slug TEXT PRIMARY KEY,
+      definition_group TEXT NOT NULL UNIQUE,
+      category_slug TEXT NOT NULL REFERENCES rule_categories(slug) ON DELETE RESTRICT,
+      title_nl TEXT NOT NULL,
+      title_en TEXT NOT NULL DEFAULT '',
+      subtitle_nl TEXT NOT NULL DEFAULT '',
+      subtitle_en TEXT NOT NULL DEFAULT '',
+      code_prefix TEXT NOT NULL DEFAULT 'VA-DEF',
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+
+    -- Safely rename legacy spell_definitions table to definitions (Postgres preserves FKs & indexes)
+    DO $$
+    BEGIN
+      IF to_regclass('public.spell_definitions') IS NOT NULL
+         AND to_regclass('public.definitions') IS NULL THEN
+        ALTER TABLE spell_definitions RENAME TO definitions;
+      END IF;
+    END $$;
+
+    CREATE TABLE IF NOT EXISTS definitions (
       id TEXT PRIMARY KEY,
       code TEXT NOT NULL,
-      definition_group TEXT NOT NULL DEFAULT 'spell_definition'
-        CHECK (definition_group IN ('spell_casting', 'spell_definition', 'general_definition', 'skill_definition')),
+      page_slug TEXT NOT NULL REFERENCES definition_pages(slug) ON DELETE CASCADE,
+      definition_group TEXT NOT NULL DEFAULT 'spell_definition',
       name TEXT NOT NULL,
       name_en TEXT NOT NULL DEFAULT '',
       rule_category TEXT NOT NULL DEFAULT 'General',
@@ -741,8 +770,73 @@ async function runSchemaAndSeed(db: CodexDatabase): Promise<void> {
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
       updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
-    CREATE UNIQUE INDEX IF NOT EXISTS spell_definitions_code_version_uidx
-      ON spell_definitions (lower(code), version_id);
+
+    -- Ensure baseline definition_pages rows exist before attaching FK on migrated definitions
+    INSERT INTO definition_pages (slug, definition_group, category_slug, title_nl, title_en, subtitle_nl, subtitle_en, code_prefix, sort_order)
+    VALUES
+      ('general-definitions', 'general_definition', 'Spelregels', 'Algemene Definities', 'General Definitions', 'Algemene kernbegrippen en definities die door het hele regelboek worden gebruikt.', 'Core general terms and definitions referenced throughout the ruleset.', 'VA-GENDEF', 1),
+      ('skills-definitions', 'skill_definition', 'Vaardigheden', 'Vaardigheid Definities', 'Skill Definitions', 'Specifieke definities en toelichtingen voor vaardigheden en vereisten.', 'Definitions and shared terminology used across skills and prerequisites.', 'VA-SKDEF', 2),
+      ('spells-definitions', 'spell_definition', 'Spreuken & Technieken', 'Spreuk & Techniek Definities', 'Spell & Technique Definitions', 'Definities van spreuktypes, bereiken en duren voor spreuken en technieken.', 'Definitions for spell types, ranges, and durations across spells and techniques.', 'VA-DEF', 3),
+      ('spells-types', 'spell_casting', 'Spreuken & Technieken', 'Spreuken Casten', 'Spell Casting', 'Algemene regels voor het uitspreken, onderbreken en combineren van spreuken.', 'General rules for casting, interrupting, and combining spells.', 'VA-SPT', 4)
+    ON CONFLICT (slug) DO NOTHING;
+
+    -- Backfill page_slug and relax legacy definition_group CHECK constraint for future committee-created pages
+    ALTER TABLE definitions ADD COLUMN IF NOT EXISTS page_slug TEXT;
+    UPDATE definitions
+    SET page_slug = CASE definition_group
+      WHEN 'general_definition' THEN 'general-definitions'
+      WHEN 'skill_definition' THEN 'skills-definitions'
+      WHEN 'spell_casting' THEN 'spells-types'
+      ELSE 'spells-definitions'
+    END
+    WHERE page_slug IS NULL OR page_slug = '';
+
+    UPDATE definitions SET category_slug = 'Spelregels'
+    WHERE definition_group = 'general_definition' AND category_slug <> 'Spelregels';
+    UPDATE definitions SET category_slug = 'Vaardigheden'
+    WHERE definition_group = 'skill_definition' AND category_slug <> 'Vaardigheden';
+
+    DO $$
+    DECLARE
+      c RECORD;
+    BEGIN
+      FOR c IN
+        SELECT conname
+        FROM pg_constraint
+        WHERE conrelid = 'definitions'::regclass
+          AND contype = 'c'
+          AND pg_get_constraintdef(oid) LIKE '%definition_group%'
+      LOOP
+        EXECUTE format('ALTER TABLE definitions DROP CONSTRAINT %I', c.conname);
+      END LOOP;
+
+      IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conrelid = 'definitions'::regclass
+          AND contype = 'f'
+          AND pg_get_constraintdef(oid) LIKE '%(page_slug)%'
+      ) THEN
+        ALTER TABLE definitions
+          ADD CONSTRAINT definitions_page_slug_fkey
+          FOREIGN KEY (page_slug) REFERENCES definition_pages(slug) ON DELETE CASCADE;
+      END IF;
+    END $$;
+
+    ALTER TABLE definitions ALTER COLUMN page_slug SET NOT NULL;
+
+    DO $$
+    BEGIN
+      IF to_regclass('public.spell_definitions_code_version_uidx') IS NOT NULL
+         AND to_regclass('public.definitions_code_version_uidx') IS NULL THEN
+        ALTER INDEX spell_definitions_code_version_uidx RENAME TO definitions_code_version_uidx;
+      END IF;
+    END $$;
+
+    CREATE UNIQUE INDEX IF NOT EXISTS definitions_code_version_uidx
+      ON definitions (lower(code), version_id);
+    CREATE INDEX IF NOT EXISTS definitions_page_sort_idx
+      ON definitions (page_slug, sort_order);
 
     CREATE TABLE IF NOT EXISTS spell_techniques (
       id TEXT PRIMARY KEY,
@@ -762,10 +856,10 @@ async function runSchemaAndSeed(db: CodexDatabase): Promise<void> {
       incantation_part2 TEXT NOT NULL DEFAULT '',
       description_nl TEXT NOT NULL DEFAULT '',
       description_en TEXT NOT NULL DEFAULT '',
-      range_def_id TEXT REFERENCES spell_definitions(id) ON DELETE SET NULL,
+      range_def_id TEXT REFERENCES definitions(id) ON DELETE SET NULL,
       range_nl TEXT NOT NULL DEFAULT '',
       range_en TEXT NOT NULL DEFAULT '',
-      duration_def_id TEXT REFERENCES spell_definitions(id) ON DELETE SET NULL,
+      duration_def_id TEXT REFERENCES definitions(id) ON DELETE SET NULL,
       duration_nl TEXT NOT NULL DEFAULT '',
       duration_en TEXT NOT NULL DEFAULT '',
       category_slug TEXT NOT NULL REFERENCES rule_categories(slug) ON DELETE RESTRICT,
@@ -790,7 +884,7 @@ async function runSchemaAndSeed(db: CodexDatabase): Promise<void> {
     CREATE TABLE IF NOT EXISTS spell_technique_types (
       spell_technique_id TEXT NOT NULL REFERENCES spell_techniques(id) ON DELETE CASCADE,
       type_name TEXT NOT NULL,
-      definition_id TEXT REFERENCES spell_definitions(id) ON DELETE SET NULL,
+      definition_id TEXT REFERENCES definitions(id) ON DELETE SET NULL,
       sort_order INTEGER NOT NULL DEFAULT 0,
       PRIMARY KEY (spell_technique_id, type_name)
     );
@@ -2323,8 +2417,25 @@ async function seedMissingDomainCanon(db: CodexDatabase): Promise<{
     await syncSkillPrerequisites(db, item.id, item.prereqIds, item.reqText);
   }
 
-  // Always ensure all Spell Definitions & Spell Casting entries exist in spell_definitions
+  // Always ensure all Definition Pages and Definitions exist in definition_pages / definitions
   // and promote any non-DEL VA-SPT-* / VA-DEF-* / VA-GENDEF-* / VA-SKDEF-* rows out of rules
+  for (const page of INITIAL_DEFINITION_PAGES) {
+    await db
+      .insert(definitionPagesTable)
+      .values({
+        slug: page.slug,
+        definitionGroup: page.definitionGroup,
+        categorySlug: page.categorySlug,
+        titleNl: page.titleNl,
+        titleEn: page.titleEn,
+        subtitleNl: page.subtitleNl,
+        subtitleEn: page.subtitleEn,
+        codePrefix: page.codePrefix,
+        sortOrder: page.sortOrder,
+      })
+      .onConflictDoNothing();
+  }
+
   const spellDefSeeds = buildSpellDefinitionSeeds();
   const spellDefSeedByCode = new Map(spellDefSeeds.map((d) => [d.code.toLowerCase(), d]));
 
@@ -2356,12 +2467,18 @@ async function seedMissingDomainCanon(db: CodexDatabase): Promise<{
           }
         : { definitionGroup: inferSpellDefinitionGroup(r.code, r.sectionRef ?? undefined) }
     );
+    const resolvedPageSlug =
+      seedFallback?.pageSlug ??
+      inferDefinitionPageSlug(r.code, r.sectionRef ?? undefined, parsed.definitionGroup);
+    const resolvedCategorySlug =
+      r.categorySlug || resolveDefinitionCategorySlug(parsed.definitionGroup);
 
     await db
       .insert(spellDefinitionsTable)
       .values({
         id: r.id,
         code: r.code,
+        pageSlug: resolvedPageSlug,
         definitionGroup: parsed.definitionGroup,
         name: parsed.name,
         nameEn: parsed.nameEn,
@@ -2370,7 +2487,7 @@ async function seedMissingDomainCanon(db: CodexDatabase): Promise<{
         summaryEn: parsed.summaryEn,
         descriptionNl: parsed.descriptionNl,
         descriptionEn: parsed.descriptionEn,
-        categorySlug: r.categorySlug,
+        categorySlug: resolvedCategorySlug,
         versionId: r.versionId,
         sectionRef: r.sectionRef,
         status: r.status,
@@ -2426,6 +2543,7 @@ async function seedMissingDomainCanon(db: CodexDatabase): Promise<{
       .values({
         id: seed.id,
         code: seed.code,
+        pageSlug: seed.pageSlug,
         definitionGroup: seed.definitionGroup,
         name: seed.name,
         nameEn: seed.nameEn,
