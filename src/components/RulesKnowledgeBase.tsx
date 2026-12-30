@@ -92,10 +92,13 @@ import {
   RoleDefinition,
   RuleStatus,
   RulesetItem,
+  SubcategoryAccessRule,
   User,
   canAccessCommitteePage,
+  canAccessSubcategory,
   canInspectCustomImbues,
   canInspectItem,
+  getAllowedRolesForSubcategory,
   hasPermission,
   isRefereeOnlyDraftViewer,
 } from '../types';
@@ -185,6 +188,7 @@ interface RulesKnowledgeBaseProps {
   revisions?: ItemRevision[];
   currentUser: User | null;
   roleDefinitions?: RoleDefinition[];
+  subcategoryAccessRules?: SubcategoryAccessRule[];
   initialSubTab?: RulesSubTab;
   onOpenSuggest: () => void;
   onEditItem: (item: RulesetItem) => void;
@@ -771,6 +775,7 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
   revisions = [],
   currentUser,
   roleDefinitions,
+  subcategoryAccessRules,
   initialSubTab = 'general',
   onOpenSuggest,
   onEditItem,
@@ -778,8 +783,37 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
   onUpdateItem,
 }) => {
   const isCommitteeUser = useMemo(
-    () => canInspectCustomImbues(currentUser, roleDefinitions),
-    [currentUser, roleDefinitions]
+    () => canInspectCustomImbues(currentUser, subcategoryAccessRules),
+    [currentUser, subcategoryAccessRules]
+  );
+  const canViewTab = useMemo(
+    () => (tabId: RulesSubTab): boolean => {
+      if (tabId === 'general') {
+        return canAccessSubcategory('general-definitions', currentUser, subcategoryAccessRules);
+      }
+      if (tabId === 'skills') {
+        return ['skills-points', 'skills-definitions', 'skills-basic', 'skills-extra'].some((k) =>
+          canAccessSubcategory(k, currentUser, subcategoryAccessRules)
+        );
+      }
+      if (tabId === 'spells') {
+        return [
+          'spells-types',
+          'spells-definitions',
+          'spells-basic',
+          'spells-extra',
+          'techniques-basic',
+          'techniques-extra',
+        ].some((k) => canAccessSubcategory(k, currentUser, subcategoryAccessRules));
+      }
+      if (tabId === 'imbues') {
+        return ['imbues-howto', 'imbues-definitions', 'imbues-basic', 'imbues-custom'].some((k) =>
+          canAccessSubcategory(k, currentUser, subcategoryAccessRules)
+        );
+      }
+      return canAccessSubcategory(tabId, currentUser, subcategoryAccessRules);
+    },
+    [currentUser, subcategoryAccessRules]
   );
 
   const spellTypesEntries = useMemo(
@@ -2665,7 +2699,10 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
     const pool = isCommitteeUser
       ? [...standardImbues, ...customImbues]
       : standardImbues;
-    return pool.find((ins) => ins.name === selectedImbueName) ?? null;
+    return (
+      pool.find((ins) => ins.itemId === selectedImbueName || ins.name === selectedImbueName) ??
+      null
+    );
   }, [selectedImbueName, isCommitteeUser, standardImbues, customImbues]);
 
   const selectedImbueLinkedCall = useMemo(() => {
@@ -2952,27 +2989,27 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
               onChange={(e) => setSubTab(e.target.value as RulesSubTab)}
               className="min-h-[44px] w-full appearance-none rounded-sm border border-[#EBE6DF] bg-[#FAF9F7] px-3.5 pr-10 text-sm font-medium text-[#1C1917] transition-colors focus:border-[#800020] focus:bg-white focus:outline-none"
             >
-              {SUB_TAB_GROUPS.map((group) => (
-                <optgroup key={group.title} label={group.title}>
-                  {group.items.map(({ id, label, children }) =>
-                    children && children.length > 0 ? (
-                      <React.Fragment key={id}>
-                        {children
-                          .filter((child) => child.id !== 'imbues-custom' || isCommitteeUser)
-                          .map((child) => (
-                            <option key={child.id} value={child.id}>
-                              {label} — {child.label}
-                            </option>
-                          ))}
-                      </React.Fragment>
-                    ) : (
-                      <option key={id} value={id}>
-                        {label}
+              {SUB_TAB_GROUPS.map((group) => {
+                const visibleOptions = group.items.flatMap(({ id, label, children }) =>
+                  children && children.length > 0
+                    ? children
+                        .filter((child) => canViewTab(child.id))
+                        .map((child) => ({ id: child.id, label: `${label} — ${child.label}` }))
+                    : canViewTab(id)
+                      ? [{ id, label }]
+                      : []
+                );
+                if (visibleOptions.length === 0) return null;
+                return (
+                  <optgroup key={group.title} label={group.title}>
+                    {visibleOptions.map((opt) => (
+                      <option key={opt.id} value={opt.id}>
+                        {opt.label}
                       </option>
-                    )
-                  )}
-                </optgroup>
-              ))}
+                    ))}
+                  </optgroup>
+                );
+              })}
             </select>
             <ChevronDown className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#6B6560]" />
           </div>
@@ -2984,7 +3021,15 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
           className="hidden w-60 shrink-0 lg:sticky lg:top-20 lg:block lg:border-r lg:border-[#EBE6DF] lg:pr-6"
         >
           <div className="space-y-6">
-            {SUB_TAB_GROUPS.map((group) => (
+            {SUB_TAB_GROUPS.map((group) => {
+              const visibleGroupItems = group.items.filter(({ id, children }) =>
+                children && children.length > 0
+                  ? children.some((child) => canViewTab(child.id))
+                  : canViewTab(id)
+              );
+              if (visibleGroupItems.length === 0) return null;
+
+              return (
               <div key={group.title} className="space-y-1.5">
                 <div className="flex items-baseline gap-2 px-3 pb-1">
                   <span className="font-mono text-[10px] text-[#8C847B]">
@@ -2995,10 +3040,11 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
                   </h2>
                 </div>
                 <ul className="space-y-0.5">
-                  {group.items.map(({ id, label, icon: Icon, children }) => {
-                    const hasChildren = Boolean(children && children.length > 0);
+                  {visibleGroupItems.map(({ id, label, icon: Icon, children }) => {
+                    const visibleChildren = children?.filter((child) => canViewTab(child.id));
+                    const hasChildren = Boolean(visibleChildren && visibleChildren.length > 0);
                     const isChildActive = Boolean(
-                      children?.some((child) => child.id === subTab)
+                      visibleChildren?.some((child) => child.id === subTab)
                     );
                     const isActive = subTab === id || isChildActive;
                     const isExpanded = Boolean(expandedMenus[id]);
@@ -3008,14 +3054,14 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
                         <button
                           type="button"
                           onClick={() => {
-                            if (hasChildren && children) {
+                            if (hasChildren && visibleChildren) {
                               const nextOpen = !isExpanded;
                               setExpandedMenus((prev) => ({
                                 ...prev,
                                 [id]: nextOpen,
                               }));
                               if (nextOpen && !isChildActive && subTab !== id) {
-                                setSubTab(children[0].id);
+                                setSubTab(visibleChildren[0].id);
                               }
                             } else {
                               setSubTab(id);
@@ -3054,14 +3100,12 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
                           )}
                         </button>
 
-                        {hasChildren && isExpanded && children && (
+                        {hasChildren && isExpanded && visibleChildren && (
                           <ul className="space-y-0.5 pl-6">
-                            {children
-                              .filter((child) => child.id !== 'imbues-custom' || isCommitteeUser)
-                              .map((child) => {
-                                const childActive =
-                                  subTab === child.id ||
-                                  (subTab === id && child.id === children[0].id);
+                            {visibleChildren.map((child) => {
+                              const childActive =
+                                subTab === child.id ||
+                                (subTab === id && child.id === visibleChildren[0]?.id);
                               return (
                                 <li key={child.id}>
                                   <button
@@ -3091,18 +3135,41 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
                   })}
                 </ul>
               </div>
-            ))}
+              );
+            })}
           </div>
         </nav>
 
         {/* Active Section Content */}
         <div className="min-w-0 flex-1 space-y-6">
 
+      {!canViewTab(subTab) && (
+        <div className="rounded-sm border border-[#EBE6DF] bg-[#FAF9F7] px-6 py-12 text-center">
+          <p className="font-mono text-[10px] font-semibold uppercase tracking-[0.14em] text-[#800020]">
+            Restricted Section
+          </p>
+          <h3 className="mt-2 font-serif text-xl font-semibold text-[#1C1917]">
+            Role Access Required
+          </h3>
+          <p className="mx-auto mt-1.5 max-w-md text-xs text-[#6B6560]">
+            {(() => {
+              const allowed = getAllowedRolesForSubcategory(subTab, subcategoryAccessRules);
+              if (allowed.length === 0) {
+                return 'Your current roles do not grant access to this section.';
+              }
+              return `This section is accessible to: ${allowed.join(', ')}.`;
+            })()}
+          </p>
+        </div>
+      )}
+
+      {canViewTab(subTab) && (<>
       {/* Skills: Skill Points (block-based composer & proposals) */}
       {(subTab === 'skills' || subTab === 'skills-points') && (
         <SkillPointsSection
           pageSlug="skills-points"
           currentUser={currentUser}
+          roleDefinitions={roleDefinitions}
           inspectableItems={inspectableItems}
           contentPages={contentPages}
           contentBlocks={contentBlocks}
@@ -3116,6 +3183,7 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
         <SkillPointsSection
           pageSlug="imbues-howto"
           currentUser={currentUser}
+          roleDefinitions={roleDefinitions}
           inspectableItems={inspectableItems}
           contentPages={contentPages}
           contentBlocks={contentBlocks}
@@ -3226,7 +3294,7 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
           ? buildSpellDefinitionCode
           : buildSpellTypeCode;
 
-        const isCommittee = Boolean(currentUser?.roles.includes('Committee'));
+        const isCommittee = canEdit;
         const spellTypeProposalMap = new Map(
           entries.map((st) => {
             const editCode = codeBuilder(st.name, false, st.ruleCategory);
@@ -4473,12 +4541,12 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#EBE6DF]">
-                {filteredCalls.map((call) => {
+                {filteredCalls.map((call, idx) => {
                   const specificRule = findSpecificRuleItem(call.name, inspectableItems);
                   const isCommittee = Boolean(currentUser?.roles.includes('Committee'));
                   const hasProposal = specificRule && (specificRule.status === 'Under Review' || specificRule.status === 'Draft');
                   return (
-                    <tr key={call.name}>
+                    <tr key={call.itemId ?? `${call.name}-${idx}`}>
                       <td className="whitespace-nowrap px-4 py-3 font-mono font-semibold text-[#800020]">
                         {call.name}
                       </td>
@@ -4578,12 +4646,12 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
           <div className="space-y-3">
             <h2 className="font-serif text-2xl font-semibold text-[#1C1917]">Safety &amp; Field Signals</h2>
             <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-              {gameSignals.map((sig) => {
+              {gameSignals.map((sig, idx) => {
                 const specificRule = findSpecificRuleItem(sig.name, inspectableItems);
                 const isCommittee = Boolean(currentUser?.roles.includes('Committee'));
                 const hasProposal = specificRule && (specificRule.status === 'Under Review' || specificRule.status === 'Draft');
                 return (
-                  <div key={sig.name} className="flex flex-col justify-between rounded-sm border border-[#EBE6DF] bg-white p-5">
+                  <div key={sig.itemId ?? `${sig.name}-${idx}`} className="flex flex-col justify-between rounded-sm border border-[#EBE6DF] bg-white p-5">
                     <div>
                       <div className="flex items-baseline justify-between gap-2">
                         <h3 className="font-mono text-sm font-semibold text-[#800020]">{sig.name}</h3>
@@ -4806,7 +4874,7 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
                   specificRule.status === 'Draft');
               return (
                 <tr
-                  key={herb.name}
+                  key={herb.itemId ?? herb.name}
                   onClick={() => setSelectedHerbName(herb.name)}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter' || e.key === ' ') {
@@ -5740,7 +5808,7 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
                   specificRule.status === 'Draft');
               return (
                 <tr
-                  key={mat.name}
+                  key={mat.itemId ?? mat.name}
                   onClick={() => setSelectedMaterialName(mat.name)}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter' || e.key === ' ') {
@@ -6694,17 +6762,20 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
           ins: ImbueInscription,
           isCustom: boolean,
           showActions: boolean,
-          proposalMap: Map<string, RulesetItem | null>
+          proposalMap: Map<string, RulesetItem | null>,
+          rowIndex: number
         ) => {
           const specificRule = proposalMap.get(ins.name) ?? null;
+          const imbueKey =
+            ins.itemId ?? `${isCustom ? 'custom' : 'basic'}-${ins.code ?? ins.name}-${rowIndex}`;
           return (
             <tr
-              key={ins.name}
-              onClick={() => setSelectedImbueName(ins.name)}
+              key={imbueKey}
+              onClick={() => setSelectedImbueName(ins.itemId ?? ins.name)}
               onKeyDown={(e) => {
                 if (e.key === 'Enter' || e.key === ' ') {
                   e.preventDefault();
-                  setSelectedImbueName(ins.name);
+                  setSelectedImbueName(ins.itemId ?? ins.name);
                 }
               }}
               tabIndex={0}
@@ -6941,23 +7012,25 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
                                   </td>
                                 </tr>
                                 {!isCollapsed &&
-                                  group.rows.map((ins) =>
+                                  group.rows.map((ins, idx) =>
                                     renderImbueRow(
                                       ins,
                                       false,
                                       showStandardImbueActions,
-                                      standardProposalMap
+                                      standardProposalMap,
+                                      idx
                                     )
                                   )}
                               </React.Fragment>
                             );
                           })
-                        : sortedStandardImbues.map((ins) =>
+                        : sortedStandardImbues.map((ins, idx) =>
                             renderImbueRow(
                               ins,
                               false,
                               showStandardImbueActions,
-                              standardProposalMap
+                              standardProposalMap,
+                              idx
                             )
                           )}
                     </tbody>
@@ -7029,8 +7102,8 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
             </div>
             )}
 
-            {/* Custom Imbue Inscriptions (Committee only) */}
-            {showCustomSection && isCommittee && (
+            {/* Custom Imbue Inscriptions (Committee & Moderator) */}
+            {showCustomSection && isCommitteeUser && (
             <div className="space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
@@ -7170,24 +7243,26 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
                               </td>
                             </tr>
                             {!isCollapsed &&
-                              group.rows.map((ins) =>
+                              group.rows.map((ins, idx) =>
                                 renderImbueRow(
                                   ins,
                                   true,
                                   showCustomImbueActions,
-                                  customProposalMap
+                                  customProposalMap,
+                                  idx
                                 )
                               )}
                           </React.Fragment>
                         );
                       })
                     ) : (
-                      sortedCustomImbues.map((ins) =>
+                      sortedCustomImbues.map((ins, idx) =>
                         renderImbueRow(
                           ins,
                           true,
                           showCustomImbueActions,
-                          customProposalMap
+                          customProposalMap,
+                          idx
                         )
                       )
                     )}
@@ -7258,9 +7333,18 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
               )}
             </div>
             )}
-            {showCustomSection && !isCommittee && (
+            {showCustomSection && !isCommitteeUser && (
               <div className="rounded-sm border border-[#EBE6DF] bg-[#FAF9F7] px-6 py-8 text-center text-xs text-[#6B6560]">
-                Custom Imbue Inscriptions are only visible to authorized Committee reviewers.
+                {(() => {
+                  const allowed = getAllowedRolesForSubcategory(
+                    'imbues-custom',
+                    subcategoryAccessRules
+                  );
+                  if (allowed.length === 0) {
+                    return 'Custom Imbue Inscriptions are currently restricted.';
+                  }
+                  return `Custom Imbue Inscriptions are accessible to: ${allowed.join(', ')}.`;
+                })()}
               </div>
             )}
           </div>
@@ -7345,6 +7429,7 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
           </div>
         </div>
       )}
+      </>)}
         </div>
       </div>
 
@@ -8594,114 +8679,207 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
       {/* Imbue Inscription Detail Modal */}
       {selectedImbue && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-[#1C1917]/50 p-4 backdrop-blur-[1px]"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#1C1917]/55 p-4 backdrop-blur-[2px]"
           onClick={() => setSelectedImbueName(null)}
         >
           <div
             role="dialog"
             aria-modal="true"
             aria-labelledby="imbue-modal-title"
-            className="flex max-h-[88vh] w-full max-w-2xl flex-col overflow-hidden rounded-sm border border-[#EBE6DF] bg-white shadow-xl"
+            className="flex max-h-[88vh] w-full max-w-2xl flex-col overflow-hidden rounded-sm border border-[#D8D1C7] bg-white shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="flex items-start justify-between gap-4 border-b border-[#EBE6DF] bg-[#FAF9F7] px-6 py-4">
-              <div className="space-y-1">
+            {/* Accent Bar */}
+            <div className="h-1 w-full bg-[#800020]" />
+
+            {/* Modal Header */}
+            <div className="flex items-start justify-between gap-4 border-b border-[#EBE6DF] bg-[#FAF9F7] px-6 py-5">
+              <div className="min-w-0 space-y-1.5">
                 <div className="flex flex-wrap items-center gap-2 text-[11px]">
-                  <span className="font-mono font-semibold uppercase tracking-wider text-[#800020]">
-                    Imbue Inscription
+                  <span className="font-mono font-semibold uppercase tracking-[0.14em] text-[#800020]">
+                    {selectedImbue.isCustom ? 'Custom Imbue' : 'Imbue Inscription'}
                   </span>
-                  <span className="text-[#EBE6DF]">·</span>
-                  <span className="text-[#6B6560]">Type: {selectedImbue.type}</span>
+                  {selectedImbue.code && (
+                    <>
+                      <span className="text-[#C8C0B6]">·</span>
+                      <span className="font-mono text-[10px] text-[#6B6560]">
+                        {selectedImbue.code}
+                      </span>
+                    </>
+                  )}
                 </div>
                 <h2
                   id="imbue-modal-title"
-                  className="font-serif text-2xl font-bold text-[#1C1917]"
+                  className="font-serif text-2xl font-bold leading-tight text-[#1C1917]"
                 >
                   {selectedImbue.name}
                 </h2>
-                <p className="text-xs italic text-[#6B6560]">{selectedImbue.nameEn}</p>
+                {selectedImbue.nameEn && selectedImbue.nameEn !== selectedImbue.name && (
+                  <p className="text-sm italic text-[#6B6560]">{selectedImbue.nameEn}</p>
+                )}
               </div>
               <button
                 type="button"
                 onClick={() => setSelectedImbueName(null)}
                 aria-label="Close modal"
-                className="rounded-sm border border-transparent p-1.5 text-[#6B6560] transition-colors hover:border-[#EBE6DF] hover:bg-white hover:text-[#1C1917]"
+                className="shrink-0 rounded-sm border border-[#EBE6DF] bg-white p-1.5 text-[#6B6560] transition-colors hover:border-[#800020]/40 hover:text-[#1C1917]"
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
 
+            {/* Modal Body */}
             <div className="flex-1 space-y-5 overflow-y-auto px-6 py-5">
-              <div className="grid grid-cols-1 gap-3 rounded-sm border border-[#EBE6DF] bg-[#FAF9F7] p-3.5 text-xs sm:grid-cols-2">
-                <div>
-                  <p className="font-mono text-[10px] uppercase text-[#6B6560]">Type</p>
-                  <p className="mt-0.5 font-medium text-[#1C1917]">{selectedImbue.type}</p>
-                </div>
-                <div>
-                  <p className="font-mono text-[10px] uppercase text-[#6B6560]">Cost</p>
-                  <p className="mt-0.5 font-mono font-semibold text-[#800020] tabular-nums">
-                    {selectedImbue.costText}
-                  </p>
-                </div>
-              </div>
-
-              <div className="space-y-1.5">
-                <p className="font-mono text-[10px] font-semibold uppercase tracking-wider text-[#6B6560]">
-                  Effect (NL / EN)
-                </p>
-                <p className="text-sm leading-relaxed text-[#1C1917]">{selectedImbue.effectNl}</p>
-                <p className="text-xs italic leading-relaxed text-[#6B6560]">
-                  {selectedImbue.effectEn}
-                </p>
-              </div>
-
-              <div className="space-y-1.5 border-t border-[#EBE6DF] pt-4">
-                <p className="font-mono text-[10px] font-semibold uppercase tracking-wider text-[#6B6560]">
-                  Requirements (NL / EN)
-                </p>
-                <p className="text-sm leading-relaxed text-[#444444]">
-                  {selectedImbue.requirementsNl}
-                </p>
-                <p className="text-xs italic leading-relaxed text-[#6B6560]">
-                  {selectedImbue.requirementsEn}
-                </p>
-              </div>
-
-              {(selectedImbueLinkedCall || selectedImbueLinkedGroupDef) && (
-                <div className="space-y-2 border-t border-[#EBE6DF] pt-4">
+              {/* Metadata Strip */}
+              <div className="grid grid-cols-3 divide-x divide-[#EBE6DF] overflow-hidden rounded-sm border border-[#EBE6DF] bg-[#FAF9F7]">
+                <div className="px-4 py-3">
                   <p className="font-mono text-[10px] font-semibold uppercase tracking-wider text-[#6B6560]">
-                    Linked Call &amp; Category Group
+                    Type
                   </p>
-                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                    {selectedImbueLinkedCall && (
-                      <div className="rounded-sm border border-[#EBE6DF] bg-[#FAF9F7] px-3 py-2 text-xs">
-                        <p className="font-mono text-[10px] uppercase tracking-wider text-[#6B6560]">
-                          Linked Call
-                        </p>
-                        <p className="mt-0.5 font-mono font-semibold text-[#800020]">
-                          {selectedImbueLinkedCall.name}
-                        </p>
-                        <p className="mt-0.5 text-[#444444]">
+                  <p className="mt-1 text-sm font-semibold text-[#1C1917]">
+                    {selectedImbue.type}
+                  </p>
+                </div>
+                <div className="px-4 py-3">
+                  <p className="font-mono text-[10px] font-semibold uppercase tracking-wider text-[#6B6560]">
+                    Cost
+                  </p>
+                  <p className="mt-1 font-mono text-base font-bold text-[#800020] tabular-nums">
+                    {selectedImbue.costText || '—'}
+                  </p>
+                </div>
+                <div className="px-4 py-3">
+                  <p className="font-mono text-[10px] font-semibold uppercase tracking-wider text-[#6B6560]">
+                    Registry
+                  </p>
+                  <p className="mt-1 text-sm font-semibold text-[#1C1917]">
+                    {selectedImbue.isCustom ? 'Custom' : 'Basic'}
+                  </p>
+                </div>
+              </div>
+
+              {/* Effect Block */}
+              <div className="rounded-sm border border-[#EBE6DF] border-l-[3px] border-l-[#800020] bg-[#FAF9F7]/70 p-4 space-y-2.5">
+                <p className="font-mono text-[10px] font-semibold uppercase tracking-[0.14em] text-[#800020]">
+                  Effect
+                </p>
+                <div className="space-y-2">
+                  <div>
+                    <span className="mr-2 font-mono text-[10px] font-semibold uppercase tracking-wider text-[#6B6560]">
+                      NL
+                    </span>
+                    <span className="text-sm leading-relaxed text-[#1C1917]">
+                      {selectedImbue.effectNl || '—'}
+                    </span>
+                  </div>
+                  {selectedImbue.effectEn && (
+                    <div className="border-t border-[#EBE6DF]/80 pt-2">
+                      <span className="mr-2 font-mono text-[10px] font-semibold uppercase tracking-wider text-[#6B6560]">
+                        EN
+                      </span>
+                      <span className="text-xs italic leading-relaxed text-[#444444]">
+                        {selectedImbue.effectEn}
+                      </span>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* Linked Call & Imbue Category Group */}
+              <div className="space-y-2.5">
+                <p className="font-mono text-[10px] font-semibold uppercase tracking-[0.14em] text-[#6B6560]">
+                  Linked Call &amp; Grouping Category
+                </p>
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div
+                    className={`rounded-sm border p-3.5 text-xs ${
+                      selectedImbueLinkedCall
+                        ? 'border-[#800020]/30 bg-white'
+                        : 'border-dashed border-[#D8D1C7] bg-[#FAF9F7]/50'
+                    }`}
+                  >
+                    <p className="font-mono text-[10px] font-semibold uppercase tracking-wider text-[#6B6560]">
+                      Linked Call
+                    </p>
+                    {selectedImbueLinkedCall ? (
+                      <div className="mt-1.5 space-y-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-mono text-sm font-bold text-[#800020]">
+                            {selectedImbueLinkedCall.name}
+                          </span>
+                          <span className="rounded-sm bg-[#FAF9F7] px-1.5 py-0.5 font-mono text-[10px] text-[#6B6560] border border-[#EBE6DF]">
+                            {selectedImbueLinkedCall.type}
+                          </span>
+                        </div>
+                        <p className="leading-relaxed text-[#444444]">
                           {selectedImbueLinkedCall.descriptionNl}
                         </p>
+                        {selectedImbueLinkedCall.descriptionEn &&
+                          selectedImbueLinkedCall.descriptionEn !==
+                            selectedImbueLinkedCall.descriptionNl && (
+                            <p className="italic leading-relaxed text-[#6B6560]">
+                              {selectedImbueLinkedCall.descriptionEn}
+                            </p>
+                          )}
                       </div>
+                    ) : (
+                      <p className="mt-1 italic text-[#8A827A]">Not linked to a Call</p>
                     )}
-                    {selectedImbueLinkedGroupDef && (
-                      <div className="rounded-sm border border-[#EBE6DF] bg-[#FAF9F7] px-3 py-2 text-xs">
-                        <p className="font-mono text-[10px] uppercase tracking-wider text-[#6B6560]">
-                          Imbue Category Group
-                        </p>
-                        <p className="mt-0.5 font-semibold text-[#1C1917]">
+                  </div>
+
+                  <div
+                    className={`rounded-sm border p-3.5 text-xs ${
+                      selectedImbueLinkedGroupDef
+                        ? 'border-[#800020]/30 bg-white'
+                        : 'border-dashed border-[#D8D1C7] bg-[#FAF9F7]/50'
+                    }`}
+                  >
+                    <p className="font-mono text-[10px] font-semibold uppercase tracking-wider text-[#6B6560]">
+                      Imbue Category Group
+                    </p>
+                    {selectedImbueLinkedGroupDef ? (
+                      <div className="mt-1.5 space-y-1">
+                        <p className="text-sm font-semibold text-[#1C1917]">
                           {selectedImbueLinkedGroupDef.name}
                         </p>
-                        <p className="mt-0.5 text-[#444444]">
-                          {selectedImbueLinkedGroupDef.summaryNl || selectedImbueLinkedGroupDef.descriptionNl}
+                        <p className="leading-relaxed text-[#444444]">
+                          {selectedImbueLinkedGroupDef.descriptionNl ||
+                            selectedImbueLinkedGroupDef.summaryNl}
                         </p>
+                        {selectedImbueLinkedGroupDef.descriptionEn &&
+                          selectedImbueLinkedGroupDef.descriptionEn !==
+                            selectedImbueLinkedGroupDef.descriptionNl && (
+                            <p className="italic leading-relaxed text-[#6B6560]">
+                              {selectedImbueLinkedGroupDef.descriptionEn}
+                            </p>
+                          )}
                       </div>
+                    ) : (
+                      <p className="mt-1 italic text-[#8A827A]">
+                        Not linked to a Category Group
+                      </p>
                     )}
                   </div>
                 </div>
-              )}
+              </div>
+
+              {/* Requirements Block */}
+              <div className="space-y-2 border-t border-[#EBE6DF] pt-4">
+                <p className="font-mono text-[10px] font-semibold uppercase tracking-[0.14em] text-[#6B6560]">
+                  Requirements
+                </p>
+                <div className="space-y-1.5 text-sm">
+                  <p className="leading-relaxed text-[#444444]">
+                    {selectedImbue.requirementsNl || '—'}
+                  </p>
+                  {selectedImbue.requirementsEn &&
+                    selectedImbue.requirementsEn !== selectedImbue.requirementsNl && (
+                      <p className="text-xs italic leading-relaxed text-[#6B6560]">
+                        {selectedImbue.requirementsEn}
+                      </p>
+                    )}
+                </div>
+              </div>
             </div>
 
             <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#EBE6DF] bg-[#FAF9F7] px-6 py-3.5">

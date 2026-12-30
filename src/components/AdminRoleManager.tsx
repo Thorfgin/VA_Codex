@@ -17,24 +17,31 @@ import {
   Database,
   ClipboardList,
   RefreshCw,
+  Lock,
+  Globe,
+  Pencil,
 } from 'lucide-react';
 import {
+  ALL_PERMISSIONS,
   ALL_PERMISSION_LABELS,
   AdminAuditLog,
   AdminUserSortKey,
   PERMISSION_GROUPS,
   PaginatedAdminUsersResponse,
   Permission,
+  RULES_SUBCATEGORY_OPTIONS,
   Role,
   RoleDefinition,
   RulesetItem,
   RulesetVersion,
+  SubcategoryAccessRule,
   User,
   UserStatus,
   canManageRoleDefinition,
   canManageTargetUser,
   getManageablePermissions,
   getUserPermissions,
+  normalizeAllowedRoles,
 } from '../types';
 import { CanonSyncPanel } from './CanonSyncPanel';
 import {
@@ -101,6 +108,7 @@ interface AdminRoleManagerProps {
   items: RulesetItem[];
   versions: RulesetVersion[];
   currentUser: User;
+  subcategoryAccessRules?: SubcategoryAccessRule[];
   dbConfigured?: boolean;
   refreshSignal?: number;
   onApproveUser: (userId: string) => void;
@@ -121,6 +129,7 @@ interface AdminRoleManagerProps {
   }>;
   onUpdateRoleDescription: (roleName: string, description: string) => void;
   onDeleteRole: (roleName: string) => void;
+  onSubcategoryAccessChanged?: (rules: SubcategoryAccessRule[]) => void;
   onCanonUpdated: (message: string) => Promise<void>;
 }
 
@@ -142,6 +151,8 @@ const AUDIT_ACTION_LABELS: Record<AdminAuditLog['action'], string> = {
   role_created: 'Created Role',
   role_updated: 'Updated Role',
   role_deleted: 'Deleted Role',
+  subcategory_access_updated: 'Updated Subcategory Access',
+  subcategory_access_removed: 'Removed Subcategory Rule',
 };
 
 export const AdminRoleManager: React.FC<AdminRoleManagerProps> = ({
@@ -150,6 +161,7 @@ export const AdminRoleManager: React.FC<AdminRoleManagerProps> = ({
   items,
   versions,
   currentUser,
+  subcategoryAccessRules = [],
   dbConfigured = false,
   refreshSignal = 0,
   onApproveUser,
@@ -163,11 +175,136 @@ export const AdminRoleManager: React.FC<AdminRoleManagerProps> = ({
   onCreateRole,
   onUpdateRoleDescription,
   onDeleteRole,
+  onSubcategoryAccessChanged,
   onCanonUpdated,
 }) => {
   const useServerMode = Boolean(dbConfigured);
-  const [adminTab, setAdminTab] = useState<'users' | 'roles' | 'audit' | 'canon'>('users');
+  const [adminTab, setAdminTab] = useState<'users' | 'roles' | 'access' | 'audit' | 'canon'>('users');
   const isFullAdmin = currentUser.roles.includes('Admin');
+  const [accessModalMode, setAccessModalMode] = useState<'create' | 'edit' | null>(null);
+  const [modalSubcategoryKey, setModalSubcategoryKey] = useState('');
+  const [modalAllowedRoles, setModalAllowedRoles] = useState<Role[]>(['Admin']);
+  const [isSavingAccess, setIsSavingAccess] = useState(false);
+  const [accessFeedback, setAccessFeedback] = useState<string | null>(null);
+
+  const availablePublicSubcategories = useMemo(() => {
+    const restrictedKeys = new Set(subcategoryAccessRules.map((r) => r.subcategoryKey));
+    return RULES_SUBCATEGORY_OPTIONS.filter((opt) => !restrictedKeys.has(opt.key));
+  }, [subcategoryAccessRules]);
+
+  const sortedRoleDefinitions = useMemo(() => {
+    return [...roleDefinitions].sort((a, b) => {
+      if (a.name === 'Admin') return -1;
+      if (b.name === 'Admin') return 1;
+      return a.name.localeCompare(b.name);
+    });
+  }, [roleDefinitions]);
+
+  const openCreateAccessModal = () => {
+    setAccessFeedback(null);
+    setAccessModalMode('create');
+    setModalSubcategoryKey(availablePublicSubcategories[0]?.key ?? '');
+    setModalAllowedRoles(['Admin']);
+  };
+
+  const openEditAccessModal = (rule: SubcategoryAccessRule) => {
+    setAccessFeedback(null);
+    setAccessModalMode('edit');
+    setModalSubcategoryKey(rule.subcategoryKey);
+    setModalAllowedRoles(normalizeAllowedRoles(rule.allowedRoles));
+  };
+
+  const closeAccessModal = () => {
+    if (isSavingAccess) return;
+    setAccessModalMode(null);
+    setModalSubcategoryKey('');
+    setModalAllowedRoles(['Admin']);
+  };
+
+  const toggleModalRole = (roleName: Role) => {
+    if (roleName === 'Admin') return; // Admin is always included
+    setModalAllowedRoles((prev) => {
+      const next = prev.includes(roleName)
+        ? prev.filter((r) => r !== roleName)
+        : [...prev, roleName];
+      return normalizeAllowedRoles(next);
+    });
+  };
+
+  useEffect(() => {
+    if (!accessModalMode) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !isSavingAccess) {
+        setAccessModalMode(null);
+        setModalSubcategoryKey('');
+        setModalAllowedRoles(['Admin']);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [accessModalMode, isSavingAccess]);
+
+  const handleSaveAccessRule = async () => {
+    if (!modalSubcategoryKey) {
+      setAccessFeedback('Please select a subcategory.');
+      return;
+    }
+    setIsSavingAccess(true);
+    setAccessFeedback(null);
+    try {
+      const allowedRoles = normalizeAllowedRoles(modalAllowedRoles);
+      const res = await fetch('/api/admin/subcategory-access', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ subcategoryKey: modalSubcategoryKey, allowedRoles }),
+      });
+      const body = (await res.json().catch(() => ({}))) as {
+        rules?: SubcategoryAccessRule[];
+        error?: string;
+      };
+      if (!res.ok) {
+        setAccessFeedback(body.error || 'Could not save subcategory access rule.');
+        return;
+      }
+      if (Array.isArray(body.rules)) {
+        onSubcategoryAccessChanged?.(body.rules);
+      }
+      setAccessModalMode(null);
+      setModalSubcategoryKey('');
+      setModalAllowedRoles(['Admin']);
+    } finally {
+      setIsSavingAccess(false);
+    }
+  };
+
+  const handleDeleteAccessRule = async (subcategoryKey: string) => {
+    setIsSavingAccess(true);
+    setAccessFeedback(null);
+    try {
+      const res = await fetch(
+        `/api/admin/subcategory-access/${encodeURIComponent(subcategoryKey)}`,
+        { method: 'DELETE' }
+      );
+      const body = (await res.json().catch(() => ({}))) as {
+        rules?: SubcategoryAccessRule[];
+        error?: string;
+      };
+      if (!res.ok) {
+        setAccessFeedback(body.error || 'Could not delete rule.');
+        return;
+      }
+      if (Array.isArray(body.rules)) {
+        onSubcategoryAccessChanged?.(body.rules);
+      }
+      if (accessModalMode === 'edit' && modalSubcategoryKey === subcategoryKey) {
+        setAccessModalMode(null);
+        setModalSubcategoryKey('');
+        setModalAllowedRoles(['Admin']);
+      }
+    } finally {
+      setIsSavingAccess(false);
+    }
+  };
   const manageablePerms = useMemo(
     () => getManageablePermissions(currentUser, roleDefinitions),
     [currentUser, roleDefinitions]
@@ -578,7 +715,7 @@ export const AdminRoleManager: React.FC<AdminRoleManagerProps> = ({
       </div>
 
       {/* Admin Sub-Tabs */}
-      <div className="flex gap-1 border-b border-[#EBE6DF]">
+      <div className="flex flex-wrap gap-1 border-b border-[#EBE6DF]">
         <button
           type="button"
           onClick={() => setAdminTab('users')}
@@ -625,6 +762,26 @@ export const AdminRoleManager: React.FC<AdminRoleManagerProps> = ({
           <ClipboardList className="h-4 w-4" />
           <span>Audit Log</span>
         </button>
+
+        {isFullAdmin && (
+          <button
+            type="button"
+            onClick={() => setAdminTab('access')}
+            className={`inline-flex items-center gap-2 border-b-2 px-4 py-3 text-sm font-medium transition-colors ${
+              adminTab === 'access'
+                ? 'border-[#800020] text-[#800020]'
+                : 'border-transparent text-[#6B6560] hover:text-[#1C1917]'
+            }`}
+          >
+            <Lock className="h-4 w-4" />
+            <span>Page Access</span>
+            {subcategoryAccessRules.length > 0 && (
+              <span className="ml-0.5 rounded-sm bg-[#800020]/10 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#800020] tabular-nums">
+                {subcategoryAccessRules.length}
+              </span>
+            )}
+          </button>
+        )}
 
         {isFullAdmin && (
           <button
@@ -1772,6 +1929,321 @@ export const AdminRoleManager: React.FC<AdminRoleManagerProps> = ({
                   ))}
                 </tbody>
               </table>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* TAB: SUBCATEGORY ROLE BASED ACCESS (Admin Only) */}
+      {adminTab === 'access' && isFullAdmin && (
+        <div className="space-y-6">
+          <div className="flex flex-wrap items-start justify-between gap-4 border-b border-[#EBE6DF] pb-4">
+            <div className="space-y-1">
+              <h2 className="font-serif text-xl font-semibold text-[#1C1917]">
+                Subcategory Role Based Access
+              </h2>
+              <p className="max-w-2xl text-xs leading-relaxed text-[#6B6560]">
+                All subcategories are public by default. Add a rule to restrict a subcategory to
+                specific roles—Administrators are always included automatically, and restricted tabs
+                are hidden from everyone else.
+              </p>
+            </div>
+            <div className="flex items-center gap-3">
+              <span className="font-mono text-[11px] text-[#6B6560] tabular-nums">
+                {subcategoryAccessRules.length}{' '}
+                {subcategoryAccessRules.length === 1 ? 'rule' : 'rules'}
+              </span>
+              <button
+                type="button"
+                disabled={
+                  !useServerMode || availablePublicSubcategories.length === 0 || isSavingAccess
+                }
+                onClick={openCreateAccessModal}
+                className="inline-flex items-center gap-1.5 rounded-sm bg-[#800020] px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#66001A] disabled:opacity-50"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span>Add Rule</span>
+              </button>
+            </div>
+          </div>
+
+          {accessFeedback && !accessModalMode && (
+            <div className="rounded-sm border border-[#DC2626]/30 bg-[#DC2626]/5 px-4 py-2.5 text-xs text-[#B91C1C]">
+              {accessFeedback}
+            </div>
+          )}
+
+          {!useServerMode && (
+            <p className="text-[11px] italic text-[#6B6560]">
+              Database connection required to persist Subcategory Role Based Access rules.
+            </p>
+          )}
+
+          {subcategoryAccessRules.length === 0 ? (
+            <div className="rounded-sm border border-[#EBE6DF] bg-[#FAF9F7] px-6 py-12 text-center">
+              <Globe className="mx-auto h-6 w-6 text-[#800020]/70" />
+              <h3 className="mt-2 font-serif text-lg font-semibold text-[#1C1917]">
+                All subcategories are public
+              </h3>
+              <p className="mx-auto mt-1 max-w-md text-xs text-[#6B6560]">
+                Click Add Rule to restrict a subcategory to specific roles.
+              </p>
+            </div>
+          ) : (
+            <div className="overflow-x-auto rounded-sm border border-[#EBE6DF] bg-white">
+              <table className="w-full min-w-[640px] border-collapse text-left text-xs">
+                <thead>
+                  <tr className="border-b border-[#EBE6DF] bg-[#FAF9F7] font-mono text-[10px] font-semibold uppercase tracking-wider text-[#6B6560]">
+                    <th className="px-4 py-3">Subcategory</th>
+                    <th className="px-4 py-3">Allowed Roles</th>
+                    <th className="px-4 py-3">Updated By</th>
+                    <th className="px-4 py-3 text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#EBE6DF]">
+                  {subcategoryAccessRules.map((rule) => {
+                    const meta = RULES_SUBCATEGORY_OPTIONS.find(
+                      (o) => o.key === rule.subcategoryKey
+                    );
+                    const normalizedRoles = normalizeAllowedRoles(rule.allowedRoles);
+                    return (
+                      <tr key={rule.subcategoryKey} className="align-middle hover:bg-[#FAF9F7]/60">
+                        <td className="px-4 py-3">
+                          <div className="font-medium text-[#1C1917]">
+                            {meta ? `${meta.group} — ${meta.label}` : rule.subcategoryKey}
+                          </div>
+                          <div className="font-mono text-[10px] text-[#8C847B]">
+                            {rule.subcategoryKey}
+                          </div>
+                        </td>
+                        <td className="px-4 py-3">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {normalizedRoles.map((role) => (
+                              <span
+                                key={role}
+                                className={`inline-flex items-center gap-1 rounded-sm border px-2 py-0.5 text-[11px] font-medium ${
+                                  role === 'Admin'
+                                    ? 'border-[#800020]/30 bg-[#800020]/5 text-[#800020]'
+                                    : 'border-[#EBE6DF] bg-[#FAF9F7] text-[#1C1917]'
+                                }`}
+                              >
+                                {role}
+                              </span>
+                            ))}
+                          </div>
+                        </td>
+                        <td className="px-4 py-3 text-[#6B6560]">{rule.updatedByName}</td>
+                        <td className="px-4 py-3 text-right">
+                          <div className="inline-flex items-center gap-2">
+                            <button
+                              type="button"
+                              disabled={isSavingAccess || !useServerMode}
+                              onClick={() => openEditAccessModal(rule)}
+                              className="inline-flex items-center gap-1.5 rounded-sm border border-[#EBE6DF] bg-white px-2.5 py-1.5 text-xs font-medium text-[#1C1917] transition-colors hover:border-[#800020]/50 hover:text-[#800020] disabled:opacity-50"
+                            >
+                              <Pencil className="h-3.5 w-3.5" />
+                              <span>Edit</span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isSavingAccess || !useServerMode}
+                              onClick={() => void handleDeleteAccessRule(rule.subcategoryKey)}
+                              className="inline-flex items-center gap-1.5 rounded-sm border border-[#EBE6DF] bg-white px-2.5 py-1.5 text-xs font-medium text-[#6B6560] transition-colors hover:border-[#DC2626]/50 hover:text-[#B91C1C] disabled:opacity-50"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                              <span>Delete</span>
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          {/* Add / Edit Subcategory Role Based Access Modal */}
+          {accessModalMode && (
+            <div
+              className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4"
+              onClick={closeAccessModal}
+            >
+              <div
+                role="dialog"
+                aria-modal="true"
+                aria-labelledby="subcategory-rbac-modal-title"
+                className="w-full max-w-lg rounded-sm border border-[#EBE6DF] bg-white shadow-xl"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <div className="flex items-start justify-between border-b border-[#EBE6DF] bg-[#FAF9F7] px-5 py-4">
+                  <div>
+                    <p className="font-mono text-[10px] font-semibold uppercase tracking-[0.14em] text-[#800020]">
+                      Subcategory Role Based Access
+                    </p>
+                    <h3
+                      id="subcategory-rbac-modal-title"
+                      className="mt-0.5 font-serif text-xl font-semibold text-[#1C1917]"
+                    >
+                      {accessModalMode === 'create' ? 'Add Access Rule' : 'Edit Access Rule'}
+                    </h3>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={isSavingAccess}
+                    onClick={closeAccessModal}
+                    aria-label="Close modal"
+                    className="rounded-sm p-1 text-[#6B6560] transition-colors hover:bg-[#EBE6DF]/50 hover:text-[#1C1917] disabled:opacity-50"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
+
+                <div className="space-y-5 p-5">
+                  {accessFeedback && (
+                    <div className="rounded-sm border border-[#DC2626]/30 bg-[#DC2626]/5 px-3.5 py-2 text-xs text-[#B91C1C]">
+                      {accessFeedback}
+                    </div>
+                  )}
+
+                  {/* Subcategory Selection */}
+                  <div className="space-y-1.5">
+                    <label
+                      htmlFor="rbac-subcategory-select"
+                      className="block font-mono text-[10px] font-semibold uppercase tracking-wider text-[#6B6560]"
+                    >
+                      Subcategory
+                    </label>
+                    {accessModalMode === 'create' ? (
+                      <select
+                        id="rbac-subcategory-select"
+                        value={modalSubcategoryKey}
+                        disabled={isSavingAccess}
+                        onChange={(e) => setModalSubcategoryKey(e.target.value)}
+                        className="w-full rounded-sm border border-[#EBE6DF] bg-white px-3 py-2 text-xs text-[#1C1917] focus:border-[#800020] focus:outline-none disabled:opacity-60"
+                      >
+                        <option value="">Select a public subcategory...</option>
+                        {availablePublicSubcategories.map((opt) => (
+                          <option key={opt.key} value={opt.key}>
+                            {opt.group} — {opt.label}
+                          </option>
+                        ))}
+                      </select>
+                    ) : (
+                      (() => {
+                        const meta = RULES_SUBCATEGORY_OPTIONS.find(
+                          (o) => o.key === modalSubcategoryKey
+                        );
+                        return (
+                          <div className="rounded-sm border border-[#EBE6DF] bg-[#FAF9F7] px-3 py-2">
+                            <div className="text-xs font-medium text-[#1C1917]">
+                              {meta ? `${meta.group} — ${meta.label}` : modalSubcategoryKey}
+                            </div>
+                            <div className="font-mono text-[10px] text-[#8C847B]">
+                              {modalSubcategoryKey}
+                            </div>
+                          </div>
+                        );
+                      })()
+                    )}
+                  </div>
+
+                  {/* Role Multiselect */}
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between">
+                      <span className="font-mono text-[10px] font-semibold uppercase tracking-wider text-[#6B6560]">
+                        Allowed Roles
+                      </span>
+                      <span className="text-[11px] text-[#6B6560]">
+                        {modalAllowedRoles.length}{' '}
+                        {modalAllowedRoles.length === 1 ? 'role' : 'roles'} selected
+                      </span>
+                    </div>
+                    <div className="max-h-64 space-y-1.5 overflow-y-auto pr-0.5">
+                      {sortedRoleDefinitions.map((roleDef) => {
+                        const isAdminRole = roleDef.name === 'Admin';
+                        const checked = isAdminRole || modalAllowedRoles.includes(roleDef.name);
+                        return (
+                          <label
+                            key={roleDef.name}
+                            className={`flex items-start gap-3 rounded-sm border px-3 py-2.5 text-xs transition-colors ${
+                              isAdminRole
+                                ? 'cursor-default border-[#800020]/30 bg-[#800020]/[0.04]'
+                                : checked
+                                  ? 'cursor-pointer border-[#800020]/40 bg-[#FAF9F7]'
+                                  : 'cursor-pointer border-[#EBE6DF] bg-white hover:bg-[#FAF9F7]/70'
+                            }`}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              disabled={isAdminRole || isSavingAccess}
+                              onChange={() => toggleModalRole(roleDef.name)}
+                              className="mt-0.5 h-3.5 w-3.5 rounded-sm border-[#D6CFC5] text-[#800020] focus:ring-[#800020] disabled:opacity-75"
+                            />
+                            <div className="min-w-0 flex-1">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span
+                                  className={`font-semibold ${
+                                    isAdminRole ? 'text-[#800020]' : 'text-[#1C1917]'
+                                  }`}
+                                >
+                                  {roleDef.name}
+                                </span>
+                                {isAdminRole && (
+                                  <span className="rounded-sm bg-[#800020]/10 px-1.5 py-0.5 font-mono text-[9px] font-semibold uppercase tracking-wider text-[#800020]">
+                                    Always included
+                                  </span>
+                                )}
+                              </div>
+                              {roleDef.description && (
+                                <p className="mt-0.5 text-[11px] leading-snug text-[#6B6560]">
+                                  {roleDef.description}
+                                </p>
+                              )}
+                            </div>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#EBE6DF] bg-[#FAF9F7] px-5 py-3.5">
+                  <div>
+                    {accessModalMode === 'edit' && (
+                      <button
+                        type="button"
+                        disabled={isSavingAccess}
+                        onClick={() => void handleDeleteAccessRule(modalSubcategoryKey)}
+                        className="inline-flex items-center gap-1.5 rounded-sm border border-[#DC2626]/30 bg-white px-3 py-1.5 text-xs font-medium text-[#B91C1C] transition-colors hover:bg-[#DC2626]/5 disabled:opacity-50"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                        <span>Delete Rule</span>
+                      </button>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={isSavingAccess}
+                      onClick={closeAccessModal}
+                      className="rounded-sm border border-[#EBE6DF] bg-white px-3.5 py-1.5 text-xs font-medium text-[#6B6560] transition-colors hover:text-[#1C1917] disabled:opacity-50"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!modalSubcategoryKey || isSavingAccess}
+                      onClick={() => void handleSaveAccessRule()}
+                      className="inline-flex items-center gap-1.5 rounded-sm bg-[#800020] px-4 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-[#66001A] disabled:opacity-50"
+                    >
+                      <Check className="h-3.5 w-3.5" />
+                      <span>{accessModalMode === 'create' ? 'Save Rule' : 'Save Changes'}</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
             </div>
           )}
         </div>

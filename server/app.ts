@@ -11,6 +11,7 @@ import {
   DEFAULT_ROLE_DEFINITIONS,
   ItemRevision,
   Permission,
+  RULES_SUBCATEGORY_OPTIONS,
   Role,
   RoleDefinition,
   RuleCategory,
@@ -19,16 +20,20 @@ import {
   User,
   canAccessCommitteePage,
   canAccessHistoryPage,
+  canAccessSubcategory,
   canInspectCustomImbues,
   canInspectItem,
   canManageRoleDefinition,
   canManageTargetUser,
   canRevertRevision,
+  getItemSubcategoryKey,
   getManageablePermissions,
   getUserPermissions,
   hasPermission,
+  hasRole,
   isCustomImbueItem,
   isItemOwner,
+  normalizeAllowedRoles,
 } from '../src/types.js';
 import {
   ALCHEMY_RECIPES,
@@ -86,6 +91,7 @@ import {
   skillsTable,
   spellDefinitionsTable,
   spellTechniquesTable,
+  subcategoryAccessRulesTable,
   userRolesTable,
   userSessionsTable,
   usersTable,
@@ -108,6 +114,7 @@ import {
   formatDateOnly,
   formatDateTimeStamp,
   loadDomainCatalog,
+  loadSubcategoryAccessRules,
   loadUserById,
   loadUsersWithRoles,
   parseCallMetaFromText,
@@ -690,6 +697,120 @@ export function createApp() {
     res.json({ ok: true });
   });
 
+  // ------------------------------------------------------------------
+  // Subcategory Access Exceptions (Public by default; Admin-managed)
+  // ------------------------------------------------------------------
+  app.get('/api/subcategory-access', async (_req, res) => {
+    const db = getDb();
+    if (!db) {
+      res.json({ rules: [] });
+      return;
+    }
+    await ensureSchemaAndSeed(db);
+    const rules = await loadSubcategoryAccessRules(db);
+    res.json({ rules });
+  });
+
+  app.put('/api/admin/subcategory-access', async (req, res) => {
+    const ctx = await requireAuthedContext(req, res);
+    if (!ctx) return;
+
+    if (!hasRole(ctx.user, 'Admin') || !hasPermission(ctx.user, 'manage_users', ctx.roleDefinitions)) {
+      res.status(403).json({ error: 'Only Administrators may modify subcategory access rules.' });
+      return;
+    }
+
+    const body = req.body as {
+      subcategoryKey?: unknown;
+      allowedRoles?: unknown;
+    };
+    const subcategoryKey =
+      typeof body.subcategoryKey === 'string' ? body.subcategoryKey.trim() : '';
+
+    const validSubcategory = RULES_SUBCATEGORY_OPTIONS.find((opt) => opt.key === subcategoryKey);
+    if (!validSubcategory) {
+      res.status(400).json({ error: 'Unknown subcategory key.' });
+      return;
+    }
+
+    const knownRoleNames = new Set(ctx.roleDefinitions.map((r) => r.name));
+    const rawList = Array.isArray(body.allowedRoles) ? body.allowedRoles : [];
+    const requestedRoles: Role[] = [];
+    for (const entry of rawList) {
+      if (typeof entry === 'string') {
+        const trimmed = entry.trim();
+        if (!trimmed) continue;
+        if (!knownRoleNames.has(trimmed)) {
+          res.status(400).json({ error: `Unknown role: ${trimmed}` });
+          return;
+        }
+        requestedRoles.push(trimmed);
+      }
+    }
+    const allowedRoles = normalizeAllowedRoles(requestedRoles);
+
+    const now = new Date();
+    await ctx.db
+      .insert(subcategoryAccessRulesTable)
+      .values({
+        subcategoryKey,
+        allowedRoles,
+        updatedByName: ctx.user.name,
+        updatedAt: now,
+      })
+      .onConflictDoUpdate({
+        target: subcategoryAccessRulesTable.subcategoryKey,
+        set: {
+          allowedRoles,
+          updatedByName: ctx.user.name,
+          updatedAt: now,
+        },
+      });
+
+    await recordAdminAudit(ctx.db, {
+      actor: ctx.user,
+      action: 'subcategory_access_updated',
+      targetType: 'subcategory',
+      targetId: subcategoryKey,
+      targetLabel: `${validSubcategory.group} — ${validSubcategory.label}`,
+      details: `Allowed roles: ${allowedRoles.join(', ')}`,
+    });
+
+    const rules = await loadSubcategoryAccessRules(ctx.db);
+    res.json({ rules });
+  });
+
+  app.delete('/api/admin/subcategory-access/:key', async (req, res) => {
+    const ctx = await requireAuthedContext(req, res);
+    if (!ctx) return;
+
+    if (!hasRole(ctx.user, 'Admin') || !hasPermission(ctx.user, 'manage_users', ctx.roleDefinitions)) {
+      res.status(403).json({ error: 'Only Administrators may modify subcategory access rules.' });
+      return;
+    }
+
+    const subcategoryKey = decodeURIComponent(String(req.params['key'] || '')).trim();
+    const validSubcategory = RULES_SUBCATEGORY_OPTIONS.find((opt) => opt.key === subcategoryKey);
+
+    await ctx.db
+      .delete(subcategoryAccessRulesTable)
+      .where(eq(subcategoryAccessRulesTable.subcategoryKey, subcategoryKey));
+
+    await recordAdminAudit(ctx.db, {
+      actor: ctx.user,
+      action: 'subcategory_access_removed',
+      targetType: 'subcategory',
+      targetId: subcategoryKey,
+      targetLabel: validSubcategory
+        ? `${validSubcategory.group} — ${validSubcategory.label}`
+        : subcategoryKey,
+      details: 'Role restriction deleted (subcategory is now public)',
+    });
+
+    const rules = await loadSubcategoryAccessRules(ctx.db);
+    res.json({ ok: true, rules });
+  });
+
   app.post('/api/auth/logout', async (req, res) => {
     if (!isAllowedRequestOrigin(req)) {
       res.status(403).json({ error: 'Invalid request origin.' });
@@ -773,22 +894,30 @@ export function createApp() {
         ? null
         : verifyNoticePayload(req.cookies?.[AUTH_NOTICE_COOKIE_NAME] as string | undefined);
 
-      const [roleRows, versionRows, changelogRows, catalog, revisionRows, commentRows] =
-        await Promise.all([
-          db.select().from(roleDefinitionsTable),
-          db.select().from(rulesetVersionsTable),
-          db.select().from(rulesetChangelogsTable),
-          loadDomainCatalog(db),
-          db.select().from(itemRevisionsTable).orderBy(desc(itemRevisionsTable.createdAt)),
-          db.select().from(committeeCommentsTable),
-        ]);
+      const [
+        roleRows,
+        versionRows,
+        changelogRows,
+        catalog,
+        revisionRows,
+        commentRows,
+        subcategoryAccessRules,
+      ] = await Promise.all([
+        db.select().from(roleDefinitionsTable),
+        db.select().from(rulesetVersionsTable),
+        db.select().from(rulesetChangelogsTable),
+        loadDomainCatalog(db),
+        db.select().from(itemRevisionsTable).orderBy(desc(itemRevisionsTable.createdAt)),
+        db.select().from(committeeCommentsTable),
+        loadSubcategoryAccessRules(db),
+      ]);
 
       const roleDefinitions = roleRows.map(mapDbRoleDef);
       const allRevisions = revisionRows.map(mapDbRevision);
       const allComments = commentRows.map(mapDbComment);
 
       const visibleItems = catalog.items.filter((item) =>
-        canInspectItem(item, currentUser, roleDefinitions, allRevisions)
+        canInspectItem(item, currentUser, roleDefinitions, allRevisions, subcategoryAccessRules)
       );
       const visibleItemIds = new Set(visibleItems.map((i) => i.id));
 
@@ -810,10 +939,40 @@ export function createApp() {
 
       // Full directory stays scoped to /api/admin/users; bootstrap returns only the active caller
       const visibleUsers: User[] = currentUser ? [currentUser] : [];
-      const allowCustomImbues = canInspectCustomImbues(currentUser, roleDefinitions);
-      const visibleImbues = allowCustomImbues
-        ? catalog.imbues
-        : catalog.imbues.filter((imb) => !imb.isCustom);
+      const canAccessSub = (key: string) =>
+        canAccessSubcategory(key, currentUser, subcategoryAccessRules);
+
+      const visibleSkills = catalog.skills.filter((s) =>
+        canAccessSub(s.category === 'extra' ? 'skills-extra' : 'skills-basic')
+      );
+      const visibleCalls = canAccessSub('calls') ? catalog.combatCalls : [];
+      const visibleSignals = canAccessSub('calls') ? catalog.gameSignals : [];
+      const visibleDefinitionPages = catalog.definitionPages.filter((p) => canAccessSub(p.slug));
+      const visibleSpellDefinitions = catalog.spellDefinitions.filter((d) =>
+        canAccessSub(d.pageSlug || definitionGroupToPageSlug(d.definitionGroup))
+      );
+      const visibleSpellTechniques = catalog.spellTechniques.filter((st) =>
+        canAccessSub(
+          st.kind === 'techniques'
+            ? st.tier === 'extra'
+              ? 'techniques-extra'
+              : 'techniques-basic'
+            : st.tier === 'extra'
+              ? 'spells-extra'
+              : 'spells-basic'
+        )
+      );
+      const visibleContentPages = catalog.contentPages.filter((p) => canAccessSub(p.slug));
+      const visibleContentBlocks = catalog.contentBlocks.filter((b) => canAccessSub(b.pageSlug));
+      const visibleHerbs = canAccessSub('alchemy') ? catalog.herbs : [];
+      const visibleAlchemyRecipes = canAccessSub('alchemy') ? catalog.alchemyRecipes : [];
+      const visibleCraftingMaterials = canAccessSub('crafting') ? catalog.craftingMaterials : [];
+      const visibleCraftingRecipes = canAccessSub('crafting') ? catalog.craftingRecipes : [];
+      const visibleImbues = catalog.imbues.filter((imb) =>
+        canAccessSub(imb.isCustom ? 'imbues-custom' : 'imbues-basic')
+      );
+      const visibleLands = canAccessSub('lands') ? catalog.lands : [];
+      const visiblePeoples = canAccessSub('lands') ? catalog.peoples : [];
 
       res.json({
         dbConfigured: true,
@@ -821,6 +980,7 @@ export function createApp() {
         currentUser,
         pendingNotice,
         roleDefinitions,
+        subcategoryAccessRules,
         versions: versionRows.map((v) => ({
           id: v.id,
           version: v.version,
@@ -841,21 +1001,21 @@ export function createApp() {
           highlights: c.highlights,
         })),
         items: visibleItems,
-        skills: catalog.skills,
-        combatCalls: catalog.combatCalls,
-        gameSignals: catalog.gameSignals,
-        definitionPages: catalog.definitionPages,
-        spellDefinitions: catalog.spellDefinitions,
-        spellTechniques: catalog.spellTechniques,
-        contentPages: catalog.contentPages,
-        contentBlocks: catalog.contentBlocks,
-        herbs: catalog.herbs,
-        alchemyRecipes: catalog.alchemyRecipes,
-        craftingMaterials: catalog.craftingMaterials,
-        craftingRecipes: catalog.craftingRecipes,
+        skills: visibleSkills,
+        combatCalls: visibleCalls,
+        gameSignals: visibleSignals,
+        definitionPages: visibleDefinitionPages,
+        spellDefinitions: visibleSpellDefinitions,
+        spellTechniques: visibleSpellTechniques,
+        contentPages: visibleContentPages,
+        contentBlocks: visibleContentBlocks,
+        herbs: visibleHerbs,
+        alchemyRecipes: visibleAlchemyRecipes,
+        craftingMaterials: visibleCraftingMaterials,
+        craftingRecipes: visibleCraftingRecipes,
         imbues: visibleImbues,
-        lands: catalog.lands,
-        peoples: catalog.peoples,
+        lands: visibleLands,
+        peoples: visiblePeoples,
         comments: visibleComments,
         revisions: visibleRevisions,
         users: visibleUsers,
@@ -1594,8 +1754,9 @@ export function createApp() {
       });
     } else if (entityType === 'imbue') {
       const parsed = parseImbueMetaFromText(code, tags, titleNl, titleEn, contentNl, contentEn);
-      if (parsed.isCustom && !canInspectCustomImbues(ctx.user, ctx.roleDefinitions)) {
-        res.status(403).json({ error: 'Only Committee or Administrators may propose custom imbues.' });
+      const subRules = await loadSubcategoryAccessRules(ctx.db);
+      if (parsed.isCustom && !canInspectCustomImbues(ctx.user, subRules)) {
+        res.status(403).json({ error: 'Your roles do not allow proposing custom imbues.' });
         return;
       }
       storedContentNl = parsed.effectNl;
@@ -1807,11 +1968,13 @@ export function createApp() {
       return;
     }
 
+    const subRules = await loadSubcategoryAccessRules(ctx.db);
     if (
-      (located.imbueRow?.isCustom || isCustomImbueItem(located.item)) &&
-      !canInspectCustomImbues(ctx.user, ctx.roleDefinitions)
+      ((located.imbueRow?.isCustom || isCustomImbueItem(located.item)) &&
+        !canInspectCustomImbues(ctx.user, subRules)) ||
+      !canAccessSubcategory(getItemSubcategoryKey(located.item), ctx.user, subRules)
     ) {
-      res.status(403).json({ error: 'You do not have permission to edit this custom imbue.' });
+      res.status(403).json({ error: 'Your roles do not grant access to edit this item.' });
       return;
     }
 
@@ -2406,11 +2569,13 @@ export function createApp() {
       return;
     }
 
+    const subRules = await loadSubcategoryAccessRules(ctx.db);
     if (
-      (located.imbueRow?.isCustom || isCustomImbueItem(located.item)) &&
-      !canInspectCustomImbues(ctx.user, ctx.roleDefinitions)
+      ((located.imbueRow?.isCustom || isCustomImbueItem(located.item)) &&
+        !canInspectCustomImbues(ctx.user, subRules)) ||
+      !canAccessSubcategory(getItemSubcategoryKey(located.item), ctx.user, subRules)
     ) {
-      res.status(403).json({ error: 'You do not have permission to modify this custom imbue.' });
+      res.status(403).json({ error: 'Your roles do not grant access to modify this item.' });
       return;
     }
 
@@ -2501,11 +2666,13 @@ export function createApp() {
       res.status(404).json({ error: 'Rule item not found.' });
       return;
     }
+    const subRules = await loadSubcategoryAccessRules(ctx.db);
     if (
-      (located.imbueRow?.isCustom || isCustomImbueItem(located.item)) &&
-      !canInspectCustomImbues(ctx.user, ctx.roleDefinitions)
+      ((located.imbueRow?.isCustom || isCustomImbueItem(located.item)) &&
+        !canInspectCustomImbues(ctx.user, subRules)) ||
+      !canAccessSubcategory(getItemSubcategoryKey(located.item), ctx.user, subRules)
     ) {
-      res.status(403).json({ error: 'You do not have permission to vote on this custom imbue.' });
+      res.status(403).json({ error: 'Your roles do not grant access to vote on this item.' });
       return;
     }
     if (located.item.status !== 'Under Review') {
@@ -2568,11 +2735,13 @@ export function createApp() {
       return;
     }
 
+    const subRules = await loadSubcategoryAccessRules(ctx.db);
     if (
-      (located.imbueRow?.isCustom || isCustomImbueItem(located.item)) &&
-      !canInspectCustomImbues(ctx.user, ctx.roleDefinitions)
+      ((located.imbueRow?.isCustom || isCustomImbueItem(located.item)) &&
+        !canInspectCustomImbues(ctx.user, subRules)) ||
+      !canAccessSubcategory(getItemSubcategoryKey(located.item), ctx.user, subRules)
     ) {
-      res.status(403).json({ error: 'You do not have permission to delete this custom imbue.' });
+      res.status(403).json({ error: 'Your roles do not grant access to delete this item.' });
       return;
     }
 
@@ -2676,11 +2845,12 @@ export function createApp() {
         .where(eq(itemRevisionsTable.entityId, itemId))
     ).map(mapDbRevision);
 
+    const subRules = await loadSubcategoryAccessRules(ctx.db);
     if (
       located.item.status === 'Published' ||
       located.item.status === 'Archived' ||
-      (located.imbueRow?.isCustom && !canInspectCustomImbues(ctx.user, ctx.roleDefinitions)) ||
-      !canInspectItem(located.item, ctx.user, ctx.roleDefinitions, itemRevs)
+      (located.imbueRow?.isCustom && !canInspectCustomImbues(ctx.user, subRules)) ||
+      !canInspectItem(located.item, ctx.user, ctx.roleDefinitions, itemRevs, subRules)
     ) {
       res
         .status(403)
@@ -2808,12 +2978,13 @@ export function createApp() {
     const itemRevs = itemRevRows.map(mapDbRevision);
     const targetRev = mapDbRevision(targetRevRow);
 
+    const subRules = located ? await loadSubcategoryAccessRules(ctx.db) : [];
     if (
       located &&
-      ((located.imbueRow?.isCustom && !canInspectCustomImbues(ctx.user, ctx.roleDefinitions)) ||
-        !canInspectItem(located.item, ctx.user, ctx.roleDefinitions, itemRevs))
+      ((located.imbueRow?.isCustom && !canInspectCustomImbues(ctx.user, subRules)) ||
+        !canInspectItem(located.item, ctx.user, ctx.roleDefinitions, itemRevs, subRules))
     ) {
-      res.status(403).json({ error: 'You do not have permission to revert this item.' });
+      res.status(403).json({ error: 'You do not have access to revert this item.' });
       return;
     }
 

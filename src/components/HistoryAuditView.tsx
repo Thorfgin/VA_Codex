@@ -26,7 +26,9 @@ import {
   RulesetChangelog,
   RulesetItem,
   RulesetVersion,
+  SubcategoryAccessRule,
   User,
+  canInspectCustomImbues,
   canInspectItem,
   canRevertRevision,
   hasPermission,
@@ -138,6 +140,7 @@ interface HistoryAuditViewProps {
   changelogs: RulesetChangelog[];
   currentUser: User;
   roleDefinitions?: RoleDefinition[];
+  subcategoryAccessRules?: SubcategoryAccessRule[];
   dbConfigured?: boolean;
   refreshSignal?: number;
   domainData?: ProposalBaselineDomainData;
@@ -157,6 +160,7 @@ export const HistoryAuditView: React.FC<HistoryAuditViewProps> = ({
   changelogs,
   currentUser,
   roleDefinitions,
+  subcategoryAccessRules,
   dbConfigured = false,
   refreshSignal = 0,
   domainData,
@@ -490,12 +494,18 @@ export const HistoryAuditView: React.FC<HistoryAuditViewProps> = ({
   // Client-side visibility (used when !dbConfigured and as initial fallback)
   const visibleRevisions = useMemo(() => {
     if (useServerMode) return [];
-    const isCommitteeUser = currentUser.roles.includes('Committee');
+    const canViewCustomImbues = canInspectCustomImbues(currentUser, subcategoryAccessRules);
     return revisions.filter((rev) => {
-      if (rev.itemCode.toUpperCase().startsWith('VA-IMB-CUST-') && !isCommitteeUser) {
+      if (rev.itemCode.toUpperCase().startsWith('VA-IMB-CUST-') && !canViewCustomImbues) {
         return false;
       }
       const linkedItem = itemById.get(rev.itemId);
+      if (
+        linkedItem &&
+        !canInspectItem(linkedItem, currentUser, roleDefinitions, revisions, subcategoryAccessRules)
+      ) {
+        return false;
+      }
       if (isRefereeOnly) {
         if (linkedItem) {
           return isItemOwner(linkedItem, currentUser, revisions);
@@ -505,10 +515,17 @@ export const HistoryAuditView: React.FC<HistoryAuditViewProps> = ({
         );
         return createdRev ? createdRev.authorId === currentUser.id : rev.authorId === currentUser.id;
       }
-      if (!linkedItem) return true;
-      return canInspectItem(linkedItem, currentUser, roleDefinitions, revisions);
+      return true;
     });
-  }, [useServerMode, revisions, itemById, isRefereeOnly, currentUser, roleDefinitions]);
+  }, [
+    useServerMode,
+    revisions,
+    itemById,
+    isRefereeOnly,
+    currentUser,
+    roleDefinitions,
+    subcategoryAccessRules,
+  ]);
 
   const visibleChangelogs = useMemo(() => {
     if (useServerMode) return [];

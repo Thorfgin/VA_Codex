@@ -28,6 +28,7 @@ import {
   RuleItemKind,
   RuleStatus,
   RulesetItem,
+  SubcategoryAccessRule,
   User,
   WorkbenchSortKey,
   canInspectItem,
@@ -155,6 +156,7 @@ interface CommitteeWorkbenchProps {
   users?: User[];
   currentUser: User;
   roleDefinitions?: RoleDefinition[];
+  subcategoryAccessRules?: SubcategoryAccessRule[];
   dbConfigured?: boolean;
   refreshSignal?: number;
   focusedItemId?: string | null;
@@ -214,6 +216,7 @@ export const CommitteeWorkbench: React.FC<CommitteeWorkbenchProps> = ({
   users = [],
   currentUser,
   roleDefinitions,
+  subcategoryAccessRules,
   dbConfigured = false,
   refreshSignal = 0,
   focusedItemId,
@@ -254,9 +257,9 @@ export const CommitteeWorkbench: React.FC<CommitteeWorkbenchProps> = ({
       return items.filter((i) => isItemOwner(i, currentUser, revisions));
     }
     return items.filter((i) =>
-      canInspectItem(i, currentUser, roleDefinitions, revisions)
+      canInspectItem(i, currentUser, roleDefinitions, revisions, subcategoryAccessRules)
     );
-  }, [useServerMode, items, isRefereeOnly, currentUser, roleDefinitions, revisions]);
+  }, [useServerMode, items, isRefereeOnly, currentUser, roleDefinitions, revisions, subcategoryAccessRules]);
 
   // Filters
   const [search, setSearch] = useState('');

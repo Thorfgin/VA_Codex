@@ -13,7 +13,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { RuleCategory, RulesetItem, User } from '../types';
+import { RoleDefinition, RuleCategory, RulesetItem, User, hasPermission } from '../types';
 import {
   ContentBlockEntry,
   ContentPageEntry,
@@ -51,6 +51,7 @@ export interface SkillPointBlock {
 interface SkillPointsSectionProps {
   pageSlug?: string;
   currentUser: User | null;
+  roleDefinitions?: RoleDefinition[];
   inspectableItems: RulesetItem[];
   contentPages?: ContentPageEntry[];
   contentBlocks?: ContentBlockEntry[];
@@ -108,6 +109,7 @@ export function formatSkillPointsOrderList(
 export const ContentBlocksSection: React.FC<SkillPointsSectionProps> = ({
   pageSlug = 'skills-points',
   currentUser,
+  roleDefinitions,
   inspectableItems,
   contentPages = INITIAL_CONTENT_PAGES,
   contentBlocks,
@@ -150,10 +152,10 @@ export const ContentBlocksSection: React.FC<SkillPointsSectionProps> = ({
   const [deleteReasonNl, setDeleteReasonNl] = useState('');
   const [deleteReasonEn, setDeleteReasonEn] = useState('');
 
-  const isCommittee = Boolean(currentUser?.roles.includes('Committee'));
-  const isModerator = Boolean(currentUser?.roles.includes('Moderator'));
-  const canAuthor = isCommittee;
-  const canViewProposals = isCommittee || isModerator;
+  const canAuthor =
+    hasPermission(currentUser, 'propose_rules', roleDefinitions) ||
+    hasPermission(currentUser, 'edit_rules', roleDefinitions);
+  const canViewProposals = hasPermission(currentUser, 'view_drafts', roleDefinitions);
 
   useEffect(() => {
     if (!modal) return;
@@ -1025,7 +1027,7 @@ export const ContentBlocksSection: React.FC<SkillPointsSectionProps> = ({
         <div className="rounded-sm border border-[#EBE6DF] bg-[#FAF9F7] px-6 py-16 text-center">
           <ScrollText className="mx-auto h-7 w-7 text-[#800020]/70" />
           <h3 className="mt-3 font-serif text-xl font-semibold text-[#1C1917]">
-            No Skill Points blocks yet
+            No {pageLabel} blocks yet
           </h3>
           <p className="mx-auto mt-1.5 max-w-md text-xs leading-relaxed text-[#6B6560]">
             Use <strong className="text-[#1C1917]">Propose Header</strong> or{' '}
@@ -1251,7 +1253,7 @@ export const ContentBlocksSection: React.FC<SkillPointsSectionProps> = ({
             <div className="flex items-start justify-between gap-4 border-b border-[#EBE6DF] bg-[#FAF9F7] px-6 py-4">
               <div className="space-y-0.5">
                 <p className="font-mono text-[10px] uppercase tracking-[0.14em] text-[#800020]">
-                  Skills · Skill Points Proposal
+                  {pageCategory} · {pageLabel} Proposal
                 </p>
                 <h3
                   id="skill-points-modal-title"

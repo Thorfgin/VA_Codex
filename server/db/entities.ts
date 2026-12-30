@@ -1,4 +1,5 @@
 import { and, eq } from 'drizzle-orm';
+import { normalizeAllowedRoles } from '../../src/types.js';
 import type {
   AlchemyRecipe,
   CombatCall,
@@ -9,9 +10,11 @@ import type {
   LandInfo,
   MundaneCraftRecipe,
   PeopleInfo,
+  Role,
   RuleCategory,
   RuleStatus,
   RulesetItem,
+  SubcategoryAccessRule,
   User,
 } from '../../src/types.js';
 import {
@@ -41,6 +44,7 @@ import {
   spellDefinitionsTable,
   spellTechniqueTypesTable,
   spellTechniquesTable,
+  subcategoryAccessRulesTable,
   tagsTable,
   userRolesTable,
   usersTable,
@@ -1297,6 +1301,40 @@ export interface LoadedDomainCatalog {
   recipeHerbsById: Map<string, RecipeHerbIngredient[]>;
   craftingRecipeMaterialsById: Map<string, RecipeMaterialRequirement[]>;
   tagsByEntity: Map<string, string[]>;
+}
+
+function normalizeRoleArray(raw: unknown): Role[] {
+  const arr = Array.isArray(raw) ? raw : [];
+  return normalizeAllowedRoles(arr.filter((v): v is string => typeof v === 'string'));
+}
+
+export async function loadSubcategoryAccessRules(
+  db: CodexDatabase
+): Promise<SubcategoryAccessRule[]> {
+  const rows = await db.select().from(subcategoryAccessRulesTable);
+  return rows
+    .map((r) => ({
+      subcategoryKey: r.subcategoryKey,
+      allowedRoles: normalizeRoleArray(r.allowedRoles),
+      updatedByName: r.updatedByName,
+      updatedAt: r.updatedAt instanceof Date ? r.updatedAt.toISOString() : String(r.updatedAt),
+    }))
+    .sort((a, b) => a.subcategoryKey.localeCompare(b.subcategoryKey));
+}
+
+export async function loadSubcategoryAccessRulesFromPool(pool: {
+  query: (sql: string) => Promise<{ rows: Record<string, unknown>[] }>;
+}): Promise<SubcategoryAccessRule[]> {
+  const result = await pool.query(
+    `SELECT subcategory_key, allowed_roles, updated_by_name, updated_at FROM subcategory_access_rules`
+  );
+  return result.rows.map((r) => ({
+    subcategoryKey: String(r.subcategory_key),
+    allowedRoles: normalizeRoleArray(r.allowed_roles),
+    updatedByName: String(r.updated_by_name),
+    updatedAt:
+      r.updated_at instanceof Date ? r.updated_at.toISOString() : String(r.updated_at ?? ''),
+  }));
 }
 
 export async function loadDomainCatalog(db: CodexDatabase): Promise<LoadedDomainCatalog> {

@@ -5,6 +5,7 @@ import {
   CommitteeComment,
   CraftingMaterial,
   DEFAULT_ROLE_DEFINITIONS,
+  DEFAULT_SUBCATEGORY_ACCESS_RULES,
   GameSignal,
   HerbInfo,
   ImbueInscription,
@@ -20,6 +21,7 @@ import {
   RulesetChangelog,
   RulesetItem,
   RulesetVersion,
+  SubcategoryAccessRule,
   User,
   canAccessCommitteePage,
   canAccessHistoryPage,
@@ -111,6 +113,7 @@ interface AppState {
   comments: CommitteeComment[];
   revisions: ItemRevision[];
   roleDefinitions: RoleDefinition[];
+  subcategoryAccessRules: SubcategoryAccessRule[];
 }
 
 const DEFAULT_SPELL_DEFINITION_ENTRIES: SpellTypeEntry[] =
@@ -163,6 +166,7 @@ function createInitialState(): AppState {
     comments: [],
     revisions: [],
     roleDefinitions: DEFAULT_ROLE_DEFINITIONS,
+    subcategoryAccessRules: DEFAULT_SUBCATEGORY_ACCESS_RULES,
   };
 }
 
@@ -348,6 +352,9 @@ export default function App() {
           Array.isArray(data.roleDefinitions) && data.roleDefinitions.length > 0
             ? data.roleDefinitions
             : DEFAULT_ROLE_DEFINITIONS,
+        subcategoryAccessRules: Array.isArray(data.subcategoryAccessRules)
+          ? data.subcategoryAccessRules
+          : DEFAULT_SUBCATEGORY_ACCESS_RULES,
       };
       setState(nextState);
       if (nextState.pendingNotice && !nextState.currentUser) {
@@ -1393,6 +1400,7 @@ export default function App() {
                 revisions={state.revisions}
                 currentUser={currentUser}
                 roleDefinitions={state.roleDefinitions}
+                subcategoryAccessRules={state.subcategoryAccessRules}
                 initialSubTab={rulesSubTab}
                 onOpenSuggest={openSuggestModal}
                 onEditItem={openEditInWorkbench}
@@ -1411,6 +1419,7 @@ export default function App() {
                   users={state.users}
                   currentUser={currentUser}
                   roleDefinitions={state.roleDefinitions}
+                  subcategoryAccessRules={state.subcategoryAccessRules}
                   dbConfigured={state.dbConfigured}
                   refreshSignal={workbenchRefreshSignal}
                   focusedItemId={focusedItemId}
@@ -1466,6 +1475,7 @@ export default function App() {
                   items={state.items}
                   versions={state.versions}
                   currentUser={currentUser}
+                  subcategoryAccessRules={state.subcategoryAccessRules}
                   dbConfigured={state.dbConfigured}
                   refreshSignal={adminRefreshSignal}
                   onApproveUser={handleApproveUser}
@@ -1479,6 +1489,9 @@ export default function App() {
                   onCreateRole={handleCreateRole}
                   onUpdateRoleDescription={handleUpdateRoleDescription}
                   onDeleteRole={handleDeleteRole}
+                  onSubcategoryAccessChanged={(rules) => {
+                    setState((prev) => ({ ...prev, subcategoryAccessRules: rules }));
+                  }}
                   onCanonUpdated={async (msg) => {
                     await refreshBootstrap();
                     notify(msg);

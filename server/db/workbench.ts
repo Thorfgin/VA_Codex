@@ -15,6 +15,7 @@ import {
   WorkbenchSortKey,
   canInspectCustomImbues,
   canInspectItem,
+  getRestrictedSubcategoriesForUser,
   hasPermission,
   isRefereeOnlyDraftViewer,
 } from '../../src/types.js';
@@ -30,6 +31,8 @@ import {
   findDomainEntityById,
   formatDateOnly,
   formatDateTimeStamp,
+  loadSubcategoryAccessRules,
+  loadSubcategoryAccessRulesFromPool,
 } from './entities.js';
 
 const VALID_ENTITY_TYPES: readonly DomainEntityType[] = [
@@ -80,7 +83,16 @@ export const UNIFIED_ITEMS_CTE = `
       updated_by_name,
       updated_at,
       code AS default_tie,
-      FALSE AS is_custom_imbue
+      FALSE AS is_custom_imbue,
+      CASE
+        WHEN category_slug = 'Armour' THEN 'armour-calc'
+        WHEN category_slug = 'Alchemie' THEN 'alchemy'
+        WHEN category_slug = 'Ambacht & Imbues' THEN 'imbues-basic'
+        WHEN category_slug = 'Landerijen & Legers' THEN 'lands'
+        WHEN category_slug = 'Vaardigheden' THEN 'skills-basic'
+        WHEN category_slug = 'Spreuken & Technieken' THEN 'spells-basic'
+        ELSE 'general-definitions'
+      END AS subcategory_key
     FROM rules
     UNION ALL
     SELECT
@@ -102,7 +114,8 @@ export const UNIFIED_ITEMS_CTE = `
       updated_by_name,
       updated_at,
       name AS default_tie,
-      FALSE AS is_custom_imbue
+      FALSE AS is_custom_imbue,
+      'calls'::text AS subcategory_key
     FROM combat_calls
     UNION ALL
     SELECT
@@ -124,7 +137,8 @@ export const UNIFIED_ITEMS_CTE = `
       updated_by_name,
       updated_at,
       name AS default_tie,
-      FALSE AS is_custom_imbue
+      FALSE AS is_custom_imbue,
+      'calls'::text AS subcategory_key
     FROM game_signals
     UNION ALL
     SELECT
@@ -146,7 +160,8 @@ export const UNIFIED_ITEMS_CTE = `
       updated_by_name,
       updated_at,
       name AS default_tie,
-      FALSE AS is_custom_imbue
+      FALSE AS is_custom_imbue,
+      'alchemy'::text AS subcategory_key
     FROM herbs
     UNION ALL
     SELECT
@@ -168,7 +183,8 @@ export const UNIFIED_ITEMS_CTE = `
       updated_by_name,
       updated_at,
       name AS default_tie,
-      FALSE AS is_custom_imbue
+      FALSE AS is_custom_imbue,
+      'alchemy'::text AS subcategory_key
     FROM alchemy_recipes
     UNION ALL
     SELECT
@@ -190,7 +206,8 @@ export const UNIFIED_ITEMS_CTE = `
       updated_by_name,
       updated_at,
       name AS default_tie,
-      FALSE AS is_custom_imbue
+      FALSE AS is_custom_imbue,
+      'crafting'::text AS subcategory_key
     FROM crafting_materials
     UNION ALL
     SELECT
@@ -212,7 +229,8 @@ export const UNIFIED_ITEMS_CTE = `
       updated_by_name,
       updated_at,
       name AS default_tie,
-      FALSE AS is_custom_imbue
+      FALSE AS is_custom_imbue,
+      'crafting'::text AS subcategory_key
     FROM crafting_recipes
     UNION ALL
     SELECT
@@ -234,7 +252,8 @@ export const UNIFIED_ITEMS_CTE = `
       updated_by_name,
       updated_at,
       name_nl AS default_tie,
-      FALSE AS is_custom_imbue
+      FALSE AS is_custom_imbue,
+      CASE WHEN skill_type = 'extra' THEN 'skills-extra' ELSE 'skills-basic' END AS subcategory_key
     FROM skills
     UNION ALL
     SELECT
@@ -256,7 +275,8 @@ export const UNIFIED_ITEMS_CTE = `
       updated_by_name,
       updated_at,
       name AS default_tie,
-      FALSE AS is_custom_imbue
+      FALSE AS is_custom_imbue,
+      page_slug AS subcategory_key
     FROM definitions
     UNION ALL
     SELECT
@@ -286,7 +306,13 @@ export const UNIFIED_ITEMS_CTE = `
       updated_by_name,
       updated_at,
       name_nl AS default_tie,
-      FALSE AS is_custom_imbue
+      FALSE AS is_custom_imbue,
+      CASE
+        WHEN kind = 'techniques' AND tier = 'extra' THEN 'techniques-extra'
+        WHEN kind = 'techniques' THEN 'techniques-basic'
+        WHEN tier = 'extra' THEN 'spells-extra'
+        ELSE 'spells-basic'
+      END AS subcategory_key
     FROM spell_techniques
     UNION ALL
     SELECT
@@ -308,7 +334,8 @@ export const UNIFIED_ITEMS_CTE = `
       updated_by_name,
       updated_at,
       title_nl AS default_tie,
-      FALSE AS is_custom_imbue
+      FALSE AS is_custom_imbue,
+      page_slug AS subcategory_key
     FROM content_blocks
     UNION ALL
     SELECT
@@ -330,7 +357,8 @@ export const UNIFIED_ITEMS_CTE = `
       updated_by_name,
       updated_at,
       name AS default_tie,
-      is_custom AS is_custom_imbue
+      is_custom AS is_custom_imbue,
+      CASE WHEN is_custom THEN 'imbues-custom' ELSE 'imbues-basic' END AS subcategory_key
     FROM imbues
     UNION ALL
     SELECT
@@ -352,7 +380,8 @@ export const UNIFIED_ITEMS_CTE = `
       updated_by_name,
       updated_at,
       name AS default_tie,
-      FALSE AS is_custom_imbue
+      FALSE AS is_custom_imbue,
+      'lands'::text AS subcategory_key
     FROM lands
     UNION ALL
     SELECT
@@ -374,7 +403,8 @@ export const UNIFIED_ITEMS_CTE = `
       updated_by_name,
       updated_at,
       name AS default_tie,
-      FALSE AS is_custom_imbue
+      FALSE AS is_custom_imbue,
+      'lands'::text AS subcategory_key
     FROM peoples
   )
 `;
@@ -478,7 +508,9 @@ export async function queryPaginatedWorkbenchItems(
   const limit = Math.min(Math.max(1, requestedLimit), 250);
   const requestedPage = Number.isFinite(opts.page) ? Math.trunc(opts.page!) : 1;
 
-  const canViewCustomImbues = canInspectCustomImbues(currentUser, roleDefinitions);
+  const accessRules = await loadSubcategoryAccessRulesFromPool(pool);
+  const canViewCustomImbues = canInspectCustomImbues(currentUser, accessRules);
+  const restrictedSubcategories = getRestrictedSubcategoriesForUser(currentUser, accessRules);
   const canViewDrafts = hasPermission(currentUser, 'view_drafts', roleDefinitions);
   const isRefereeOnly = isRefereeOnlyDraftViewer(currentUser, roleDefinitions);
 
@@ -489,6 +521,11 @@ export async function queryPaginatedWorkbenchItems(
   };
 
   const visibilityClauses: string[] = [];
+
+  if (restrictedSubcategories.length > 0) {
+    const pRest = addParam(restrictedSubcategories);
+    visibilityClauses.push(`u.subcategory_key <> ALL(${pRest}::text[])`);
+  }
 
   if (!canViewCustomImbues) {
     visibilityClauses.push(`
@@ -1264,14 +1301,15 @@ export async function loadWorkbenchItemDetail(
   const itemRevisions = revRows.map(mapRevisionRow);
   const itemComments = commentRows.map(mapCommentRow);
 
+  const accessRules = await loadSubcategoryAccessRules(db);
   if (
     located.imbueRow?.isCustom &&
-    !canInspectCustomImbues(currentUser, roleDefinitions)
+    !canInspectCustomImbues(currentUser, accessRules)
   ) {
     return { status: 'forbidden' };
   }
 
-  if (!canInspectItem(located.item, currentUser, roleDefinitions, itemRevisions)) {
+  if (!canInspectItem(located.item, currentUser, roleDefinitions, itemRevisions, accessRules)) {
     return { status: 'forbidden' };
   }
 
@@ -1422,7 +1460,7 @@ export async function loadWorkbenchItemDetail(
     const candidates = relRes.rows.map(mapSqlRowToRulesetItem);
     // Filter related items with access control (non-owner drafts are excluded for Referee-only / players)
     relatedItems = candidates.filter((cand) =>
-      canInspectItem(cand, currentUser, roleDefinitions, [])
+      canInspectItem(cand, currentUser, roleDefinitions, [], accessRules)
     );
   }
 

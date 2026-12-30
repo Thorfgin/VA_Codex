@@ -15,6 +15,7 @@ import {
   canInspectCustomImbues,
   canInspectItem,
   canRevertRevision,
+  getRestrictedSubcategoriesForUser,
   hasPermission,
   isCustomImbueItem,
   isItemOwner,
@@ -29,6 +30,8 @@ import {
   findDomainEntityById,
   formatDateOnly,
   formatDateTimeStamp,
+  loadSubcategoryAccessRules,
+  loadSubcategoryAccessRulesFromPool,
 } from './entities.js';
 import { UNIFIED_ITEMS_CTE, mapRevisionRow } from './workbench.js';
 
@@ -152,7 +155,9 @@ export async function queryPaginatedRevisions(
   const limit = Math.min(Math.max(1, requestedLimit), 250);
   const requestedPage = Number.isFinite(opts.page) ? Math.trunc(opts.page!) : 1;
 
-  const canViewCustomImbues = canInspectCustomImbues(currentUser, roleDefinitions);
+  const accessRules = await loadSubcategoryAccessRulesFromPool(pool);
+  const canViewCustomImbues = canInspectCustomImbues(currentUser, accessRules);
+  const restrictedSubcategories = getRestrictedSubcategoriesForUser(currentUser, accessRules);
   const canViewDrafts = hasPermission(currentUser, 'view_drafts', roleDefinitions);
   const isRefereeOnly = isRefereeOnlyDraftViewer(currentUser, roleDefinitions);
 
@@ -163,6 +168,11 @@ export async function queryPaginatedRevisions(
   };
 
   const visibilityClauses: string[] = [];
+
+  if (restrictedSubcategories.length > 0) {
+    const pRest = addParam(restrictedSubcategories);
+    visibilityClauses.push(`(ce.id IS NULL OR ce.subcategory_key <> ALL(${pRest}::text[]))`);
+  }
 
   if (!canViewCustomImbues) {
     visibilityClauses.push(`
@@ -449,7 +459,8 @@ export async function loadRevisionDetail(
   ]);
 
   const itemRevisions = itemRevRows.map(mapRevisionRow);
-  const canViewCustomImbues = canInspectCustomImbues(currentUser, roleDefinitions);
+  const accessRules = await loadSubcategoryAccessRules(db);
+  const canViewCustomImbues = canInspectCustomImbues(currentUser, accessRules);
   const isRefereeOnly = isRefereeOnlyDraftViewer(currentUser, roleDefinitions);
 
   if (!canViewCustomImbues) {
@@ -459,6 +470,13 @@ export async function loadRevisionDetail(
     if (located && (located.imbueRow?.isCustom || isCustomImbueItem(located.item))) {
       return { status: 'forbidden' };
     }
+  }
+
+  if (
+    located &&
+    !canInspectItem(located.item, currentUser, roleDefinitions, itemRevisions, accessRules)
+  ) {
+    return { status: 'forbidden' };
   }
 
   if (isRefereeOnly) {
@@ -475,11 +493,6 @@ export async function loadRevisionDetail(
         return { status: 'forbidden' };
       }
     }
-  } else if (
-    located &&
-    !canInspectItem(located.item, currentUser, roleDefinitions, itemRevisions)
-  ) {
-    return { status: 'forbidden' };
   }
 
   const formattedVersions = versionRows.map((v) => ({
@@ -594,7 +607,7 @@ export async function loadRevisionDetail(
           votesAbstain: 0,
         })
       )
-      .filter((cand) => canInspectItem(cand, currentUser, roleDefinitions, []));
+      .filter((cand) => canInspectItem(cand, currentUser, roleDefinitions, [], accessRules));
   }
 
   return {

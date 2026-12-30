@@ -112,6 +112,16 @@ export const userSessionsTable = pgTable('user_sessions', {
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 });
 
+export const subcategoryAccessRulesTable = pgTable('subcategory_access_rules', {
+  subcategoryKey: text('subcategory_key').primaryKey(),
+  allowedRoles: jsonb('allowed_roles')
+    .$type<import('../types.js').Role[]>()
+    .notNull()
+    .default([]),
+  updatedByName: text('updated_by_name').notNull(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
 // ---------------------------------------------------------------------------
 // 3. Import Audit Log
 // ---------------------------------------------------------------------------

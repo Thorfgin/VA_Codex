@@ -117,7 +117,7 @@ const CANONICAL_CATEGORIES = [
   },
 ];
 
-const SCHEMA_SEED_VERSION = '2026-12-30-imbues-rework-v1';
+const SCHEMA_SEED_VERSION = '2026-12-30-dedupe-imbues-v4';
 
 interface MaintenanceState {
   activeCount: number;
@@ -353,6 +353,13 @@ async function runSchemaAndSeed(db: CodexDatabase): Promise<void> {
       target_label TEXT NOT NULL,
       details TEXT NOT NULL DEFAULT '',
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+
+    CREATE TABLE IF NOT EXISTS subcategory_access_rules (
+      subcategory_key TEXT PRIMARY KEY,
+      allowed_roles JSONB NOT NULL DEFAULT '[]'::jsonb,
+      updated_by_name TEXT NOT NULL,
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
   `);
 
@@ -1620,6 +1627,124 @@ async function runSchemaAndSeed(db: CodexDatabase): Promise<void> {
       updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
   `);
+
+  // Upgrade subcategory_access_rules -> role-based allowed_roles JSONB array
+  await pool.query(`
+    ALTER TABLE subcategory_access_rules
+    ADD COLUMN IF NOT EXISTS allowed_roles JSONB NOT NULL DEFAULT '[]'::jsonb;
+  `);
+  const legacyPermsCol = await pool.query(`
+    SELECT column_name FROM information_schema.columns
+    WHERE table_schema = 'public'
+      AND table_name = 'subcategory_access_rules'
+      AND column_name = 'required_permissions'
+    LIMIT 1;
+  `);
+  if (legacyPermsCol.rows.length > 0) {
+    await pool.query(`
+      UPDATE subcategory_access_rules sar
+      SET allowed_roles = CASE
+        WHEN sar.subcategory_key = 'imbues-custom'
+          THEN '["Admin", "Committee", "Moderator"]'::jsonb
+        ELSE COALESCE(
+          (
+            SELECT jsonb_agg(r_name)
+            FROM (
+              SELECT 'Admin'::text AS r_name, 0 AS ord
+              UNION ALL
+              SELECT rd.name AS r_name, 1 AS ord
+              FROM role_definitions rd
+              WHERE rd.name <> 'Admin'
+                AND rd.permissions ?| ARRAY(
+                  SELECT jsonb_array_elements_text(sar.required_permissions)
+                )
+              ORDER BY ord, r_name
+            ) matched
+          ),
+          '["Admin"]'::jsonb
+        )
+      END
+      WHERE jsonb_array_length(sar.allowed_roles) = 0;
+    `);
+    await pool.query(`
+      ALTER TABLE subcategory_access_rules
+      DROP COLUMN IF EXISTS required_permissions;
+    `);
+  }
+  await pool.query(`
+    ALTER TABLE subcategory_access_rules
+    DROP COLUMN IF EXISTS required_permission;
+  `);
+  await pool.query(`
+    UPDATE subcategory_access_rules
+    SET allowed_roles = jsonb_build_array('Admin') || allowed_roles
+    WHERE NOT (allowed_roles ? 'Admin');
+  `);
+
+  // Strip deprecated view_custom_imbues permission if present in DB
+  await pool.query(`
+    UPDATE role_definitions
+    SET permissions = permissions - 'view_custom_imbues'
+    WHERE permissions ? 'view_custom_imbues';
+  `);
+  await pool.query(`
+    DELETE FROM public.codex_meta WHERE key = 'perm_view_custom_imbues_seeded_v1';
+  `);
+
+  // One-time seed: default Custom Imbues role-based rule (deleting it later stays permanent)
+  const subAccessSeeded = await pool.query(
+    `SELECT value FROM public.codex_meta WHERE key = 'subcategory_access_seeded_v1' LIMIT 1;`
+  );
+  if (subAccessSeeded.rows.length === 0) {
+    await pool.query(`
+      INSERT INTO subcategory_access_rules (subcategory_key, allowed_roles, updated_by_name, updated_at)
+      VALUES ('imbues-custom', '["Admin", "Committee", "Moderator"]'::jsonb, 'Codex Canon', NOW())
+      ON CONFLICT (subcategory_key) DO NOTHING;
+    `);
+    await pool.query(`
+      INSERT INTO public.codex_meta (key, value, updated_at)
+      VALUES ('subcategory_access_seeded_v1', 'true', NOW())
+      ON CONFLICT (key) DO NOTHING;
+    `);
+  }
+
+  // Merge duplicate Graveer weerstand (Freedom*) row if present, keeping call_id & history
+  await pool.query(`
+    DO $$
+    DECLARE
+      keep_id TEXT := 'imb-graveer-weerstand-freedom';
+      dup_id  TEXT := 'imb-0e58b0c9-63e';
+    BEGIN
+      IF EXISTS (SELECT 1 FROM imbues WHERE id = keep_id)
+         AND EXISTS (SELECT 1 FROM imbues WHERE id = dup_id) THEN
+        UPDATE imbues k
+        SET call_id = COALESCE(k.call_id, d.call_id),
+            category_group_def_id = COALESCE(k.category_group_def_id, d.category_group_def_id),
+            updated_at = GREATEST(k.updated_at, d.updated_at)
+        FROM imbues d
+        WHERE k.id = keep_id AND d.id = dup_id;
+
+        UPDATE item_revisions
+        SET entity_id = keep_id
+        WHERE entity_type = 'imbue' AND entity_id = dup_id;
+
+        UPDATE committee_comments
+        SET entity_id = keep_id
+        WHERE entity_type = 'imbue' AND entity_id = dup_id;
+
+        INSERT INTO entity_tags (entity_type, entity_id, tag_id)
+        SELECT entity_type, keep_id, tag_id
+        FROM entity_tags
+        WHERE entity_type = 'imbue' AND entity_id = dup_id
+        ON CONFLICT DO NOTHING;
+
+        DELETE FROM entity_tags WHERE entity_type = 'imbue' AND entity_id = dup_id;
+        DELETE FROM review_votes WHERE entity_type = 'imbue' AND entity_id = dup_id;
+        DELETE FROM imbues WHERE id = dup_id;
+      END IF;
+    END $$;
+  `);
+
   await pool.query(
     `
       INSERT INTO public.codex_meta (key, value, updated_at)
@@ -2575,6 +2700,18 @@ async function seedMissingDomainCanon(db: CodexDatabase): Promise<{
     existingSpellDefIds.add(seed.id);
     existingSpellDefKeys.add(k);
     itemsAdded += 1;
+  }
+
+  // Link the unambiguous 1-to-1 Freedom* resistance imbue to its seeded Imbue Category Group
+  const freedomPool = getPool();
+  if (freedomPool) {
+    await freedomPool.query(`
+      UPDATE imbues
+      SET category_group_def_id = 'imbdef-freedom-of-movement'
+      WHERE category_group_def_id IS NULL
+        AND lower(name) = 'graveer weerstand (freedom*)'
+        AND EXISTS (SELECT 1 FROM definitions WHERE id = 'imbdef-freedom-of-movement')
+    `);
   }
 
   // Always ensure all Basic/Extra Spells & Techniques exist in spell_techniques

@@ -1,8 +1,10 @@
 import {
   buildGeneralDefinitionCode,
+  buildImbueDefinitionCode,
   buildSpellDefinitionCode,
   buildSpellTypeCode,
   GENERAL_DEFINITIONS,
+  IMBUE_DEFINITIONS,
   SPELL_DEFINITIONS,
   SPELL_TYPES,
   type SpellDefinitionGroup,
@@ -111,6 +113,12 @@ export function buildSpellDefinitionSeeds(): StandaloneSpellDefinitionSeed[] {
       code: entry.code || buildSkillDefinitionCode(entry.name),
       sectionRef: 'Skill Definitions',
     })),
+    ...IMBUE_DEFINITIONS.map((entry) => ({
+      entry,
+      group: 'imbue_definition' as const,
+      code: entry.code || buildImbueDefinitionCode(entry.name),
+      sectionRef: 'Imbue Definitions',
+    })),
   ];
 
   return rows.map(({ entry, group, code, sectionRef }, idx) => {
@@ -143,6 +151,8 @@ export function buildSpellDefinitionSeeds(): StandaloneSpellDefinitionSeed[] {
             ? 'General Definitions'
             : group === 'skill_definition'
             ? 'Skill Definitions'
+            : group === 'imbue_definition'
+            ? 'Imbue Definitions'
             : 'Spell Definitions',
           categorySlug,
           `page:${pageSlug}`,

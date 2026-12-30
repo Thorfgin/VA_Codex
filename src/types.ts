@@ -250,26 +250,218 @@ export function isCustomImbueItem(item: Pick<RulesetItem, 'code' | 'tags'>): boo
   );
 }
 
+export interface SubcategoryAccessRule {
+  subcategoryKey: string;
+  allowedRoles: Role[];
+  updatedByName: string;
+  updatedAt: string;
+}
+
+export interface SubcategoryAccessOption {
+  key: string;
+  group: string;
+  label: string;
+}
+
+export const RULES_SUBCATEGORY_OPTIONS: SubcategoryAccessOption[] = [
+  { key: 'general-definitions', group: 'General', label: 'Definitions' },
+  { key: 'calls', group: 'Core Rules', label: 'Calls & Signals' },
+  { key: 'skills-points', group: 'Skills', label: 'Skill Points' },
+  { key: 'skills-definitions', group: 'Skills', label: 'Definitions' },
+  { key: 'skills-basic', group: 'Skills', label: 'Basic Skills' },
+  { key: 'skills-extra', group: 'Skills', label: 'Extra Skills' },
+  { key: 'spells-types', group: 'Spells & Techniques', label: 'Spell Casting' },
+  { key: 'spells-definitions', group: 'Spells & Techniques', label: 'Definitions' },
+  { key: 'spells-basic', group: 'Spells & Techniques', label: 'Basic Spells' },
+  { key: 'spells-extra', group: 'Spells & Techniques', label: 'Extra Spells' },
+  { key: 'techniques-basic', group: 'Spells & Techniques', label: 'Basic Techniques' },
+  { key: 'techniques-extra', group: 'Spells & Techniques', label: 'Extra Techniques' },
+  { key: 'armour-calc', group: 'Tools', label: 'Armor Calculator' },
+  { key: 'character-builder', group: 'Tools', label: 'Character Builder' },
+  { key: 'alchemy', group: 'Loresheets', label: 'Alchemy & Herbs' },
+  { key: 'crafting', group: 'Loresheets', label: 'Crafting' },
+  { key: 'imbues-howto', group: 'Imbues', label: 'How to...' },
+  { key: 'imbues-definitions', group: 'Imbues', label: 'Definitions' },
+  { key: 'imbues-basic', group: 'Imbues', label: 'Basic Imbues' },
+  { key: 'imbues-custom', group: 'Imbues', label: 'Custom Imbues' },
+  { key: 'lands', group: 'World & Campaign', label: 'Lands & Armies' },
+];
+
+export function normalizeAllowedRoles(roles: readonly Role[]): Role[] {
+  const unique = new Set<Role>(['Admin']);
+  for (const raw of roles) {
+    if (typeof raw === 'string') {
+      const trimmed = raw.trim();
+      if (trimmed) unique.add(trimmed);
+    }
+  }
+  return Array.from(unique);
+}
+
+export const DEFAULT_SUBCATEGORY_ACCESS_RULES: SubcategoryAccessRule[] = [
+  {
+    subcategoryKey: 'imbues-custom',
+    allowedRoles: ['Admin', 'Committee', 'Moderator'],
+    updatedByName: 'Codex Canon',
+    updatedAt: '',
+  },
+];
+
+export function getAllowedRolesForSubcategory(
+  subcategoryKey: string,
+  accessRules?: SubcategoryAccessRule[]
+): Role[] {
+  if (!accessRules) return [];
+  const match = accessRules.find((r) => r.subcategoryKey === subcategoryKey);
+  return match ? normalizeAllowedRoles(match.allowedRoles) : [];
+}
+
+export function canAccessSubcategory(
+  subcategoryKey: string,
+  user: User | null | undefined,
+  accessRules?: SubcategoryAccessRule[]
+): boolean {
+  const allowedRoles = getAllowedRolesForSubcategory(subcategoryKey, accessRules);
+  if (allowedRoles.length === 0) return true;
+  if (!user) return false;
+  if (user.roles.includes('Admin')) return true;
+  return allowedRoles.some((role) => user.roles.includes(role));
+}
+
+export function getRestrictedSubcategoriesForUser(
+  user: User | null | undefined,
+  accessRules?: SubcategoryAccessRule[]
+): string[] {
+  if (!accessRules || accessRules.length === 0) return [];
+  if (user?.roles.includes('Admin')) return [];
+  return accessRules
+    .filter((rule) => !canAccessSubcategory(rule.subcategoryKey, user, accessRules))
+    .map((rule) => rule.subcategoryKey);
+}
+
 export function canInspectCustomImbues(
   user: User | null | undefined,
-  roleDefinitions?: RoleDefinition[]
+  accessRules?: SubcategoryAccessRule[]
 ): boolean {
+  if (accessRules) {
+    return canAccessSubcategory('imbues-custom', user, accessRules);
+  }
   if (!user) return false;
-  return (
-    hasAnyRole(user, ['Committee', 'Admin']) ||
-    hasPermission(user, 'edit_rules', roleDefinitions) ||
-    hasPermission(user, 'approve_rules', roleDefinitions) ||
-    hasPermission(user, 'publish_ruleset', roleDefinitions)
-  );
+  return hasAnyRole(user, ['Admin', 'Committee', 'Moderator']);
+}
+
+export function getItemSubcategoryKey(
+  item: Pick<RulesetItem, 'code' | 'category' | 'itemKind' | 'sourceBook' | 'tags'>
+): string {
+  if (isCustomImbueItem(item)) return 'imbues-custom';
+  const upperCode = item.code.toUpperCase();
+  const tagsLower = item.tags.map((t) => t.toLowerCase());
+  const sourceLower = (item.sourceBook || '').toLowerCase();
+
+  if (item.itemKind === 'imbue' || upperCode.startsWith('VA-IMB-')) {
+    if (upperCode.startsWith('VA-IMB-DOC-')) return 'imbues-howto';
+    if (upperCode.startsWith('VA-IMBDEF-')) return 'imbues-definitions';
+    return 'imbues-basic';
+  }
+  if (
+    item.itemKind === 'combat_call' ||
+    item.itemKind === 'game_signal' ||
+    upperCode.startsWith('VA-CALL-') ||
+    upperCode.startsWith('VA-SIG-')
+  ) {
+    return 'calls';
+  }
+  if (
+    item.itemKind === 'herb' ||
+    item.itemKind === 'alchemy_recipe' ||
+    upperCode.startsWith('VA-HERB-') ||
+    upperCode.startsWith('VA-ALC-')
+  ) {
+    return 'alchemy';
+  }
+  if (
+    item.itemKind === 'crafting_material' ||
+    item.itemKind === 'crafting_recipe' ||
+    upperCode.startsWith('VA-MAT-') ||
+    upperCode.startsWith('VA-CRF-')
+  ) {
+    return 'crafting';
+  }
+  if (
+    item.itemKind === 'land' ||
+    item.itemKind === 'people' ||
+    upperCode.startsWith('VA-LAND-') ||
+    upperCode.startsWith('VA-PEO-')
+  ) {
+    return 'lands';
+  }
+  if (item.itemKind === 'skill' || upperCode.startsWith('VA-SKL-')) {
+    return tagsLower.includes('extra skills') || sourceLower.includes('extra')
+      ? 'skills-extra'
+      : 'skills-basic';
+  }
+  if (item.itemKind === 'spell_definition') {
+    if (upperCode.startsWith('VA-SPT-')) return 'spells-types';
+    if (upperCode.startsWith('VA-GENDEF-')) return 'general-definitions';
+    if (upperCode.startsWith('VA-SKDEF-')) return 'skills-definitions';
+    if (upperCode.startsWith('VA-IMBDEF-')) return 'imbues-definitions';
+    return 'spells-definitions';
+  }
+  if (
+    item.itemKind === 'spell_technique' ||
+    upperCode.startsWith('VA-SPL-') ||
+    upperCode.startsWith('VA-TEC-')
+  ) {
+    const isTech =
+      upperCode.startsWith('VA-TEC-') ||
+      tagsLower.includes('technique') ||
+      tagsLower.includes('techniques') ||
+      sourceLower.includes('techniek');
+    const isExtra = tagsLower.includes('extra') || sourceLower.includes('extra');
+    if (isTech) return isExtra ? 'techniques-extra' : 'techniques-basic';
+    return isExtra ? 'spells-extra' : 'spells-basic';
+  }
+  if (item.itemKind === 'content_block') {
+    const pageTag = item.tags.find((t) => t.startsWith('page:'));
+    if (pageTag) {
+      const slug = pageTag.slice('page:'.length).trim().toLowerCase();
+      if (slug) return slug;
+    }
+    if (upperCode.startsWith('VA-IMB-DOC-') || sourceLower.includes('imbue')) {
+      return 'imbues-howto';
+    }
+    return 'skills-points';
+  }
+
+  switch (item.category) {
+    case 'Armour':
+      return 'armour-calc';
+    case 'Alchemie':
+      return 'alchemy';
+    case 'Ambacht & Imbues':
+      return tagsLower.includes('crafting') ? 'crafting' : 'imbues-basic';
+    case 'Landerijen & Legers':
+      return 'lands';
+    case 'Vaardigheden':
+      return 'skills-basic';
+    case 'Spreuken & Technieken':
+      return 'spells-basic';
+    default:
+      return 'general-definitions';
+  }
 }
 
 export function canInspectItem(
   item: RulesetItem,
   user: User | null | undefined,
   roleDefinitions?: RoleDefinition[],
-  revisions: ItemRevision[] = []
+  revisions: ItemRevision[] = [],
+  accessRules?: SubcategoryAccessRule[]
 ): boolean {
-  if (isCustomImbueItem(item) && !canInspectCustomImbues(user, roleDefinitions)) {
+  if (isCustomImbueItem(item) && !canInspectCustomImbues(user, accessRules)) {
+    return false;
+  }
+  if (accessRules && !canAccessSubcategory(getItemSubcategoryKey(item), user, accessRules)) {
     return false;
   }
   if (item.status !== 'Draft' && item.status !== 'Under Review') return true;
@@ -383,8 +575,10 @@ export interface AdminAuditLog {
     | 'user_roles_changed'
     | 'role_created'
     | 'role_updated'
-    | 'role_deleted';
-  targetType: 'user' | 'role';
+    | 'role_deleted'
+    | 'subcategory_access_updated'
+    | 'subcategory_access_removed';
+  targetType: 'user' | 'role' | 'subcategory';
   targetId: string;
   targetLabel: string;
   details: string;

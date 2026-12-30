@@ -65,7 +65,58 @@ export function buildImbueDefinitionCode(
 }
 
 export const GENERAL_DEFINITIONS: SpellTypeEntry[] = [];
-export const IMBUE_DEFINITIONS: SpellTypeEntry[] = [];
+export const IMBUE_DEFINITIONS: SpellTypeEntry[] = [
+  {
+    id: 'imbdef-impairment',
+    name: 'Impairment*',
+    nameEn: 'Impairment*',
+    ruleCategory: 'Imbue Category Group',
+    summaryNl: 'Omvat: Confuse, Mute, Sleep.',
+    summaryEn: 'Includes: Confuse, Mute, Sleep.',
+    descriptionNl:
+      'Imbue-categoriegroep voor beperkende effecten. Bevat de volgende calls/effecten: Confuse, Mute, Sleep.',
+    descriptionEn:
+      'Imbue category group for impairment effects. Includes the following calls/effects: Confuse, Mute, Sleep.',
+  },
+  {
+    id: 'imbdef-mind-affecting',
+    name: 'Mind affecting*',
+    nameEn: 'Mind affecting*',
+    ruleCategory: 'Imbue Category Group',
+    summaryNl:
+      'Omvat: Command, Confuse, Fascinate, Fear, Incite Aggression, Sleep, Force Truth.',
+    summaryEn:
+      'Includes: Command, Confuse, Fascinate, Fear, Incite Aggression, Sleep, Force Truth.',
+    descriptionNl:
+      'Imbue-categoriegroep voor geestbeïnvloedende effecten. Bevat de volgende calls/effecten: Command, Confuse, Fascinate, Fear, Incite Aggression, Sleep, Force Truth.',
+    descriptionEn:
+      'Imbue category group for mind-affecting effects. Includes the following calls/effects: Command, Confuse, Fascinate, Fear, Incite Aggression, Sleep, Force Truth.',
+  },
+  {
+    id: 'imbdef-harden',
+    name: 'Harden*',
+    nameEn: 'Harden*',
+    ruleCategory: 'Imbue Category Group',
+    summaryNl: 'Omvat: Shatter, Paralyze, Freeze.',
+    summaryEn: 'Includes: Shatter, Paralyze, Freeze.',
+    descriptionNl:
+      'Imbue-categoriegroep voor verhardings- en breekweerstanden. Bevat de volgende calls/effecten: Shatter, Paralyze, Freeze.',
+    descriptionEn:
+      'Imbue category group for hardening and break resistances. Includes the following calls/effects: Shatter, Paralyze, Freeze.',
+  },
+  {
+    id: 'imbdef-freedom-of-movement',
+    name: 'Freedom of movement*',
+    nameEn: 'Freedom of movement*',
+    ruleCategory: 'Imbue Category Group',
+    summaryNl: 'Omvat: Paralyze, Slow, Freeze, Strike.',
+    summaryEn: 'Includes: Paralyze, Slow, Freeze, Strike.',
+    descriptionNl:
+      'Imbue-categoriegroep voor bewegingsvrijheid. Bevat de volgende calls/effecten: Paralyze, Slow, Freeze, Strike.',
+    descriptionEn:
+      'Imbue category group for freedom of movement. Includes the following calls/effects: Paralyze, Slow, Freeze, Strike.',
+  },
+];
 
 /**
  * General Spell Casting rules (Spell Casting subcategory).
