@@ -426,6 +426,7 @@ export type RuleItemKind =
   | 'combat_call'
   | 'game_signal'
   | 'spell_definition'
+  | 'spell_technique'
   | 'herb'
   | 'alchemy_recipe'
   | 'crafting_material'
@@ -889,6 +890,35 @@ export interface SpellDefinitionSnapshot {
   tags: string[];
 }
 
+export interface SpellTechniqueSnapshot {
+  id: string;
+  code: string;
+  kind: 'spells' | 'techniques';
+  tier: 'basic' | 'extra';
+  skillId?: string | null;
+  nameNl: string;
+  nameEn: string;
+  level: 1 | 2 | 3 | 4;
+  manaCost: number;
+  incantationPart1: string;
+  incantationPart2: string;
+  descriptionNl: string;
+  descriptionEn: string;
+  spellTypes: string[];
+  rangeDefId?: string | null;
+  rangeNl: string;
+  rangeEn: string;
+  durationDefId?: string | null;
+  durationNl: string;
+  durationEn: string;
+  category: RuleCategory;
+  version: string;
+  sectionRef?: string;
+  status: RuleStatus;
+  sortOrder: number;
+  tags: string[];
+}
+
 export interface ImbueSnapshot {
   id: string;
   code: string;
@@ -961,6 +991,7 @@ export interface CodexCanonSnapshot {
     craftingRecipes?: CraftingRecipeSnapshot[];
     skills?: SkillSnapshot[];
     spellDefinitions?: SpellDefinitionSnapshot[];
+    spellTechniques?: SpellTechniqueSnapshot[];
     imbues?: ImbueSnapshot[];
     lands?: LandSnapshot[];
     peoples?: PeopleSnapshot[];

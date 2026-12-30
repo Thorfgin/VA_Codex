@@ -47,6 +47,7 @@ import {
 } from '../src/data/larpData.js';
 import { MOCK_SKILLS, SKILL_DEFINITIONS } from '../src/data/skills.js';
 import { GENERAL_DEFINITIONS, SPELL_DEFINITIONS, SPELL_TYPES } from '../src/data/spellTypes.js';
+import { INITIAL_SPELL_TECHNIQUES } from '../src/data/spellTechniquesSeed.js';
 import { inferEntityType } from '../src/data/callsSignalsSeed.js';
 import {
   adminAuditLogsTable,
@@ -68,6 +69,7 @@ import {
   rulesetVersionsTable,
   skillsTable,
   spellDefinitionsTable,
+  spellTechniquesTable,
   userRolesTable,
   userSessionsTable,
   usersTable,
@@ -103,6 +105,7 @@ import {
   parseSignalMetaFromText,
   parseSkillMetaFromText,
   parseSpellDefinitionMetaFromText,
+  parseSpellTechniqueMetaFromText,
   resolveVersionId,
   setUserRoles,
   syncCraftingRecipeMaterials,
@@ -110,6 +113,7 @@ import {
   syncLandProduces,
   syncRecipeHerbs,
   syncSkillPrerequisites,
+  syncSpellTechniqueTypes,
   updateDomainStatus,
 } from './db/entities.js';
 import {
@@ -728,6 +732,7 @@ export function createApp() {
         combatCalls: COMBAT_CALLS,
         gameSignals: GAME_SIGNALS,
         spellDefinitions: fallbackSpellDefinitions,
+        spellTechniques: INITIAL_SPELL_TECHNIQUES,
         herbs: HERBS_DATA,
         alchemyRecipes: ALCHEMY_RECIPES,
         craftingMaterials: CRAFTING_MATERIALS,
@@ -821,6 +826,7 @@ export function createApp() {
         combatCalls: catalog.combatCalls,
         gameSignals: catalog.gameSignals,
         spellDefinitions: catalog.spellDefinitions,
+        spellTechniques: catalog.spellTechniques,
         herbs: catalog.herbs,
         alchemyRecipes: catalog.alchemyRecipes,
         craftingMaterials: catalog.craftingMaterials,
@@ -1195,6 +1201,8 @@ export function createApp() {
         ? 'sig'
         : entityType === 'spell_definition'
         ? 'spdef'
+        : entityType === 'spell_technique'
+        ? 'st'
         : entityType === 'herb'
         ? 'herb'
         : entityType === 'alchemy_recipe'
@@ -1427,6 +1435,78 @@ export function createApp() {
         createdAt: now,
         updatedAt: now,
       });
+    } else if (entityType === 'spell_technique') {
+      const parsed = parseSpellTechniqueMetaFromText(
+        code,
+        sectionRef,
+        tags,
+        titleNl,
+        titleEn,
+        contentNl,
+        contentEn
+      );
+      storedContentNl = parsed.descriptionNl;
+      storedContentEn = parsed.descriptionEn;
+      const [skillRows, defRows] = await Promise.all([
+        ctx.db.select({ id: skillsTable.id }).from(skillsTable),
+        ctx.db
+          .select({
+            id: spellDefinitionsTable.id,
+            name: spellDefinitionsTable.name,
+            nameEn: spellDefinitionsTable.nameEn,
+          })
+          .from(spellDefinitionsTable),
+      ]);
+      const validSkillIds = new Set(skillRows.map((s) => s.id));
+      const validDefIds = new Set(defRows.map((d) => d.id));
+      const defIdByName = new Map<string, string>();
+      for (const d of defRows) {
+        defIdByName.set(d.name.trim().toLowerCase(), d.id);
+        if (d.nameEn) defIdByName.set(d.nameEn.trim().toLowerCase(), d.id);
+      }
+      const safeSkillId =
+        parsed.skillId && validSkillIds.has(parsed.skillId) ? parsed.skillId : null;
+      const resolvedRangeDefId =
+        (parsed.rangeDefId && validDefIds.has(parsed.rangeDefId) ? parsed.rangeDefId : null) ??
+        (parsed.rangeNl ? defIdByName.get(parsed.rangeNl.trim().toLowerCase()) ?? null : null);
+      const resolvedDurationDefId =
+        (parsed.durationDefId && validDefIds.has(parsed.durationDefId)
+          ? parsed.durationDefId
+          : null) ??
+        (parsed.durationNl
+          ? defIdByName.get(parsed.durationNl.trim().toLowerCase()) ?? null
+          : null);
+      await ctx.db.insert(spellTechniquesTable).values({
+        id,
+        code,
+        kind: parsed.kind,
+        tier: parsed.tier,
+        skillId: safeSkillId,
+        nameNl: parsed.nameNl,
+        nameEn: parsed.nameEn,
+        level: parsed.level,
+        manaCost: parsed.manaCost,
+        incantationPart1: parsed.incantationPart1,
+        incantationPart2: parsed.incantationPart2,
+        descriptionNl: storedContentNl,
+        descriptionEn: storedContentEn,
+        rangeDefId: resolvedRangeDefId,
+        rangeNl: parsed.rangeNl,
+        rangeEn: parsed.rangeEn,
+        durationDefId: resolvedDurationDefId,
+        durationNl: parsed.durationNl,
+        durationEn: parsed.durationEn,
+        categorySlug: category,
+        versionId,
+        sectionRef,
+        status: 'Draft',
+        sortOrder: 999,
+        createdById: ctx.user.id,
+        updatedByName: ctx.user.name,
+        createdAt: now,
+        updatedAt: now,
+      });
+      await syncSpellTechniqueTypes(ctx.db, id, parsed.spellTypes, defIdByName);
     } else if (entityType === 'imbue') {
       const parsed = parseImbueMetaFromText(code, tags, titleNl, titleEn, contentNl, contentEn);
       if (parsed.isCustom && !canInspectCustomImbues(ctx.user, ctx.roleDefinitions)) {
@@ -1860,6 +1940,60 @@ export function createApp() {
           updatedByName: ctx.user.name,
         })
         .where(eq(spellDefinitionsTable.id, itemId));
+    } else if (entityType === 'spell_technique') {
+      const hasTypeLine = /^Type:\s*.+$/im.test(nextContentNl) || /^Type:\s*.+$/im.test(nextContentEn);
+      const parsed = parseSpellTechniqueMetaFromText(
+        target.code,
+        nextSectionRef,
+        nextTags,
+        nextTitleNl,
+        nextTitleEn,
+        nextContentNl,
+        nextContentEn,
+        {
+          kind: located.spellTechniqueRow?.kind,
+          tier: located.spellTechniqueRow?.tier,
+          skillId: located.spellTechniqueRow?.skillId,
+          level: located.spellTechniqueRow?.level,
+          manaCost: located.spellTechniqueRow?.manaCost,
+          incantationPart1: located.spellTechniqueRow?.incantationPart1,
+          incantationPart2: located.spellTechniqueRow?.incantationPart2,
+          spellTypes: hasTypeLine ? undefined : located.spellTypes,
+          rangeDefId: located.spellTechniqueRow?.rangeDefId,
+          rangeNl: located.spellTechniqueRow?.rangeNl,
+          rangeEn: located.spellTechniqueRow?.rangeEn,
+          durationDefId: located.spellTechniqueRow?.durationDefId,
+          durationNl: located.spellTechniqueRow?.durationNl,
+          durationEn: located.spellTechniqueRow?.durationEn,
+        }
+      );
+      await ctx.db
+        .update(spellTechniquesTable)
+        .set({
+          kind: parsed.kind,
+          tier: parsed.tier,
+          skillId: parsed.skillId,
+          nameNl: parsed.nameNl,
+          nameEn: parsed.nameEn,
+          level: parsed.level,
+          manaCost: parsed.manaCost,
+          incantationPart1: parsed.incantationPart1,
+          incantationPart2: parsed.incantationPart2,
+          descriptionNl: parsed.descriptionNl,
+          descriptionEn: parsed.descriptionEn,
+          rangeDefId: parsed.rangeDefId,
+          rangeNl: parsed.rangeNl,
+          rangeEn: parsed.rangeEn,
+          durationDefId: parsed.durationDefId,
+          durationNl: parsed.durationNl,
+          durationEn: parsed.durationEn,
+          categorySlug: nextCategory,
+          sectionRef: nextSectionRef,
+          updatedAt: now,
+          updatedByName: ctx.user.name,
+        })
+        .where(eq(spellTechniquesTable.id, itemId));
+      await syncSpellTechniqueTypes(ctx.db, itemId, parsed.spellTypes);
     } else if (entityType === 'imbue') {
       const parsed = parseImbueMetaFromText(
         target.code,
@@ -2569,6 +2703,19 @@ export function createApp() {
           updatedByName: ctx.user.name,
         })
         .where(eq(spellDefinitionsTable.id, targetRevRow.entityId));
+    } else if (entityType === 'spell_technique') {
+      await ctx.db
+        .update(spellTechniquesTable)
+        .set({
+          ...(snap.titleNl !== undefined ? { nameNl: snap.titleNl } : {}),
+          ...(snap.titleEn !== undefined ? { nameEn: snap.titleEn } : {}),
+          ...(snap.contentNl !== undefined ? { descriptionNl: snap.contentNl } : {}),
+          ...(snap.contentEn !== undefined ? { descriptionEn: snap.contentEn } : {}),
+          ...(snap.status !== undefined ? { status: snap.status } : {}),
+          updatedAt: now,
+          updatedByName: ctx.user.name,
+        })
+        .where(eq(spellTechniquesTable.id, targetRevRow.entityId));
     } else if (entityType === 'imbue') {
       await ctx.db
         .update(imbuesTable)

@@ -28,6 +28,7 @@ import {
 import { inferSpellDefinitionGroup } from '../data/spellDefinitionsSeed';
 import {
   MOCK_SPELL_TECHNIQUES,
+  SpellTechniqueEntry,
   buildSpellTechniqueCode,
   formatSpellTechniqueBaseline,
 } from '../components/SpellsTechniquesSection';
@@ -44,6 +45,7 @@ import { SKILL_POINTS_SEED_ITEMS } from '../data/skillPoints';
 export interface ProposalBaselineDomainData {
   skills?: SkillEntry[];
   spellDefinitions?: SpellTypeEntry[];
+  spellTechniques?: SpellTechniqueEntry[];
   imbues?: ImbueInscription[];
 }
 
@@ -498,11 +500,15 @@ export function resolveProposalBaseline(
     (baseCode.startsWith('VA-SPL-') && !baseCode.startsWith('VA-SPL-NEW-')) ||
     (baseCode.startsWith('VA-TEC-') && !baseCode.startsWith('VA-TEC-NEW-'))
   ) {
+    const spellTechsPool =
+      domainData?.spellTechniques && domainData.spellTechniques.length > 0
+        ? domainData.spellTechniques
+        : MOCK_SPELL_TECHNIQUES;
     const entry =
-      MOCK_SPELL_TECHNIQUES.find(
+      spellTechsPool.find(
         (st) => buildSpellTechniqueCode(st.nameNl, st.kind, false) === baseCode
       ) ??
-      MOCK_SPELL_TECHNIQUES.find((st) =>
+      spellTechsPool.find((st) =>
         item.tags.some((t) => t.toLowerCase() === st.nameNl.toLowerCase())
       ) ??
       null;

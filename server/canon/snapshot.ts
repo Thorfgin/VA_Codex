@@ -31,6 +31,7 @@ import {
   RulesetVersion,
   SkillSnapshot,
   SpellDefinitionSnapshot,
+  SpellTechniqueSnapshot,
   User,
 } from '../../src/types.js';
 import {
@@ -52,6 +53,7 @@ import {
   rulesetVersionsTable,
   skillsTable,
   spellDefinitionsTable,
+  spellTechniquesTable,
 } from '../../src/db/schema.js';
 import {
   inferEntityType,
@@ -65,6 +67,13 @@ import {
   splitSkillName,
 } from '../../src/data/skills.js';
 import type { SpellDefinitionGroup } from '../../src/data/spellTypes.js';
+import {
+  AbilityKind,
+  AbilityLevel,
+  AbilityTier,
+  inferSpellTechniqueKind,
+  inferSpellTechniqueTier,
+} from '../../src/data/spellTechniquesSeed.js';
 import type { CodexDatabase } from '../db/client.js';
 import {
   formatDateOnly,
@@ -80,12 +89,14 @@ import {
   parseSignalMetaFromText,
   parseSkillMetaFromText,
   parseSpellDefinitionMetaFromText,
+  parseSpellTechniqueMetaFromText,
   resolveVersionId,
   syncCraftingRecipeMaterials,
   syncEntityTags,
   syncLandProduces,
   syncRecipeHerbs,
   syncSkillPrerequisites,
+  syncSpellTechniqueTypes,
 } from '../db/entities.js';
 
 const MAX_ITEMS = 5000;
@@ -300,6 +311,37 @@ export async function buildCanonSnapshot(
       tags: catalog.tagsByEntity.get(`spell_definition::${d.id}`) ?? [],
     }));
 
+  const spellTechniques: SpellTechniqueSnapshot[] = catalog.rawSpellTechniques
+    .filter((st) => filterStatus(st.status))
+    .map((st) => ({
+      id: st.id,
+      code: st.code,
+      kind: st.kind,
+      tier: st.tier,
+      skillId: st.skillId ?? null,
+      nameNl: st.nameNl,
+      nameEn: st.nameEn,
+      level: st.level,
+      manaCost: st.manaCost,
+      incantationPart1: st.incantationPart1,
+      incantationPart2: st.incantationPart2,
+      descriptionNl: st.descriptionNl,
+      descriptionEn: st.descriptionEn,
+      spellTypes: catalog.spellTechniqueTypesById.get(st.id) ?? [],
+      rangeDefId: st.rangeDefId ?? null,
+      rangeNl: st.rangeNl,
+      rangeEn: st.rangeEn,
+      durationDefId: st.durationDefId ?? null,
+      durationNl: st.durationNl,
+      durationEn: st.durationEn,
+      category: st.categorySlug as RuleCategory,
+      version: catalog.versionLabelById.get(st.versionId) ?? st.versionId,
+      sectionRef: st.sectionRef ?? undefined,
+      status: st.status,
+      sortOrder: st.sortOrder,
+      tags: catalog.tagsByEntity.get(`spell_technique::${st.id}`) ?? [],
+    }));
+
   const imbues: ImbueSnapshot[] = catalog.rawImbues
     .filter((i) => filterStatus(i.status))
     .map((i) => ({
@@ -406,6 +448,7 @@ export async function buildCanonSnapshot(
       craftingRecipes,
       skills,
       spellDefinitions,
+      spellTechniques,
       imbues,
       lands,
       peoples,
@@ -443,6 +486,7 @@ export function validateCanonSnapshotPayload(
   const rawCraftingRecipes = Array.isArray(data['craftingRecipes']) ? data['craftingRecipes'] : [];
   const rawSkills = Array.isArray(data['skills']) ? data['skills'] : [];
   const rawSpellDefinitions = Array.isArray(data['spellDefinitions']) ? data['spellDefinitions'] : [];
+  const rawSpellTechniques = Array.isArray(data['spellTechniques']) ? data['spellTechniques'] : [];
   const rawImbues = Array.isArray(data['imbues']) ? data['imbues'] : [];
   const rawLands = Array.isArray(data['lands']) ? data['lands'] : [];
   const rawPeoples = Array.isArray(data['peoples']) ? data['peoples'] : [];
@@ -460,6 +504,7 @@ export function validateCanonSnapshotPayload(
       rawCraftingRecipes.length +
       rawSkills.length +
       rawSpellDefinitions.length +
+      rawSpellTechniques.length +
       rawImbues.length +
       rawLands.length +
       rawPeoples.length >
@@ -963,6 +1008,67 @@ export function validateCanonSnapshotPayload(
     });
   }
 
+  const spellTechniques: SpellTechniqueSnapshot[] = [];
+  for (const entry of rawSpellTechniques) {
+    if (!entry || typeof entry !== 'object') continue;
+    const st = entry as Record<string, unknown>;
+    const id = asNonEmptyString(st['id']);
+    const code = asNonEmptyString(st['code']);
+    const nameNl = asNonEmptyString(st['nameNl']);
+    const category = (st['category'] ?? 'Spreuken & Technieken') as RuleCategory;
+    if (!id || !code || !nameNl || !ALL_RULE_CATEGORIES.includes(category)) continue;
+    const kindRaw = st['kind'];
+    const kind: AbilityKind =
+      kindRaw === 'spells' || kindRaw === 'techniques'
+        ? kindRaw
+        : inferSpellTechniqueKind(code, asNonEmptyString(st['sectionRef']));
+    const lvlRaw = typeof st['level'] === 'number' && Number.isFinite(st['level']) ? Math.round(st['level']) : 1;
+    const level: AbilityLevel = (lvlRaw >= 1 && lvlRaw <= 4 ? lvlRaw : 1) as AbilityLevel;
+    const tierRaw = st['tier'];
+    const tags = asStringArray(st['tags']);
+    const tier: AbilityTier =
+      tierRaw === 'basic' || tierRaw === 'extra'
+        ? tierRaw
+        : inferSpellTechniqueTier(asNonEmptyString(st['sectionRef']), tags, level);
+    const manaRaw =
+      typeof st['manaCost'] === 'number' && Number.isFinite(st['manaCost']) && st['manaCost'] >= 0
+        ? Math.floor(st['manaCost'])
+        : level === 4
+        ? 5
+        : level;
+    spellTechniques.push({
+      id,
+      code,
+      kind,
+      tier,
+      skillId: asNonEmptyString(st['skillId']) || null,
+      nameNl,
+      nameEn: asNonEmptyString(st['nameEn']) || nameNl,
+      level,
+      manaCost: manaRaw,
+      incantationPart1: typeof st['incantationPart1'] === 'string' ? st['incantationPart1'] : '',
+      incantationPart2: typeof st['incantationPart2'] === 'string' ? st['incantationPart2'] : '',
+      descriptionNl: typeof st['descriptionNl'] === 'string' ? st['descriptionNl'] : '',
+      descriptionEn: typeof st['descriptionEn'] === 'string' ? st['descriptionEn'] : '',
+      spellTypes: asStringArray(st['spellTypes']),
+      rangeDefId: asNonEmptyString(st['rangeDefId']) || null,
+      rangeNl: typeof st['rangeNl'] === 'string' ? st['rangeNl'] : '',
+      rangeEn: typeof st['rangeEn'] === 'string' ? st['rangeEn'] : '',
+      durationDefId: asNonEmptyString(st['durationDefId']) || null,
+      durationNl: typeof st['durationNl'] === 'string' ? st['durationNl'] : '',
+      durationEn: typeof st['durationEn'] === 'string' ? st['durationEn'] : '',
+      category,
+      version: asNonEmptyString(st['version'], 'V06') || 'V06',
+      sectionRef: asNonEmptyString(st['sectionRef']) || undefined,
+      status: ALL_RULE_STATUSES.includes(st['status'] as RuleStatus)
+        ? (st['status'] as RuleStatus)
+        : 'Draft',
+      sortOrder:
+        typeof st['sortOrder'] === 'number' && Number.isFinite(st['sortOrder']) ? st['sortOrder'] : 0,
+      tags,
+    });
+  }
+
   const imbues: ImbueSnapshot[] = [];
   for (const entry of rawImbues) {
     if (!entry || typeof entry !== 'object') continue;
@@ -1079,6 +1185,7 @@ export function validateCanonSnapshotPayload(
         ...(craftingRecipes.length > 0 ? { craftingRecipes } : {}),
         ...(skills.length > 0 ? { skills } : {}),
         ...(spellDefinitions.length > 0 ? { spellDefinitions } : {}),
+        ...(spellTechniques.length > 0 ? { spellTechniques } : {}),
         ...(imbues.length > 0 ? { imbues } : {}),
         ...(lands.length > 0 ? { lands } : {}),
         ...(peoples.length > 0 ? { peoples } : {}),
@@ -1178,6 +1285,13 @@ export async function applyCanonSnapshot(
       d,
     ])
   );
+  const spellTechById = new Map(catalog.rawSpellTechniques.map((st) => [st.id, st]));
+  const spellTechByKey = new Map(
+    catalog.rawSpellTechniques.map((st) => [
+      codeVersionKey(st.code, catalog.versionLabelById.get(st.versionId) ?? st.versionId),
+      st,
+    ])
+  );
   const imbueById = new Map(catalog.rawImbues.map((i) => [i.id, i]));
   const imbueByKey = new Map(
     catalog.rawImbues.map((i) => [
@@ -1215,6 +1329,9 @@ export async function applyCanonSnapshot(
   const incomingSkills: SkillSnapshot[] = [...(snapshot.data.skills ?? [])];
   const incomingSpellDefs: SpellDefinitionSnapshot[] = [
     ...(snapshot.data.spellDefinitions ?? []),
+  ];
+  const incomingSpellTechs: SpellTechniqueSnapshot[] = [
+    ...(snapshot.data.spellTechniques ?? []),
   ];
   const incomingImbues: ImbueSnapshot[] = [...(snapshot.data.imbues ?? [])];
   const incomingLands: LandSnapshot[] = [...(snapshot.data.lands ?? [])];
@@ -1411,6 +1528,44 @@ export async function applyCanonSnapshot(
         sortOrder: 0,
         tags: item.tags,
       });
+    } else if (et === 'spell_technique') {
+      const parsed = parseSpellTechniqueMetaFromText(
+        item.code,
+        item.sourceBook,
+        item.tags,
+        item.titleNl,
+        item.titleEn,
+        item.contentNl,
+        item.contentEn
+      );
+      incomingSpellTechs.push({
+        id: item.id,
+        code: item.code,
+        kind: parsed.kind,
+        tier: parsed.tier,
+        skillId: parsed.skillId,
+        nameNl: parsed.nameNl,
+        nameEn: parsed.nameEn,
+        level: parsed.level,
+        manaCost: parsed.manaCost,
+        incantationPart1: parsed.incantationPart1,
+        incantationPart2: parsed.incantationPart2,
+        descriptionNl: parsed.descriptionNl,
+        descriptionEn: parsed.descriptionEn,
+        spellTypes: parsed.spellTypes,
+        rangeDefId: parsed.rangeDefId,
+        rangeNl: parsed.rangeNl,
+        rangeEn: parsed.rangeEn,
+        durationDefId: parsed.durationDefId,
+        durationNl: parsed.durationNl,
+        durationEn: parsed.durationEn,
+        category: item.category,
+        version: item.version,
+        sectionRef: item.sourceBook,
+        status: 'Draft',
+        sortOrder: 0,
+        tags: item.tags,
+      });
     } else if (et === 'imbue') {
       const parsed = parseImbueMetaFromText(
         item.code,
@@ -1568,6 +1723,13 @@ export async function applyCanonSnapshot(
   for (const sd of incomingSpellDefs) {
     const match =
       spellDefById.get(sd.id) ?? spellDefByKey.get(codeVersionKey(sd.code, sd.version));
+    if (!match) summary.itemsAdded += 1;
+    else if (mode === 'upsert') summary.itemsUpdated += 1;
+    else summary.itemsSkipped += 1;
+  }
+  for (const st of incomingSpellTechs) {
+    const match =
+      spellTechById.get(st.id) ?? spellTechByKey.get(codeVersionKey(st.code, st.version));
     if (!match) summary.itemsAdded += 1;
     else if (mode === 'upsert') summary.itemsUpdated += 1;
     else summary.itemsSkipped += 1;
@@ -2414,6 +2576,139 @@ export async function applyCanonSnapshot(
             status: match.status,
           }
         );
+      }
+    }
+
+    // Apply Spell & Technique Entries (always land as Draft)
+    if (incomingSpellTechs.length > 0) {
+      const [allSkillRows, allDefRows] = await Promise.all([
+        tx.select({ id: skillsTable.id }).from(skillsTable),
+        tx
+          .select({
+            id: spellDefinitionsTable.id,
+            name: spellDefinitionsTable.name,
+            nameEn: spellDefinitionsTable.nameEn,
+          })
+          .from(spellDefinitionsTable),
+      ]);
+      const validSkillIds = new Set(allSkillRows.map((s) => s.id));
+      const validDefIds = new Set(allDefRows.map((d) => d.id));
+      const defIdByName = new Map<string, string>();
+      for (const d of allDefRows) {
+        defIdByName.set(d.name.trim().toLowerCase(), d.id);
+        if (d.nameEn) defIdByName.set(d.nameEn.trim().toLowerCase(), d.id);
+      }
+      for (const st of incomingSpellTechs) {
+        const match =
+          spellTechById.get(st.id) ?? spellTechByKey.get(codeVersionKey(st.code, st.version));
+        const versionId = await resolveVersionId(tx, st.version);
+        const safeSkillId = st.skillId && validSkillIds.has(st.skillId) ? st.skillId : null;
+        const resolvedRangeDefId =
+          (st.rangeDefId && validDefIds.has(st.rangeDefId) ? st.rangeDefId : null) ??
+          (st.rangeNl ? defIdByName.get(st.rangeNl.trim().toLowerCase()) ?? null : null);
+        const resolvedDurationDefId =
+          (st.durationDefId && validDefIds.has(st.durationDefId) ? st.durationDefId : null) ??
+          (st.durationNl ? defIdByName.get(st.durationNl.trim().toLowerCase()) ?? null : null);
+        if (!match) {
+          await tx
+            .insert(spellTechniquesTable)
+            .values({
+              id: st.id,
+              code: st.code,
+              kind: st.kind,
+              tier: st.tier,
+              skillId: safeSkillId,
+              nameNl: st.nameNl,
+              nameEn: st.nameEn,
+              level: st.level,
+              manaCost: st.manaCost,
+              incantationPart1: st.incantationPart1,
+              incantationPart2: st.incantationPart2,
+              descriptionNl: st.descriptionNl,
+              descriptionEn: st.descriptionEn,
+              rangeDefId: resolvedRangeDefId,
+              rangeNl: st.rangeNl,
+              rangeEn: st.rangeEn,
+              durationDefId: resolvedDurationDefId,
+              durationNl: st.durationNl,
+              durationEn: st.durationEn,
+              categorySlug: st.category,
+              versionId,
+              sectionRef: st.sectionRef ?? null,
+              status: 'Draft',
+              sortOrder: st.sortOrder,
+              importBatchId,
+              createdById: actor.id,
+              updatedByName: actor.name,
+            })
+            .onConflictDoNothing();
+          await syncSpellTechniqueTypes(tx, st.id, st.spellTypes, defIdByName);
+          await syncEntityTags(tx, 'spell_technique', st.id, st.tags);
+          await recordRev(
+            'spell_technique',
+            st.id,
+            st.code,
+            st.nameNl,
+            versionId,
+            st.version,
+            false,
+            null,
+            st.descriptionNl,
+            null
+          );
+        } else if (mode === 'upsert') {
+          await tx
+            .update(spellTechniquesTable)
+            .set({
+              code: st.code,
+              kind: st.kind,
+              tier: st.tier,
+              skillId: safeSkillId,
+              nameNl: st.nameNl,
+              nameEn: st.nameEn,
+              level: st.level,
+              manaCost: st.manaCost,
+              incantationPart1: st.incantationPart1,
+              incantationPart2: st.incantationPart2,
+              descriptionNl: st.descriptionNl,
+              descriptionEn: st.descriptionEn,
+              rangeDefId: resolvedRangeDefId,
+              rangeNl: st.rangeNl,
+              rangeEn: st.rangeEn,
+              durationDefId: resolvedDurationDefId,
+              durationNl: st.durationNl,
+              durationEn: st.durationEn,
+              categorySlug: st.category,
+              versionId,
+              sectionRef: st.sectionRef ?? match.sectionRef,
+              status: 'Draft',
+              sortOrder: st.sortOrder,
+              importBatchId,
+              updatedByName: actor.name,
+              updatedAt: new Date(),
+            })
+            .where(eq(spellTechniquesTable.id, match.id));
+          await syncSpellTechniqueTypes(tx, match.id, st.spellTypes, defIdByName);
+          await syncEntityTags(tx, 'spell_technique', match.id, st.tags);
+          await recordRev(
+            'spell_technique',
+            match.id,
+            st.code,
+            st.nameNl,
+            versionId,
+            st.version,
+            true,
+            match.descriptionNl,
+            st.descriptionNl,
+            {
+              titleNl: match.nameNl,
+              titleEn: match.nameEn || match.nameNl,
+              contentNl: match.descriptionNl,
+              contentEn: match.descriptionEn,
+              status: match.status,
+            }
+          );
+        }
       }
     }
 

@@ -122,6 +122,7 @@ interface SkillsSectionProps {
   inspectableItems: RulesetItem[];
   skills?: SkillEntry[];
   spellDefinitions?: SpellTypeEntry[];
+  spellTechniques?: SpellTechniqueEntry[];
   alchemyRecipes?: AlchemyRecipe[];
   craftingMaterials?: CraftingMaterial[];
   craftingRecipes?: MundaneCraftRecipe[];
@@ -146,6 +147,7 @@ export const SkillsSection: React.FC<SkillsSectionProps> = ({
   inspectableItems,
   skills = MOCK_SKILLS,
   spellDefinitions,
+  spellTechniques = MOCK_SPELL_TECHNIQUES,
   alchemyRecipes = ALCHEMY_RECIPES,
   craftingMaterials = CRAFTING_MATERIALS,
   craftingRecipes = MUNDANE_CRAFT_RECIPES,
@@ -305,7 +307,7 @@ export const SkillsSection: React.FC<SkillsSectionProps> = ({
   const linkedAbilitiesMap = new Map(
     entries.map((skill) => [
       skill.id,
-      MOCK_SPELL_TECHNIQUES.filter((entry) => entry.skillId === skill.id),
+      spellTechniques.filter((entry) => entry.skillId === skill.id),
     ])
   );
   const linkedRecipesMap = new Map(
@@ -626,7 +628,7 @@ export const SkillsSection: React.FC<SkillsSectionProps> = ({
     ? entries.find((skill) => skill.id === selectedSkillId) ?? null
     : null;
   const selectedLinkedAbilities = selectedSkill
-    ? MOCK_SPELL_TECHNIQUES.filter((entry) => entry.skillId === selectedSkill.id)
+    ? spellTechniques.filter((entry) => entry.skillId === selectedSkill.id)
     : [];
   const selectedLinkedRecipes = selectedSkill
     ? alchemyRecipes.filter((rec) => rec.skillId === selectedSkill.id)
@@ -641,7 +643,7 @@ export const SkillsSection: React.FC<SkillsSectionProps> = ({
     ? proposalMap.get(selectedSkill.id) ?? null
     : null;
   const linkedAbility = linkedAbilityId
-    ? MOCK_SPELL_TECHNIQUES.find((entry) => entry.id === linkedAbilityId) ?? null
+    ? spellTechniques.find((entry) => entry.id === linkedAbilityId) ?? null
     : null;
   const linkedRecipe = linkedRecipeId
     ? alchemyRecipes.find((rec) => rec.id === linkedRecipeId) ?? null

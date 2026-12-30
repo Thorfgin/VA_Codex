@@ -38,6 +38,7 @@ const VALID_ENTITY_TYPES: readonly DomainEntityType[] = [
   'combat_call',
   'game_signal',
   'spell_definition',
+  'spell_technique',
   'herb',
   'alchemy_recipe',
   'crafting_material',
@@ -256,6 +257,36 @@ export const UNIFIED_ITEMS_CTE = `
       name AS default_tie,
       FALSE AS is_custom_imbue
     FROM spell_definitions
+    UNION ALL
+    SELECT
+      id,
+      code,
+      name_nl AS title_nl,
+      COALESCE(NULLIF(name_en, ''), name_nl) AS title_en,
+      description_nl AS content_nl,
+      description_en AS content_en,
+      category_slug,
+      'spell_technique'::text AS entity_type,
+      13 AS kind_rank,
+      COALESCE(
+        NULLIF(section_ref, ''),
+        CASE
+          WHEN kind = 'techniques' AND tier = 'extra' THEN 'Extra Technieken V06'
+          WHEN kind = 'techniques' THEN 'Basis Technieken V06'
+          WHEN tier = 'extra' THEN 'Extra Spreuken V06'
+          ELSE 'Basis Spreuken V06'
+        END
+      ) AS source_book,
+      import_batch_id,
+      version_id,
+      status,
+      sort_order,
+      created_by_id,
+      updated_by_name,
+      updated_at,
+      name_nl AS default_tie,
+      FALSE AS is_custom_imbue
+    FROM spell_techniques
     UNION ALL
     SELECT
       id,
@@ -772,6 +803,36 @@ export async function queryPaginatedWorkbenchItems(
       FROM spell_definitions sd
       UNION ALL
       SELECT
+        st.id,
+        st.code,
+        st.name_nl AS title_nl,
+        COALESCE(NULLIF(st.name_en, ''), st.name_nl) AS title_en,
+        st.description_nl AS content_nl,
+        st.description_en AS content_en,
+        st.category_slug,
+        'spell_technique'::text AS entity_type,
+        13 AS kind_rank,
+        COALESCE(
+          NULLIF(st.section_ref, ''),
+          CASE
+            WHEN st.kind = 'techniques' AND st.tier = 'extra' THEN 'Extra Technieken V06'
+            WHEN st.kind = 'techniques' THEN 'Basis Technieken V06'
+            WHEN st.tier = 'extra' THEN 'Extra Spreuken V06'
+            ELSE 'Basis Spreuken V06'
+          END
+        ) AS source_book,
+        st.import_batch_id,
+        st.version_id,
+        st.status,
+        st.sort_order,
+        st.created_by_id,
+        st.updated_by_name,
+        st.updated_at,
+        st.name_nl AS default_tie,
+        FALSE AS is_custom_imbue
+      FROM spell_techniques st
+      UNION ALL
+      SELECT
         im.id,
         im.code,
         im.name AS title_nl,
@@ -878,6 +939,8 @@ export async function queryPaginatedWorkbenchItems(
       SELECT id, code, 'skill'::text AS entity_type, version_id, status, created_by_id, updated_by_name, FALSE AS is_custom_imbue FROM skills
       UNION ALL
       SELECT id, code, 'spell_definition'::text AS entity_type, version_id, status, created_by_id, updated_by_name, FALSE AS is_custom_imbue FROM spell_definitions
+      UNION ALL
+      SELECT id, code, 'spell_technique'::text AS entity_type, version_id, status, created_by_id, updated_by_name, FALSE AS is_custom_imbue FROM spell_techniques
       UNION ALL
       SELECT id, code, 'imbue'::text AS entity_type, version_id, status, created_by_id, updated_by_name, is_custom AS is_custom_imbue FROM imbues
       UNION ALL

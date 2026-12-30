@@ -126,6 +126,7 @@ export function inferEntityType(
   | 'combat_call'
   | 'game_signal'
   | 'spell_definition'
+  | 'spell_technique'
   | 'herb'
   | 'alchemy_recipe'
   | 'crafting_material'
@@ -137,6 +138,7 @@ export function inferEntityType(
   if (explicitKind === 'combat_call') return 'combat_call';
   if (explicitKind === 'game_signal') return 'game_signal';
   if (explicitKind === 'spell_definition') return 'spell_definition';
+  if (explicitKind === 'spell_technique') return 'spell_technique';
   if (explicitKind === 'herb') return 'herb';
   if (explicitKind === 'alchemy_recipe') return 'alchemy_recipe';
   if (explicitKind === 'crafting_material') return 'crafting_material';
@@ -156,6 +158,17 @@ export function inferEntityType(
     !upper.endsWith('-DEL')
   ) {
     return 'spell_definition';
+  }
+  // Keep canonical numeric spell rules (e.g. VA-SPL-01, VA-SPL-02) in rules
+  if (
+    upper.startsWith('VA-SPL-') &&
+    !upper.endsWith('-DEL') &&
+    !/^VA-SPL-\d+$/.test(upper)
+  ) {
+    return 'spell_technique';
+  }
+  if (upper.startsWith('VA-TEC-') && !upper.endsWith('-DEL')) {
+    return 'spell_technique';
   }
   if (upper.startsWith('VA-HERB-') && !upper.endsWith('-DEL')) return 'herb';
   if (upper.startsWith('VA-MAT-') && !upper.endsWith('-DEL')) return 'crafting_material';

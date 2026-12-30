@@ -24,6 +24,11 @@ import type {
 } from '../types.js';
 import type { SkillCategoryType, SkillLevel } from '../data/skills.js';
 import type { SpellDefinitionGroup } from '../data/spellTypes.js';
+import type {
+  AbilityKind,
+  AbilityLevel,
+  AbilityTier,
+} from '../data/spellTechniquesSeed.js';
 
 // ---------------------------------------------------------------------------
 // 1. Reference & Edition Tables
@@ -445,6 +450,65 @@ export const spellDefinitionsTable = pgTable('spell_definitions', {
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 });
 
+export const spellTechniquesTable = pgTable('spell_techniques', {
+  id: text('id').primaryKey(),
+  code: text('code').notNull(),
+  kind: text('kind').$type<AbilityKind>().notNull().default('spells'),
+  tier: text('tier').$type<AbilityTier>().notNull().default('basic'),
+  skillId: text('skill_id').references(() => skillsTable.id, { onDelete: 'set null' }),
+  nameNl: text('name_nl').notNull(),
+  nameEn: text('name_en').notNull().default(''),
+  level: integer('level').$type<AbilityLevel>().notNull().default(1),
+  manaCost: integer('mana_cost').notNull().default(1),
+  incantationPart1: text('incantation_part1').notNull().default(''),
+  incantationPart2: text('incantation_part2').notNull().default(''),
+  descriptionNl: text('description_nl').notNull().default(''),
+  descriptionEn: text('description_en').notNull().default(''),
+  rangeDefId: text('range_def_id').references(() => spellDefinitionsTable.id, {
+    onDelete: 'set null',
+  }),
+  rangeNl: text('range_nl').notNull().default(''),
+  rangeEn: text('range_en').notNull().default(''),
+  durationDefId: text('duration_def_id').references(() => spellDefinitionsTable.id, {
+    onDelete: 'set null',
+  }),
+  durationNl: text('duration_nl').notNull().default(''),
+  durationEn: text('duration_en').notNull().default(''),
+  categorySlug: text('category_slug')
+    .notNull()
+    .references(() => ruleCategoriesTable.slug, { onDelete: 'restrict' }),
+  versionId: text('version_id')
+    .notNull()
+    .references(() => rulesetVersionsTable.id, { onDelete: 'restrict' }),
+  sectionRef: text('section_ref'),
+  status: text('status').$type<RuleStatus>().notNull().default('Draft'),
+  sortOrder: integer('sort_order').notNull().default(0),
+  importBatchId: text('import_batch_id').references(() => importBatchesTable.id, {
+    onDelete: 'set null',
+  }),
+  createdById: text('created_by_id').references(() => usersTable.id, {
+    onDelete: 'set null',
+  }),
+  updatedByName: text('updated_by_name').notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const spellTechniqueTypesTable = pgTable(
+  'spell_technique_types',
+  {
+    spellTechniqueId: text('spell_technique_id')
+      .notNull()
+      .references(() => spellTechniquesTable.id, { onDelete: 'cascade' }),
+    typeName: text('type_name').notNull(),
+    definitionId: text('definition_id').references(() => spellDefinitionsTable.id, {
+      onDelete: 'set null',
+    }),
+    sortOrder: integer('sort_order').notNull().default(0),
+  },
+  (table) => [primaryKey({ columns: [table.spellTechniqueId, table.typeName] })]
+);
+
 export const imbuesTable = pgTable('imbues', {
   id: text('id').primaryKey(),
   code: text('code').notNull(),
@@ -556,6 +620,7 @@ export type DomainEntityType =
   | 'combat_call'
   | 'game_signal'
   | 'spell_definition'
+  | 'spell_technique'
   | 'herb'
   | 'alchemy_recipe'
   | 'crafting_material'

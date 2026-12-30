@@ -45,6 +45,10 @@ import {
 } from './data/larpData';
 import { MOCK_SKILLS, SkillEntry } from './data/skills';
 import { buildSpellDefinitionSeeds } from './data/spellDefinitionsSeed';
+import {
+  INITIAL_SPELL_TECHNIQUES,
+  SpellTechniqueEntry,
+} from './data/spellTechniquesSeed';
 import type { SpellTypeEntry } from './data/spellTypes';
 import { NavTab, Navbar } from './components/Navbar';
 import { DashboardView } from './components/DashboardView';
@@ -87,6 +91,7 @@ interface AppState {
   craftingRecipes: MundaneCraftRecipe[];
   skills: SkillEntry[];
   spellDefinitions: SpellTypeEntry[];
+  spellTechniques: SpellTechniqueEntry[];
   imbues: ImbueInscription[];
   lands: LandInfo[];
   peoples: PeopleInfo[];
@@ -135,6 +140,7 @@ function createInitialState(): AppState {
     craftingRecipes: MUNDANE_CRAFT_RECIPES,
     skills: MOCK_SKILLS,
     spellDefinitions: DEFAULT_SPELL_DEFINITION_ENTRIES,
+    spellTechniques: INITIAL_SPELL_TECHNIQUES,
     imbues: IMBUE_INSCRIPTIONS,
     lands: INITIAL_LANDS,
     peoples: INITIAL_PEOPLES,
@@ -305,6 +311,9 @@ export default function App() {
         spellDefinitions: Array.isArray(data.spellDefinitions)
           ? data.spellDefinitions
           : DEFAULT_SPELL_DEFINITION_ENTRIES,
+        spellTechniques: Array.isArray(data.spellTechniques)
+          ? data.spellTechniques
+          : INITIAL_SPELL_TECHNIQUES,
         imbues: Array.isArray(data.imbues) ? data.imbues : IMBUE_INSCRIPTIONS,
         lands: Array.isArray(data.lands) ? data.lands : INITIAL_LANDS,
         peoples: Array.isArray(data.peoples) ? data.peoples : INITIAL_PEOPLES,
@@ -738,6 +747,7 @@ export default function App() {
       ? resolveProposalBaseline(newItem, state.items, state.revisions, {
           skills: state.skills,
           spellDefinitions: state.spellDefinitions,
+          spellTechniques: state.spellTechniques,
           imbues: state.imbues,
         })
       : null;
@@ -1347,6 +1357,7 @@ export default function App() {
                 craftingRecipes={state.craftingRecipes}
                 skills={state.skills}
                 spellDefinitions={state.spellDefinitions}
+                spellTechniques={state.spellTechniques}
                 imbues={state.imbues}
                 lands={state.lands}
                 peoples={state.peoples}
@@ -1378,6 +1389,7 @@ export default function App() {
                   domainData={{
                     skills: state.skills,
                     spellDefinitions: state.spellDefinitions,
+                    spellTechniques: state.spellTechniques,
                     imbues: state.imbues,
                   }}
                   onCreateItem={handleCreateItem}
@@ -1406,6 +1418,7 @@ export default function App() {
                   domainData={{
                     skills: state.skills,
                     spellDefinitions: state.spellDefinitions,
+                    spellTechniques: state.spellTechniques,
                     imbues: state.imbues,
                   }}
                   onRevertRevision={handleRevertRevision}

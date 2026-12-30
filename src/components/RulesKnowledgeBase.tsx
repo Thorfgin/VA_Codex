@@ -59,7 +59,10 @@ import {
   buildSkillDefinitionCode,
   getAlchemySkillId,
 } from '../data/skills';
-import { MOCK_SPELL_TECHNIQUES } from './SpellsTechniquesSection';
+import {
+  MOCK_SPELL_TECHNIQUES,
+  SpellTechniqueEntry,
+} from './SpellsTechniquesSection';
 import {
   MaterialDetailModal,
   MundaneRecipeDetailModal,
@@ -162,6 +165,7 @@ interface RulesKnowledgeBaseProps {
   craftingRecipes?: MundaneCraftRecipe[];
   skills?: SkillEntry[];
   spellDefinitions?: SpellTypeEntry[];
+  spellTechniques?: SpellTechniqueEntry[];
   imbues?: ImbueInscription[];
   lands?: LandInfo[];
   peoples?: PeopleInfo[];
@@ -734,6 +738,7 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
   craftingRecipes = MUNDANE_CRAFT_RECIPES,
   skills = MOCK_SKILLS,
   spellDefinitions,
+  spellTechniques = MOCK_SPELL_TECHNIQUES,
   imbues,
   lands = INITIAL_LANDS,
   peoples = INITIAL_PEOPLES,
@@ -1599,6 +1604,7 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
         ? resolveProposalBaseline(selectedRule, items, revisions, {
             skills,
             spellDefinitions: allSpellDefinitions,
+            spellTechniques,
             imbues: [...standardImbues, ...customImbues],
           })
         : null,
@@ -1608,6 +1614,7 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
       revisions,
       skills,
       allSpellDefinitions,
+      spellTechniques,
       standardImbues,
       customImbues,
     ]
@@ -3037,6 +3044,7 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
           inspectableItems={inspectableItems}
           skills={skills}
           spellDefinitions={spellDefsEntries}
+          spellTechniques={spellTechniques}
           alchemyRecipes={alchemyRecipes}
           craftingMaterials={craftingMaterials}
           craftingRecipes={craftingRecipes}
@@ -3052,6 +3060,7 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
           inspectableItems={inspectableItems}
           skills={skills}
           spellDefinitions={spellDefsEntries}
+          spellTechniques={spellTechniques}
           alchemyRecipes={alchemyRecipes}
           craftingMaterials={craftingMaterials}
           craftingRecipes={craftingRecipes}
@@ -3865,6 +3874,7 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
           inspectableItems={inspectableItems}
           skills={skills}
           spellDefinitions={spellDefsEntries}
+          spellTechniques={spellTechniques}
           onCreateItem={onCreateItem}
           onOpenProposal={(ruleId) => setSelectedRuleId(ruleId)}
         />
@@ -3878,6 +3888,7 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
           inspectableItems={inspectableItems}
           skills={skills}
           spellDefinitions={spellDefsEntries}
+          spellTechniques={spellTechniques}
           onCreateItem={onCreateItem}
           onOpenProposal={(ruleId) => setSelectedRuleId(ruleId)}
         />
@@ -3891,6 +3902,7 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
           inspectableItems={inspectableItems}
           skills={skills}
           spellDefinitions={spellDefsEntries}
+          spellTechniques={spellTechniques}
           onCreateItem={onCreateItem}
           onOpenProposal={(ruleId) => setSelectedRuleId(ruleId)}
         />
@@ -3904,6 +3916,7 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
           inspectableItems={inspectableItems}
           skills={skills}
           spellDefinitions={spellDefsEntries}
+          spellTechniques={spellTechniques}
           onCreateItem={onCreateItem}
           onOpenProposal={(ruleId) => setSelectedRuleId(ruleId)}
         />
@@ -8138,7 +8151,7 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
       {selectedRecipe && linkedRecipeSkill && (
         <SkillDetailModal
           skill={linkedRecipeSkill}
-          linkedAbilities={MOCK_SPELL_TECHNIQUES.filter(
+          linkedAbilities={spellTechniques.filter(
             (e) => e.skillId === linkedRecipeSkill.id
           )}
           linkedRecipes={alchemyRecipes.filter(
@@ -8284,7 +8297,7 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
       {selectedMaterial && linkedMaterialSkill && (
         <SkillDetailModal
           skill={linkedMaterialSkill}
-          linkedAbilities={MOCK_SPELL_TECHNIQUES.filter(
+          linkedAbilities={spellTechniques.filter(
             (e) => e.skillId === linkedMaterialSkill.id
           )}
           linkedRecipes={alchemyRecipes.filter(
@@ -8407,7 +8420,7 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
       {selectedMundaneRecipe && linkedMundaneSkill && (
         <SkillDetailModal
           skill={linkedMundaneSkill}
-          linkedAbilities={MOCK_SPELL_TECHNIQUES.filter(
+          linkedAbilities={spellTechniques.filter(
             (e) => e.skillId === linkedMundaneSkill.id
           )}
           linkedRecipes={alchemyRecipes.filter(

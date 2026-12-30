@@ -14,6 +14,11 @@ import {
   buildSpellDefinitionSeeds,
   inferSpellDefinitionGroup,
 } from '../../src/data/spellDefinitionsSeed.js';
+import {
+  buildSpellTechniqueSeeds,
+  inferSpellTechniqueKind,
+  inferSpellTechniqueTier,
+} from '../../src/data/spellTechniquesSeed.js';
 import { buildImbueSeeds } from '../../src/data/imbuesSeed.js';
 import { buildLandSeeds, buildPeopleSeeds } from '../../src/data/landsPeoplesSeed.js';
 import {
@@ -45,6 +50,7 @@ import {
   rulesetVersionsTable,
   skillsTable,
   spellDefinitionsTable,
+  spellTechniquesTable,
   userRolesTable,
   usersTable,
 } from '../../src/db/schema.js';
@@ -61,6 +67,8 @@ import {
   parseSignalMetaFromText,
   parseSkillMetaFromText,
   parseSpellDefinitionMetaFromText,
+  parseSpellTechniqueMetaFromText,
+  syncSpellTechniqueTypes,
   resolveVersionId,
   syncCraftingRecipeMaterials,
   syncEntityTags,
@@ -94,7 +102,7 @@ const CANONICAL_CATEGORIES = [
   },
 ];
 
-const SCHEMA_SEED_VERSION = '2026-12-29-domain-v2';
+const SCHEMA_SEED_VERSION = '2026-12-30-spell-techniques-v1';
 
 interface MaintenanceState {
   activeCount: number;
@@ -727,6 +735,59 @@ async function runSchemaAndSeed(db: CodexDatabase): Promise<void> {
     CREATE UNIQUE INDEX IF NOT EXISTS spell_definitions_code_version_uidx
       ON spell_definitions (lower(code), version_id);
 
+    CREATE TABLE IF NOT EXISTS spell_techniques (
+      id TEXT PRIMARY KEY,
+      code TEXT NOT NULL,
+      kind TEXT NOT NULL DEFAULT 'spells'
+        CHECK (kind IN ('spells', 'techniques')),
+      tier TEXT NOT NULL DEFAULT 'basic'
+        CHECK (tier IN ('basic', 'extra')),
+      skill_id TEXT REFERENCES skills(id) ON DELETE SET NULL,
+      name_nl TEXT NOT NULL,
+      name_en TEXT NOT NULL DEFAULT '',
+      level INTEGER NOT NULL DEFAULT 1
+        CHECK (level BETWEEN 1 AND 4),
+      mana_cost INTEGER NOT NULL DEFAULT 1
+        CHECK (mana_cost >= 0),
+      incantation_part1 TEXT NOT NULL DEFAULT '',
+      incantation_part2 TEXT NOT NULL DEFAULT '',
+      description_nl TEXT NOT NULL DEFAULT '',
+      description_en TEXT NOT NULL DEFAULT '',
+      range_def_id TEXT REFERENCES spell_definitions(id) ON DELETE SET NULL,
+      range_nl TEXT NOT NULL DEFAULT '',
+      range_en TEXT NOT NULL DEFAULT '',
+      duration_def_id TEXT REFERENCES spell_definitions(id) ON DELETE SET NULL,
+      duration_nl TEXT NOT NULL DEFAULT '',
+      duration_en TEXT NOT NULL DEFAULT '',
+      category_slug TEXT NOT NULL REFERENCES rule_categories(slug) ON DELETE RESTRICT,
+      version_id TEXT NOT NULL REFERENCES ruleset_versions(id) ON DELETE RESTRICT,
+      section_ref TEXT,
+      status TEXT NOT NULL DEFAULT 'Draft'
+        CHECK (status IN ('Draft', 'Under Review', 'Approved', 'Published', 'Archived')),
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      import_batch_id TEXT REFERENCES import_batches(id) ON DELETE SET NULL,
+      created_by_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+      updated_by_name TEXT NOT NULL,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS spell_techniques_code_version_uidx
+      ON spell_techniques (lower(code), version_id);
+    CREATE INDEX IF NOT EXISTS spell_techniques_kind_tier_idx
+      ON spell_techniques (kind, tier);
+    CREATE INDEX IF NOT EXISTS spell_techniques_skill_idx
+      ON spell_techniques (skill_id);
+
+    CREATE TABLE IF NOT EXISTS spell_technique_types (
+      spell_technique_id TEXT NOT NULL REFERENCES spell_techniques(id) ON DELETE CASCADE,
+      type_name TEXT NOT NULL,
+      definition_id TEXT REFERENCES spell_definitions(id) ON DELETE SET NULL,
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY (spell_technique_id, type_name)
+    );
+    CREATE INDEX IF NOT EXISTS spell_technique_types_def_idx
+      ON spell_technique_types (definition_id);
+
     CREATE TABLE IF NOT EXISTS imbues (
       id TEXT PRIMARY KEY,
       code TEXT NOT NULL,
@@ -817,14 +878,14 @@ async function runSchemaAndSeed(db: CodexDatabase): Promise<void> {
     );
 
     CREATE TABLE IF NOT EXISTS entity_tags (
-      entity_type TEXT NOT NULL CHECK (entity_type IN ('rule', 'skill', 'combat_call', 'game_signal', 'spell_definition', 'herb', 'alchemy_recipe', 'crafting_material', 'crafting_recipe', 'imbue', 'land', 'people')),
+      entity_type TEXT NOT NULL CHECK (entity_type IN ('rule', 'skill', 'combat_call', 'game_signal', 'spell_definition', 'spell_technique', 'herb', 'alchemy_recipe', 'crafting_material', 'crafting_recipe', 'imbue', 'land', 'people')),
       entity_id TEXT NOT NULL,
       tag_id TEXT NOT NULL REFERENCES tags(id) ON DELETE CASCADE,
       PRIMARY KEY (entity_type, entity_id, tag_id)
     );
 
     CREATE TABLE IF NOT EXISTS review_votes (
-      entity_type TEXT NOT NULL CHECK (entity_type IN ('rule', 'skill', 'combat_call', 'game_signal', 'spell_definition', 'herb', 'alchemy_recipe', 'crafting_material', 'crafting_recipe', 'imbue', 'land', 'people')),
+      entity_type TEXT NOT NULL CHECK (entity_type IN ('rule', 'skill', 'combat_call', 'game_signal', 'spell_definition', 'spell_technique', 'herb', 'alchemy_recipe', 'crafting_material', 'crafting_recipe', 'imbue', 'land', 'people')),
       entity_id TEXT NOT NULL,
       user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       vote TEXT NOT NULL CHECK (vote IN ('for', 'against', 'abstain')),
@@ -835,7 +896,7 @@ async function runSchemaAndSeed(db: CodexDatabase): Promise<void> {
 
     CREATE TABLE IF NOT EXISTS committee_comments (
       id TEXT PRIMARY KEY,
-      entity_type TEXT NOT NULL CHECK (entity_type IN ('rule', 'skill', 'combat_call', 'game_signal', 'spell_definition', 'herb', 'alchemy_recipe', 'crafting_material', 'crafting_recipe', 'imbue', 'land', 'people')),
+      entity_type TEXT NOT NULL CHECK (entity_type IN ('rule', 'skill', 'combat_call', 'game_signal', 'spell_definition', 'spell_technique', 'herb', 'alchemy_recipe', 'crafting_material', 'crafting_recipe', 'imbue', 'land', 'people')),
       entity_id TEXT NOT NULL,
       author_id TEXT REFERENCES users(id) ON DELETE SET NULL,
       author_name TEXT NOT NULL,
@@ -851,7 +912,7 @@ async function runSchemaAndSeed(db: CodexDatabase): Promise<void> {
 
     CREATE TABLE IF NOT EXISTS item_revisions (
       id TEXT PRIMARY KEY,
-      entity_type TEXT NOT NULL CHECK (entity_type IN ('rule', 'skill', 'combat_call', 'game_signal', 'spell_definition', 'herb', 'alchemy_recipe', 'crafting_material', 'crafting_recipe', 'imbue', 'land', 'people')),
+      entity_type TEXT NOT NULL CHECK (entity_type IN ('rule', 'skill', 'combat_call', 'game_signal', 'spell_definition', 'spell_technique', 'herb', 'alchemy_recipe', 'crafting_material', 'crafting_recipe', 'imbue', 'land', 'people')),
       entity_id TEXT NOT NULL,
       item_code TEXT NOT NULL,
       item_title TEXT NOT NULL,
@@ -886,7 +947,7 @@ async function runSchemaAndSeed(db: CodexDatabase): Promise<void> {
           WHERE conrelid = ('public.' || tbl)::regclass
             AND contype = 'c'
             AND pg_get_constraintdef(oid) LIKE '%entity_type%'
-            AND pg_get_constraintdef(oid) LIKE '%people%'
+            AND pg_get_constraintdef(oid) LIKE '%spell_technique%'
         ) THEN
           FOR con IN
             SELECT conname FROM pg_constraint
@@ -897,7 +958,7 @@ async function runSchemaAndSeed(db: CodexDatabase): Promise<void> {
             EXECUTE format('ALTER TABLE public.%I DROP CONSTRAINT %I', tbl, con.conname);
           END LOOP;
           EXECUTE format(
-            'ALTER TABLE public.%I ADD CONSTRAINT %I CHECK (entity_type IN (''rule'', ''skill'', ''combat_call'', ''game_signal'', ''spell_definition'', ''herb'', ''alchemy_recipe'', ''crafting_material'', ''crafting_recipe'', ''imbue'', ''land'', ''people''))',
+            'ALTER TABLE public.%I ADD CONSTRAINT %I CHECK (entity_type IN (''rule'', ''skill'', ''combat_call'', ''game_signal'', ''spell_definition'', ''spell_technique'', ''herb'', ''alchemy_recipe'', ''crafting_material'', ''crafting_recipe'', ''imbue'', ''land'', ''people''))',
             tbl, tbl || '_entity_type_check'
           );
         END IF;
@@ -2334,6 +2395,195 @@ async function seedMissingDomainCanon(db: CodexDatabase): Promise<{
     await syncEntityTags(db, 'spell_definition', seed.id, seed.tags);
     existingSpellDefIds.add(seed.id);
     existingSpellDefKeys.add(k);
+    itemsAdded += 1;
+  }
+
+  // Always ensure all Basic/Extra Spells & Techniques exist in spell_techniques
+  // and promote any non-numeric, non-DEL VA-SPL-* / VA-TEC-* rows out of rules
+  const spellTechSeeds = buildSpellTechniqueSeeds();
+  const spellTechSeedByCode = new Map(spellTechSeeds.map((s) => [s.code.toLowerCase(), s]));
+  const validSkillIds = new Set(
+    (await db.select({ id: skillsTable.id }).from(skillsTable)).map((s) => s.id)
+  );
+  const allSpellDefRowsForFk = await db
+    .select({
+      id: spellDefinitionsTable.id,
+      name: spellDefinitionsTable.name,
+      nameEn: spellDefinitionsTable.nameEn,
+    })
+    .from(spellDefinitionsTable);
+  const validSpellDefIds = new Set(allSpellDefRowsForFk.map((d) => d.id));
+  const spellDefIdByName = new Map<string, string>();
+  for (const d of allSpellDefRowsForFk) {
+    spellDefIdByName.set(d.name.trim().toLowerCase(), d.id);
+    if (d.nameEn) spellDefIdByName.set(d.nameEn.trim().toLowerCase(), d.id);
+  }
+
+  for (const r of allRuleRows) {
+    const upper = r.code.trim().toUpperCase();
+    const isSpellTechRow =
+      ((upper.startsWith('VA-SPL-') && !/^VA-SPL-\d+$/.test(upper)) ||
+        upper.startsWith('VA-TEC-')) &&
+      !upper.endsWith('-DEL');
+    if (!isSpellTechRow) continue;
+
+    const seedFallback = spellTechSeedByCode.get(upper.toLowerCase());
+    const parsed = parseSpellTechniqueMetaFromText(
+      r.code,
+      r.sectionRef ?? undefined,
+      [],
+      seedFallback?.nameNl ?? r.titleNl,
+      seedFallback?.nameEn ?? r.titleEn,
+      r.bodyNl,
+      r.bodyEn,
+      seedFallback
+        ? {
+            kind: seedFallback.kind,
+            tier: seedFallback.tier,
+            skillId: seedFallback.skillId,
+            level: seedFallback.level,
+            manaCost: seedFallback.manaCost,
+            incantationPart1: seedFallback.incantationPart1,
+            incantationPart2: seedFallback.incantationPart2,
+            descriptionNl: seedFallback.descriptionNl,
+            descriptionEn: seedFallback.descriptionEn,
+            spellTypes: seedFallback.spellTypes,
+            rangeDefId: seedFallback.rangeDefId,
+            rangeNl: seedFallback.rangeNl,
+            rangeEn: seedFallback.rangeEn,
+            durationDefId: seedFallback.durationDefId,
+            durationNl: seedFallback.durationNl,
+            durationEn: seedFallback.durationEn,
+          }
+        : {
+            kind: inferSpellTechniqueKind(r.code, r.sectionRef ?? undefined),
+            tier: inferSpellTechniqueTier(r.sectionRef ?? undefined),
+          }
+    );
+
+    const safeSkillId = parsed.skillId && validSkillIds.has(parsed.skillId) ? parsed.skillId : null;
+    const safeRangeDefId =
+      parsed.rangeDefId && validSpellDefIds.has(parsed.rangeDefId) ? parsed.rangeDefId : null;
+    const safeDurationDefId =
+      parsed.durationDefId && validSpellDefIds.has(parsed.durationDefId)
+        ? parsed.durationDefId
+        : null;
+
+    await db
+      .insert(spellTechniquesTable)
+      .values({
+        id: r.id,
+        code: r.code,
+        kind: parsed.kind,
+        tier: parsed.tier,
+        skillId: safeSkillId,
+        nameNl: parsed.nameNl,
+        nameEn: parsed.nameEn,
+        level: parsed.level,
+        manaCost: parsed.manaCost,
+        incantationPart1: parsed.incantationPart1,
+        incantationPart2: parsed.incantationPart2,
+        descriptionNl: parsed.descriptionNl,
+        descriptionEn: parsed.descriptionEn,
+        rangeDefId: safeRangeDefId,
+        rangeNl: parsed.rangeNl,
+        rangeEn: parsed.rangeEn,
+        durationDefId: safeDurationDefId,
+        durationNl: parsed.durationNl,
+        durationEn: parsed.durationEn,
+        categorySlug: r.categorySlug,
+        versionId: r.versionId,
+        sectionRef: r.sectionRef,
+        status: r.status,
+        sortOrder: seedFallback?.sortOrder ?? 999,
+        importBatchId: r.importBatchId,
+        createdById: r.createdById,
+        updatedByName: r.updatedByName,
+        createdAt: r.createdAt,
+        updatedAt: r.updatedAt,
+      })
+      .onConflictDoNothing();
+    await syncSpellTechniqueTypes(db, r.id, parsed.spellTypes, spellDefIdByName);
+
+    const pool = getPool();
+    if (pool) {
+      await pool.query(
+        `UPDATE entity_tags SET entity_type = 'spell_technique' WHERE entity_id = $1 AND entity_type = 'rule'`,
+        [r.id]
+      );
+      await pool.query(
+        `UPDATE review_votes SET entity_type = 'spell_technique' WHERE entity_id = $1 AND entity_type = 'rule'`,
+        [r.id]
+      );
+      await pool.query(
+        `UPDATE committee_comments SET entity_type = 'spell_technique' WHERE entity_id = $1 AND entity_type = 'rule'`,
+        [r.id]
+      );
+      await pool.query(
+        `UPDATE item_revisions SET entity_type = 'spell_technique' WHERE entity_id = $1 AND entity_type = 'rule'`,
+        [r.id]
+      );
+    }
+    await db.delete(rulesTable).where(eq(rulesTable.id, r.id));
+  }
+
+  const existingSpellTechs = await db
+    .select({
+      id: spellTechniquesTable.id,
+      code: spellTechniquesTable.code,
+      versionId: spellTechniquesTable.versionId,
+    })
+    .from(spellTechniquesTable);
+  const existingSpellTechIds = new Set(existingSpellTechs.map((s) => s.id));
+  const existingSpellTechKeys = new Set(
+    existingSpellTechs.map((s) => `${s.code.trim().toLowerCase()}::${s.versionId}`)
+  );
+
+  for (const seed of spellTechSeeds) {
+    const versionId = await getVersionId(seed.version);
+    const k = `${seed.code.trim().toLowerCase()}::${versionId}`;
+    if (existingSpellTechIds.has(seed.id) || existingSpellTechKeys.has(k)) continue;
+    const safeSkillId = seed.skillId && validSkillIds.has(seed.skillId) ? seed.skillId : null;
+    const safeRangeDefId =
+      seed.rangeDefId && validSpellDefIds.has(seed.rangeDefId) ? seed.rangeDefId : null;
+    const safeDurationDefId =
+      seed.durationDefId && validSpellDefIds.has(seed.durationDefId)
+        ? seed.durationDefId
+        : null;
+    await db
+      .insert(spellTechniquesTable)
+      .values({
+        id: seed.id,
+        code: seed.code,
+        kind: seed.kind,
+        tier: seed.tier,
+        skillId: safeSkillId,
+        nameNl: seed.nameNl,
+        nameEn: seed.nameEn,
+        level: seed.level,
+        manaCost: seed.manaCost,
+        incantationPart1: seed.incantationPart1,
+        incantationPart2: seed.incantationPart2,
+        descriptionNl: seed.descriptionNl,
+        descriptionEn: seed.descriptionEn,
+        rangeDefId: safeRangeDefId,
+        rangeNl: seed.rangeNl,
+        rangeEn: seed.rangeEn,
+        durationDefId: safeDurationDefId,
+        durationNl: seed.durationNl,
+        durationEn: seed.durationEn,
+        categorySlug: seed.categorySlug,
+        versionId,
+        sectionRef: seed.sectionRef,
+        status: seed.status,
+        sortOrder: seed.sortOrder,
+        updatedByName: 'Codex Canon',
+      })
+      .onConflictDoNothing();
+    await syncSpellTechniqueTypes(db, seed.id, seed.spellTypes, spellDefIdByName);
+    await syncEntityTags(db, 'spell_technique', seed.id, seed.tags);
+    existingSpellTechIds.add(seed.id);
+    existingSpellTechKeys.add(k);
     itemsAdded += 1;
   }
 

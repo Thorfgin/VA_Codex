@@ -15,6 +15,14 @@ import { RuleCategory, RulesetItem, User } from '../types';
 import { MOCK_SKILLS, SkillEntry } from '../data/skills';
 import { SPELL_DEFINITIONS, SpellTypeEntry } from '../data/spellTypes';
 import {
+  AbilityKind,
+  AbilityLevel,
+  AbilityTier,
+  INITIAL_SPELL_TECHNIQUES,
+  SpellTechniqueEntry,
+  buildSpellTechniqueCode,
+} from '../data/spellTechniquesSeed';
+import {
   DefinitionModalState,
   SkillDetailModal,
   SpellTechniqueDetailModal,
@@ -67,9 +75,8 @@ const ABILITY_GROUP_OPTIONS: GroupOption<AbilityGroupBy>[] = [
   { value: 'duration', label: 'Duration' },
 ];
 
-export type AbilityKind = 'spells' | 'techniques';
-export type AbilityTier = 'basic' | 'extra';
-export type AbilityLevel = 1 | 2 | 3 | 4;
+export type { AbilityKind, AbilityTier, AbilityLevel, SpellTechniqueEntry };
+export { buildSpellTechniqueCode };
 export const ABILITY_LEVELS: AbilityLevel[] = [1, 2, 3, 4];
 
 export function getAllowedAbilityLevels(_tier: AbilityTier): AbilityLevel[] {
@@ -90,201 +97,7 @@ export function resolveAbilityManaCost(
   return level === 4 ? 5 : level;
 }
 
-export interface SpellTechniqueEntry {
-  id: string;
-  kind: AbilityKind;
-  tier: AbilityTier;
-  skillId: string;
-  nameNl: string;
-  nameEn: string;
-  level: AbilityLevel;
-  manaCost: number;
-  incantationPart1: string;
-  incantationPart2: string;
-  descriptionNl: string;
-  descriptionEn: string;
-  spellTypes: string[];
-  rangeDefId?: string;
-  rangeNl: string;
-  rangeEn: string;
-  durationDefId?: string;
-  durationNl: string;
-  durationEn: string;
-}
-
-export function buildSpellTechniqueCode(
-  name: string,
-  kind: AbilityKind,
-  isDeletion = false
-): string {
-  const prefix = kind === 'spells' ? 'VA-SPL' : 'VA-TEC';
-  const slug = name.replace(/[^A-Za-z0-9]/g, '').toUpperCase().slice(0, 16);
-  return `${prefix}-${slug}${isDeletion ? '-DEL' : ''}`;
-}
-
-export const MOCK_SPELL_TECHNIQUES: SpellTechniqueEntry[] = [
-  {
-    id: 'mock-spell-basic-1',
-    kind: 'spells',
-    tier: 'basic',
-    skillId: 'mock-basic-1',
-    nameNl: 'Lichtflits',
-    nameEn: 'LIGHT FLASH',
-    level: 1,
-    manaCost: 1,
-    incantationPart1: 'Bij de eerste straal van het ochtendlicht',
-    incantationPart2: 'verblind en verdrijf de duisternis',
-    descriptionNl:
-      'Voorbeeld van een niveau 1 basisspreuk gekoppeld aan Magiërsspreuken A - Wit. Spreuken van niveau 1 kosten altijd 1 mana.',
-    descriptionEn:
-      'Sample Level 1 basic spell linked to Mage Spells A - White. Level 1 spells always cost 1 mana.',
-    spellTypes: ['Direct'],
-    rangeDefId: 'def-spell-range-5-meter',
-    rangeNl: '5 meter',
-    rangeEn: '5 meters',
-    durationDefId: 'def-spell-duration-direct',
-    durationNl: 'Direct',
-    durationEn: 'Instant',
-  },
-  {
-    id: 'mock-spell-basic-2',
-    kind: 'spells',
-    tier: 'basic',
-    skillId: 'mock-basic-4',
-    nameNl: 'Zonneschild',
-    nameEn: 'SUN SHIELD',
-    level: 2,
-    manaCost: 2,
-    incantationPart1: 'Omring mij met zuivere stralen',
-    incantationPart2: 'weersta de slagen van het kwaad',
-    descriptionNl:
-      'Voorbeeld van een niveau 2 basisspreuk gekoppeld aan Magiërsspreuken B - Wit. Spreuken van niveau 2 kosten altijd 2 mana.',
-    descriptionEn:
-      'Sample Level 2 basic spell linked to Mage Spells B - White. Level 2 spells always cost 2 mana.',
-    spellTypes: ['Enchantment'],
-    rangeDefId: 'def-spell-range-aanraking',
-    rangeNl: 'Aanraking',
-    rangeEn: 'Touch',
-    durationDefId: 'def-spell-duration-fixed-or-use',
-    durationNl: '5 minuten',
-    durationEn: '5 minutes',
-  },
-  {
-    id: 'mock-spell-extra-1',
-    kind: 'spells',
-    tier: 'extra',
-    skillId: 'mock-extra-1',
-    nameNl: 'Zuiverend Licht',
-    nameEn: 'PURIFYING LIGHT',
-    level: 3,
-    manaCost: 3,
-    incantationPart1: 'Bij de kracht van de hoogste vlam',
-    incantationPart2: 'breek iedere vloek en smet',
-    descriptionNl:
-      'Voorbeeld van een niveau 3 extra spreuk gekoppeld aan Magiërsspreuken C - Wit. Spreuken van niveau 3 kosten altijd 3 mana.',
-    descriptionEn:
-      'Sample Level 3 extra spell linked to Mage Spells C - White. Level 3 spells always cost 3 mana.',
-    spellTypes: ['Direct'],
-    rangeDefId: 'def-spell-range-5-meter',
-    rangeNl: '5 meter',
-    rangeEn: '5 metres',
-    durationDefId: 'def-spell-duration-direct',
-    durationNl: 'Direct',
-    durationEn: 'Instant',
-  },
-  {
-    id: 'mock-spell-extra-2',
-    kind: 'spells',
-    tier: 'extra',
-    skillId: 'mock-extra-2',
-    nameNl: 'Hemels Oordeel',
-    nameEn: 'HEAVENLY JUDGMENT',
-    level: 4,
-    manaCost: 5,
-    incantationPart1: 'Hoor mijn wil in het zuivere licht',
-    incantationPart2: 'onderga het oordeel zonder verzet',
-    descriptionNl:
-      'Voorbeeld van een niveau 4 extra spreuk uit een D-vaardigheid. Niveau 4 spreuken hebben een variabele manakost (zoals 3, 5 of 10 mana) zoals door de commissie gebalanceerd.',
-    descriptionEn:
-      'Sample Level 4 extra spell from a Level D skill. Level 4 spells have variable mana costs (such as 3, 5, or 10 mana) balanced by the committee.',
-    spellTypes: ['Enchantment', 'Geestbeïnvloedend'],
-    rangeDefId: 'def-spell-range-5-meter',
-    rangeNl: '5 meter',
-    rangeEn: '5 metres',
-    durationDefId: 'def-spell-duration-fixed-or-use',
-    durationNl: '10 minuten',
-    durationEn: '10 minutes',
-  },
-  {
-    id: 'mock-spell-extra-3',
-    kind: 'spells',
-    tier: 'extra',
-    skillId: 'mock-extra-2',
-    nameNl: 'Herrijzenis',
-    nameEn: 'RESURRECTION',
-    level: 4,
-    manaCost: 10,
-    incantationPart1: 'Keer terug uit de schaduw der doden',
-    incantationPart2: 'adem opnieuw door dit witte licht',
-    descriptionNl:
-      'Voorbeeld van een zware niveau 4 spreuk (10 mana) uit een D-vaardigheid. De commissie bepaalt per niveau 4 spreuk de passende manakost.',
-    descriptionEn:
-      'Sample high-cost Level 4 spell (10 mana) from a Level D skill. The committee sets the balanced mana cost for each Level 4 spell.',
-    spellTypes: ['Direct'],
-    rangeDefId: 'def-spell-range-aanraking',
-    rangeNl: 'Aanraking',
-    rangeEn: 'Touch',
-    durationDefId: 'def-spell-duration-direct',
-    durationNl: 'Direct',
-    durationEn: 'Instant',
-  },
-  {
-    id: 'mock-tech-basic-1',
-    kind: 'techniques',
-    tier: 'basic',
-    skillId: 'mock-basic-2',
-    nameNl: 'Ontwapenende Slag',
-    nameEn: 'DISARMING STRIKE',
-    level: 1,
-    manaCost: 1,
-    incantationPart1: 'Met vaste greep',
-    incantationPart2: 'breek ik uw verweer',
-    descriptionNl:
-      'Voorbeeld van een niveau 1 basistechniek gekoppeld aan Berserker A. Technieken van niveau 1 kosten 1 mana.',
-    descriptionEn:
-      'Sample Level 1 basic technique linked to Berserker A. Level 1 techniques cost 1 mana.',
-    spellTypes: ['Direct'],
-    rangeDefId: 'def-spell-range-aanraking',
-    rangeNl: 'Aanraking / wapen',
-    rangeEn: 'Touch / weapon',
-    durationDefId: 'def-spell-duration-direct',
-    durationNl: 'Direct',
-    durationEn: 'Instant',
-  },
-  {
-    id: 'mock-tech-extra-1',
-    kind: 'techniques',
-    tier: 'extra',
-    skillId: 'mock-extra-3',
-    nameNl: 'Dreigende Aanwezigheid',
-    nameEn: 'MENACING PRESENCE',
-    level: 3,
-    manaCost: 3,
-    incantationPart1: 'Vrees de schaduw van mijn staal',
-    incantationPart2: 'wijk terug voor mijn blik',
-    descriptionNl:
-      'Voorbeeld van een niveau 3 extra techniek gekoppeld aan Berserker C. Technieken van niveau 3 kosten 3 mana.',
-    descriptionEn:
-      'Sample Level 3 extra technique linked to Berserker C. Level 3 techniques cost 3 mana.',
-    spellTypes: ['Concentratie', 'Geestbeïnvloedend'],
-    rangeDefId: 'def-spell-range-5-meter',
-    rangeNl: '5 meter',
-    rangeEn: '5 metres',
-    durationDefId: 'def-spell-duration-fixed-or-use',
-    durationNl: '5 minuten',
-    durationEn: '5 minutes',
-  },
-];
+export const MOCK_SPELL_TECHNIQUES: SpellTechniqueEntry[] = INITIAL_SPELL_TECHNIQUES;
 
 export function formatSpellTechniqueBaseline(
   entry: SpellTechniqueEntry,
@@ -335,6 +148,7 @@ interface SpellsTechniquesSectionProps {
   inspectableItems: RulesetItem[];
   skills?: SkillEntry[];
   spellDefinitions?: SpellTypeEntry[];
+  spellTechniques?: SpellTechniqueEntry[];
   onCreateItem: (draft: {
     code: string;
     titleNl: string;
@@ -357,6 +171,7 @@ export const SpellsTechniquesSection: React.FC<SpellsTechniquesSectionProps> = (
   inspectableItems,
   skills = MOCK_SKILLS,
   spellDefinitions = SPELL_DEFINITIONS,
+  spellTechniques = MOCK_SPELL_TECHNIQUES,
   onCreateItem,
   onOpenProposal,
 }) => {
@@ -488,7 +303,7 @@ export const SpellsTechniquesSection: React.FC<SpellsTechniquesSectionProps> = (
       ? 'Foundation techniques for combat, stealth, and tactical play.'
       : 'Specialized and advanced techniques requiring additional progression.';
 
-  const entries = MOCK_SPELL_TECHNIQUES.filter(
+  const entries = spellTechniques.filter(
     (entry) => entry.kind === kind && entry.tier === tier
   );
 
@@ -1003,7 +818,7 @@ export const SpellsTechniquesSection: React.FC<SpellsTechniquesSectionProps> = (
           : null;
         const linkedSkill = linkedSkillId ? findSkillById(linkedSkillId) : null;
         const linkedSkillAbilities = linkedSkill
-          ? MOCK_SPELL_TECHNIQUES.filter((e) => e.skillId === linkedSkill.id)
+          ? spellTechniques.filter((e) => e.skillId === linkedSkill.id)
           : [];
 
         return (

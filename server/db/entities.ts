@@ -36,6 +36,8 @@ import {
   skillPrerequisitesTable,
   skillsTable,
   spellDefinitionsTable,
+  spellTechniqueTypesTable,
+  spellTechniquesTable,
   tagsTable,
   userRolesTable,
   usersTable,
@@ -61,6 +63,14 @@ import {
 } from '../../src/data/skills.js';
 import type { SpellDefinitionGroup, SpellTypeEntry } from '../../src/data/spellTypes.js';
 import { inferSpellDefinitionGroup } from '../../src/data/spellDefinitionsSeed.js';
+import {
+  AbilityKind,
+  AbilityLevel,
+  AbilityTier,
+  SpellTechniqueEntry,
+  inferSpellTechniqueKind,
+  inferSpellTechniqueTier,
+} from '../../src/data/spellTechniquesSeed.js';
 import type { CodexDatabase } from './client.js';
 
 type DbExecutor = Pick<
@@ -724,6 +734,184 @@ export function parseSpellDefinitionMetaFromText(
   };
 }
 
+export function parseSpellTechniqueMetaFromText(
+  code: string,
+  sourceBook: string | undefined,
+  tags: string[] = [],
+  titleNl: string,
+  titleEn: string,
+  contentNl: string,
+  contentEn: string,
+  fallback?: Partial<{
+    kind: AbilityKind;
+    tier: AbilityTier;
+    skillId: string | null;
+    level: AbilityLevel;
+    manaCost: number;
+    incantationPart1: string;
+    incantationPart2: string;
+    descriptionNl: string;
+    descriptionEn: string;
+    spellTypes: string[];
+    rangeDefId: string | null;
+    rangeNl: string;
+    rangeEn: string;
+    durationDefId: string | null;
+    durationNl: string;
+    durationEn: string;
+  }>
+): {
+  kind: AbilityKind;
+  tier: AbilityTier;
+  skillId: string | null;
+  nameNl: string;
+  nameEn: string;
+  level: AbilityLevel;
+  manaCost: number;
+  incantationPart1: string;
+  incantationPart2: string;
+  descriptionNl: string;
+  descriptionEn: string;
+  spellTypes: string[];
+  rangeDefId: string | null;
+  rangeNl: string;
+  rangeEn: string;
+  durationDefId: string | null;
+  durationNl: string;
+  durationEn: string;
+} {
+  const kind = fallback?.kind ?? inferSpellTechniqueKind(code, sourceBook);
+  const levelMatch =
+    contentNl.match(/^Level:\s*([1-4])\s*$/im) ??
+    contentEn.match(/^Level:\s*([1-4])\s*$/im);
+  const parsedLevel = levelMatch ? (Number(levelMatch[1]) as AbilityLevel) : undefined;
+  const level: AbilityLevel =
+    fallback?.level ?? (parsedLevel && parsedLevel >= 1 && parsedLevel <= 4 ? parsedLevel : 1);
+
+  const tier = fallback?.tier ?? inferSpellTechniqueTier(sourceBook, tags, level);
+
+  const manaMatch =
+    contentNl.match(/^Mana:\s*(\d+)/im) ??
+    contentEn.match(/^Mana:\s*(\d+)/im);
+  const manaCost =
+    fallback?.manaCost ?? (manaMatch ? Number(manaMatch[1]) : level === 4 ? 5 : level);
+
+  const incantMatch =
+    contentNl.match(/^Incantatie:\s*(.+)$/im) ??
+    contentEn.match(/^Incantation:\s*(.+)$/im);
+  let incantationPart1 = fallback?.incantationPart1 ?? '';
+  let incantationPart2 = fallback?.incantationPart2 ?? '';
+  if (!fallback?.incantationPart1 && incantMatch?.[1]) {
+    const parts = incantMatch[1].split(',').map((s) => s.trim());
+    incantationPart1 = parts[0] ?? '';
+    incantationPart2 = parts.slice(1).join(', ').trim();
+  }
+
+  const descNlMatch = contentNl.match(/^Omschrijving:\s*([\s\S]*?)(?=\n(?:Type|Afstand|Duur):|\s*$)/im);
+  const descEnMatch = contentEn.match(/^Description:\s*([\s\S]*?)(?=\n(?:Type|Range|Duration):|\s*$)/im);
+  const typeMatch =
+    contentNl.match(/^Type:\s*(.+)$/im) ??
+    contentEn.match(/^Type:\s*(.+)$/im);
+  const rangeNlMatch = contentNl.match(/^Afstand:\s*(.+)$/im);
+  const rangeEnMatch = contentEn.match(/^Range:\s*(.+)$/im);
+  const durationNlMatch = contentNl.match(/^Duur:\s*(.+)$/im);
+  const durationEnMatch = contentEn.match(/^Duration:\s*(.+)$/im);
+
+  const cleanBracket = (raw?: string | null) =>
+    (raw ?? '').replace(/\s*\[[^\]]*\]\s*$/, '').trim();
+
+  const spellTypes =
+    fallback?.spellTypes && fallback.spellTypes.length > 0
+      ? fallback.spellTypes
+      : typeMatch?.[1]
+      ? typeMatch[1]
+          .split(',')
+          .map((t) => t.trim())
+          .filter(Boolean)
+      : [];
+
+  const cleanNameNl = titleNl.replace(/^(?:Nieuwe\s+(?:spreuk|techniek):\s*)/i, '').trim() || code;
+  const cleanNameEn =
+    titleEn.replace(/^(?:New\s+(?:spell|technique):\s*)/i, '').trim() || cleanNameNl;
+
+  return {
+    kind,
+    tier,
+    skillId: fallback?.skillId ?? null,
+    nameNl: cleanNameNl,
+    nameEn: cleanNameEn,
+    level,
+    manaCost,
+    incantationPart1,
+    incantationPart2,
+    descriptionNl:
+      fallback?.descriptionNl ?? descNlMatch?.[1]?.trim() ?? contentNl.trim(),
+    descriptionEn:
+      fallback?.descriptionEn ??
+      descEnMatch?.[1]?.trim() ??
+      contentEn.trim() ??
+      contentNl.trim(),
+    spellTypes,
+    rangeDefId: fallback?.rangeDefId ?? null,
+    rangeNl: fallback?.rangeNl ?? cleanBracket(rangeNlMatch?.[1]),
+    rangeEn: fallback?.rangeEn ?? (cleanBracket(rangeEnMatch?.[1]) || cleanBracket(rangeNlMatch?.[1])),
+    durationDefId: fallback?.durationDefId ?? null,
+    durationNl: fallback?.durationNl ?? cleanBracket(durationNlMatch?.[1]),
+    durationEn:
+      fallback?.durationEn ??
+      (cleanBracket(durationEnMatch?.[1]) || cleanBracket(durationNlMatch?.[1])),
+  };
+}
+
+export async function syncSpellTechniqueTypes(
+  db: DbExecutor,
+  spellTechniqueId: string,
+  spellTypes: string[],
+  defIdByName?: Map<string, string>
+): Promise<void> {
+  await db
+    .delete(spellTechniqueTypesTable)
+    .where(eq(spellTechniqueTypesTable.spellTechniqueId, spellTechniqueId));
+
+  const cleaned = Array.from(
+    new Map(
+      spellTypes
+        .map((t) => t.trim())
+        .filter(Boolean)
+        .map((t) => [t.toLowerCase(), t])
+    ).values()
+  );
+  if (cleaned.length === 0) return;
+
+  let lookup = defIdByName;
+  if (!lookup) {
+    const defRows = await db
+      .select({
+        id: spellDefinitionsTable.id,
+        name: spellDefinitionsTable.name,
+        nameEn: spellDefinitionsTable.nameEn,
+      })
+      .from(spellDefinitionsTable);
+    lookup = new Map<string, string>();
+    for (const d of defRows) {
+      lookup.set(d.name.trim().toLowerCase(), d.id);
+      if (d.nameEn) lookup.set(d.nameEn.trim().toLowerCase(), d.id);
+    }
+  }
+
+  await db
+    .insert(spellTechniqueTypesTable)
+    .values(
+      cleaned.map((typeName, idx) => ({
+        spellTechniqueId,
+        typeName,
+        definitionId: lookup!.get(typeName.toLowerCase()) ?? null,
+        sortOrder: idx + 1,
+      }))
+    )
+    .onConflictDoNothing();
+}
+
 export function parseImbueMetaFromText(
   code: string,
   tags: string[] = [],
@@ -1045,6 +1233,7 @@ export interface LoadedDomainCatalog {
   combatCalls: CombatCall[];
   gameSignals: GameSignal[];
   spellDefinitions: SpellTypeEntry[];
+  spellTechniques: SpellTechniqueEntry[];
   herbs: HerbInfo[];
   alchemyRecipes: AlchemyRecipe[];
   craftingMaterials: CraftingMaterial[];
@@ -1060,6 +1249,8 @@ export interface LoadedDomainCatalog {
   rawCalls: (typeof combatCallsTable.$inferSelect)[];
   rawSignals: (typeof gameSignalsTable.$inferSelect)[];
   rawSpellDefinitions: (typeof spellDefinitionsTable.$inferSelect)[];
+  rawSpellTechniques: (typeof spellTechniquesTable.$inferSelect)[];
+  spellTechniqueTypesById: Map<string, string[]>;
   rawHerbs: (typeof herbsTable.$inferSelect)[];
   rawRecipes: (typeof alchemyRecipesTable.$inferSelect)[];
   rawMaterials: (typeof craftingMaterialsTable.$inferSelect)[];
@@ -1082,6 +1273,8 @@ export async function loadDomainCatalog(db: CodexDatabase): Promise<LoadedDomain
     callRows,
     signalRows,
     spellDefRows,
+    spellTechniqueRows,
+    spellTechniqueTypeRows,
     herbRows,
     recipeRows,
     recipeHerbRows,
@@ -1103,6 +1296,8 @@ export async function loadDomainCatalog(db: CodexDatabase): Promise<LoadedDomain
     db.select().from(combatCallsTable),
     db.select().from(gameSignalsTable),
     db.select().from(spellDefinitionsTable),
+    db.select().from(spellTechniquesTable),
+    db.select().from(spellTechniqueTypesTable),
     db.select().from(herbsTable),
     db.select().from(alchemyRecipesTable),
     db.select().from(alchemyRecipeHerbsTable),
@@ -1568,6 +1763,60 @@ export async function loadDomainCatalog(db: CodexDatabase): Promise<LoadedDomain
     };
   });
 
+  const spellTechniqueTypesById = new Map<string, string[]>();
+  for (const row of spellTechniqueTypeRows
+    .slice()
+    .sort((a, b) => a.sortOrder - b.sortOrder || a.typeName.localeCompare(b.typeName))) {
+    const list = spellTechniqueTypesById.get(row.spellTechniqueId) ?? [];
+    list.push(row.typeName);
+    spellTechniqueTypesById.set(row.spellTechniqueId, list);
+  }
+
+  const sortedSpellTechniques = spellTechniqueRows
+    .slice()
+    .sort(
+      (a, b) =>
+        a.sortOrder - b.sortOrder ||
+        a.level - b.level ||
+        a.nameNl.localeCompare(b.nameNl)
+    );
+
+  const spellTechniqueItems: RulesetItem[] = sortedSpellTechniques.map((row) => {
+    entityTypeById.set(row.id, 'spell_technique');
+    const k = entityKey('spell_technique', row.id);
+    const votes = votesByEntity.get(k);
+    const labelGroup =
+      row.kind === 'spells'
+        ? row.tier === 'basic'
+          ? 'Basic Spells'
+          : 'Extra Spells'
+        : row.tier === 'basic'
+        ? 'Basic Techniques'
+        : 'Extra Techniques';
+    return {
+      id: row.id,
+      code: row.code,
+      titleNl: row.nameNl,
+      titleEn: row.nameEn || row.nameNl,
+      category: row.categorySlug as RuleCategory,
+      itemKind: 'spell_technique',
+      sourceBook: row.sectionRef || `${labelGroup} Referentie V06`,
+      importBatchId: row.importBatchId ?? undefined,
+      version: versionLabelById.get(row.versionId) ?? row.versionId,
+      status: row.status,
+      contentNl: row.descriptionNl,
+      contentEn: row.descriptionEn,
+      tags: tagsByEntity.get(k) ?? [],
+      updatedAt: formatDateOnly(row.updatedAt),
+      updatedBy: row.updatedByName,
+      createdById: row.createdById ?? undefined,
+      votesFor: votes?.votesFor ?? 0,
+      votesAgainst: votes?.votesAgainst ?? 0,
+      votesAbstain: votes?.votesAbstain ?? 0,
+      votedBy: votes?.votedBy ?? {},
+    };
+  });
+
   const sortedImbues = imbueRows
     .slice()
     .sort((a, b) => a.sortOrder - b.sortOrder || a.name.localeCompare(b.name));
@@ -1716,6 +1965,31 @@ export async function loadDomainCatalog(db: CodexDatabase): Promise<LoadedDomain
       descriptionEn: row.descriptionEn,
     }));
 
+  const spellTechniques: SpellTechniqueEntry[] = sortedSpellTechniques
+    .filter((row) => row.status === 'Published')
+    .map((row) => ({
+      id: row.id,
+      code: row.code,
+      kind: row.kind,
+      tier: row.tier,
+      skillId: row.skillId ?? '',
+      nameNl: row.nameNl,
+      nameEn: row.nameEn || row.nameNl,
+      level: row.level,
+      manaCost: row.manaCost,
+      incantationPart1: row.incantationPart1,
+      incantationPart2: row.incantationPart2,
+      descriptionNl: row.descriptionNl,
+      descriptionEn: row.descriptionEn,
+      spellTypes: spellTechniqueTypesById.get(row.id) ?? [],
+      rangeDefId: row.rangeDefId ?? undefined,
+      rangeNl: row.rangeNl,
+      rangeEn: row.rangeEn,
+      durationDefId: row.durationDefId ?? undefined,
+      durationNl: row.durationNl,
+      durationEn: row.durationEn,
+    }));
+
   const imbues: ImbueInscription[] = sortedImbues
     .filter((row) => row.status === 'Published')
     .map((row) => ({
@@ -1770,6 +2044,7 @@ export async function loadDomainCatalog(db: CodexDatabase): Promise<LoadedDomain
       ...callItems,
       ...signalItems,
       ...spellDefinitionItems,
+      ...spellTechniqueItems,
       ...herbItems,
       ...recipeItems,
       ...materialItems,
@@ -1782,6 +2057,7 @@ export async function loadDomainCatalog(db: CodexDatabase): Promise<LoadedDomain
     combatCalls,
     gameSignals,
     spellDefinitions,
+    spellTechniques,
     herbs,
     alchemyRecipes,
     craftingMaterials,
@@ -1797,6 +2073,8 @@ export async function loadDomainCatalog(db: CodexDatabase): Promise<LoadedDomain
     rawCalls: sortedCalls,
     rawSignals: sortedSignals,
     rawSpellDefinitions: sortedSpellDefs,
+    rawSpellTechniques: sortedSpellTechniques,
+    spellTechniqueTypesById,
     rawHerbs: sortedHerbs,
     rawRecipes: sortedRecipes,
     rawMaterials: sortedMaterials,
@@ -1821,6 +2099,8 @@ export interface LocatedDomainEntity {
   callRow?: typeof combatCallsTable.$inferSelect;
   signalRow?: typeof gameSignalsTable.$inferSelect;
   spellDefinitionRow?: typeof spellDefinitionsTable.$inferSelect;
+  spellTechniqueRow?: typeof spellTechniquesTable.$inferSelect;
+  spellTypes?: string[];
   herbRow?: typeof herbsTable.$inferSelect;
   recipeRow?: typeof alchemyRecipesTable.$inferSelect;
   materialRow?: typeof craftingMaterialsTable.$inferSelect;
@@ -1914,6 +2194,8 @@ export async function findDomainEntityById(
     (await db.select().from(gameSignalsTable).where(eq(gameSignalsTable.id, trimmedId)))[0] ?? null;
   const trySpellDef = async () =>
     (await db.select().from(spellDefinitionsTable).where(eq(spellDefinitionsTable.id, trimmedId)))[0] ?? null;
+  const trySpellTechnique = async () =>
+    (await db.select().from(spellTechniquesTable).where(eq(spellTechniquesTable.id, trimmedId)))[0] ?? null;
   const tryHerb = async () =>
     (await db.select().from(herbsTable).where(eq(herbsTable.id, trimmedId)))[0] ?? null;
   const tryRecipe = async () =>
@@ -1934,6 +2216,7 @@ export async function findDomainEntityById(
   let callRow: typeof combatCallsTable.$inferSelect | null = null;
   let signalRow: typeof gameSignalsTable.$inferSelect | null = null;
   let spellDefinitionRow: typeof spellDefinitionsTable.$inferSelect | null = null;
+  let spellTechniqueRow: typeof spellTechniquesTable.$inferSelect | null = null;
   let herbRow: typeof herbsTable.$inferSelect | null = null;
   let recipeRow: typeof alchemyRecipesTable.$inferSelect | null = null;
   let materialRow: typeof craftingMaterialsTable.$inferSelect | null = null;
@@ -1957,6 +2240,12 @@ export async function findDomainEntityById(
     trimmedId.startsWith('spdef-')
   )
     spellDefinitionRow = await trySpellDef();
+  else if (
+    trimmedId.startsWith('mock-spell-') ||
+    trimmedId.startsWith('mock-tech-') ||
+    trimmedId.startsWith('st-')
+  )
+    spellTechniqueRow = await trySpellTechnique();
   else if (trimmedId.startsWith('herb-')) herbRow = await tryHerb();
   else if (trimmedId.startsWith('alc-')) recipeRow = await tryRecipe();
   else if (trimmedId.startsWith('mat-')) materialRow = await tryMaterial();
@@ -1971,6 +2260,7 @@ export async function findDomainEntityById(
     !callRow &&
     !signalRow &&
     !spellDefinitionRow &&
+    !spellTechniqueRow &&
     !herbRow &&
     !recipeRow &&
     !materialRow &&
@@ -1985,6 +2275,7 @@ export async function findDomainEntityById(
       callRow,
       signalRow,
       spellDefinitionRow,
+      spellTechniqueRow,
       herbRow,
       recipeRow,
       materialRow,
@@ -1998,6 +2289,7 @@ export async function findDomainEntityById(
       tryCall(),
       trySignal(),
       trySpellDef(),
+      trySpellTechnique(),
       tryHerb(),
       tryRecipe(),
       tryMaterial(),
@@ -2315,6 +2607,64 @@ export async function findDomainEntityById(
     };
   }
 
+  if (spellTechniqueRow) {
+    const [meta, typeRows] = await Promise.all([
+      loadSingleEntityMeta(
+        db,
+        'spell_technique',
+        spellTechniqueRow.id,
+        spellTechniqueRow.versionId
+      ),
+      db
+        .select({
+          typeName: spellTechniqueTypesTable.typeName,
+          sortOrder: spellTechniqueTypesTable.sortOrder,
+        })
+        .from(spellTechniqueTypesTable)
+        .where(eq(spellTechniqueTypesTable.spellTechniqueId, spellTechniqueRow.id)),
+    ]);
+    const labelGroup =
+      spellTechniqueRow.kind === 'spells'
+        ? spellTechniqueRow.tier === 'basic'
+          ? 'Basic Spells'
+          : 'Extra Spells'
+        : spellTechniqueRow.tier === 'basic'
+        ? 'Basic Techniques'
+        : 'Extra Techniques';
+    return {
+      entityType: 'spell_technique',
+      id: spellTechniqueRow.id,
+      versionId: spellTechniqueRow.versionId,
+      spellTechniqueRow,
+      spellTypes: typeRows
+        .slice()
+        .sort((a, b) => a.sortOrder - b.sortOrder || a.typeName.localeCompare(b.typeName))
+        .map((t) => t.typeName),
+      item: {
+        id: spellTechniqueRow.id,
+        code: spellTechniqueRow.code,
+        titleNl: spellTechniqueRow.nameNl,
+        titleEn: spellTechniqueRow.nameEn || spellTechniqueRow.nameNl,
+        category: spellTechniqueRow.categorySlug as RuleCategory,
+        itemKind: 'spell_technique',
+        sourceBook: spellTechniqueRow.sectionRef || `${labelGroup} Referentie V06`,
+        importBatchId: spellTechniqueRow.importBatchId ?? undefined,
+        version: meta.versionLabel,
+        status: spellTechniqueRow.status,
+        contentNl: spellTechniqueRow.descriptionNl,
+        contentEn: spellTechniqueRow.descriptionEn,
+        tags: meta.tags,
+        updatedAt: formatDateOnly(spellTechniqueRow.updatedAt),
+        updatedBy: spellTechniqueRow.updatedByName,
+        createdById: spellTechniqueRow.createdById ?? undefined,
+        votesFor: meta.votesFor,
+        votesAgainst: meta.votesAgainst,
+        votesAbstain: meta.votesAbstain,
+        votedBy: meta.votedBy,
+      },
+    };
+  }
+
   if (imbueRow) {
     const meta = await loadSingleEntityMeta(db, 'imbue', imbueRow.id, imbueRow.versionId);
     return {
@@ -2486,6 +2836,11 @@ export async function updateDomainStatus(
       .update(spellDefinitionsTable)
       .set({ status, updatedByName, updatedAt: now })
       .where(eq(spellDefinitionsTable.id, id));
+  } else if (entityType === 'spell_technique') {
+    await db
+      .update(spellTechniquesTable)
+      .set({ status, updatedByName, updatedAt: now })
+      .where(eq(spellTechniquesTable.id, id));
   } else if (entityType === 'herb') {
     await db
       .update(herbsTable)
@@ -2542,6 +2897,8 @@ export async function deleteDomainEntity(
     await db.delete(gameSignalsTable).where(eq(gameSignalsTable.id, id));
   } else if (entityType === 'spell_definition') {
     await db.delete(spellDefinitionsTable).where(eq(spellDefinitionsTable.id, id));
+  } else if (entityType === 'spell_technique') {
+    await db.delete(spellTechniquesTable).where(eq(spellTechniquesTable.id, id));
   } else if (entityType === 'herb') {
     await db.delete(herbsTable).where(eq(herbsTable.id, id));
   } else if (entityType === 'alchemy_recipe') {

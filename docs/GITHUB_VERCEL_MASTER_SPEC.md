@@ -74,7 +74,7 @@ Data is stored in normalized relational tables rather than a single monolithic t
 * **Reference & Editions:** `rule_categories`, `ruleset_versions`, `ruleset_changelogs`.
 * **Accounts & Roles:** `role_definitions`, `users`, `user_roles`, `user_sessions`.
 * **Import Tracking:** `import_batches`.
-* **Domain Tables:** `rules`, `skills`, `skill_prerequisites`, `combat_calls`, `game_signals`, `spell_definitions`, `herbs`, `alchemy_recipes`, `alchemy_recipe_herbs`, `crafting_materials`, `crafting_recipes`, `crafting_recipe_materials`, `imbues`, `lands`, `land_produces`, `peoples`.
+* **Domain Tables:** `rules`, `skills`, `skill_prerequisites`, `combat_calls`, `game_signals`, `spell_definitions`, `spell_techniques`, `spell_technique_types`, `herbs`, `alchemy_recipes`, `alchemy_recipe_herbs`, `crafting_materials`, `crafting_recipes`, `crafting_recipe_materials`, `imbues`, `lands`, `land_produces`, `peoples`.
 * **Governance & History:** `tags`, `entity_tags`, `review_votes`, `committee_comments`, `item_revisions`, and admin audit logs.
 
 ### 2.3 API Overview
@@ -123,7 +123,19 @@ AI Studio Commit ──► GitHub `development` branch
 
 Completed setup and migration work (Repository & Vercel Gatekeeper setup, initial Preview/Production verification, Neon PostgreSQL + Google OAuth foundation, normalized standalone domain tables, server-paginated tables, Canon Snapshot export/import, and core RBAC/Admin usability updates) has been archived. Only open work remains below.
 
-### Phase A — Platform Scaling, UX & Release Readiness
+### Phase A — Complete Missing Rules & Tools Database Tables (Do First)
+Several pages and reference blocks under **Rules & Tools** still rely on static frontend data, empty baselines, or placeholder views rather than live PostgreSQL tables:
+
+- [ ] **Skills — Skill Points (Ordered Blocks):** Currently falls back to static `SKILL_POINTS_SEED_ITEMS` blocks that are not seeded into PostgreSQL by startup initialization. Persist these ordered header/paragraph blocks in the database (either seeded cleanly into `rules` or moved to a dedicated ordered content-blocks table instead of tag-based ordering).
+- [ ] **General → Definitions & Skills → Definitions (Baseline Entries):** The `spell_definitions` table already supports `general_definition` and `skill_definition` groups, but both currently have empty seed arrays and zero baseline rows in the database. Seed initial canon entries for both subcategories.
+- [ ] **Skills — Skill Domain Categories Lookup:** Move the static `SKILL_DOMAIN_CATEGORIES` grouping list into a database lookup table linked to `skills` so domain categories can be maintained without code edits.
+- [ ] **Imbues — Imbue Effect Groups:** Move the static `IMBUE_EFFECT_GROUPS` reference groupings (`Impairment*`, `Mind affecting*`, `Harden*`, `Freedom of movement*`) into PostgreSQL so they can be managed through the ruleset workflow.
+- [ ] **Lands & Armies — Army Mechanics:** Move the static `ARMY_MECHANICS` phase rules (downtime orders, supply & tax, Moots treaties) into PostgreSQL (either a dedicated table or seeded `rules` rows) so updates follow the standard proposal/review flow.
+- [ ] **Armor Calculator — Armor Points & Casting Limit Matrix:** Move the static armor point values per hit location, skill labels, and AP-to-spell-limit casting matrix into the database so balance changes do not require code deployments.
+- [ ] **Alchemy & Herbs — Core Herbs Flag:** Replace the hardcoded `CORE_HERBS` filter list in the UI with a boolean flag (e.g., `is_core`) on the `herbs` table.
+- [ ] *(Later)* **Character Builder:** Currently an empty placeholder page; design and add character build tables when the builder feature is implemented.
+
+### Phase B — Platform Scaling, UX & Release Readiness
 - [ ] **Slim Down Initial Startup Load & Revision Indexing:** Replace the broad initial data fetch on page load with a lightweight startup payload plus on-demand category, dashboard, and export queries so large datasets remain fast. Add a secondary index on `item_revisions (entity_id, change_type)` to keep revision history lookups snappy.
 - [ ] **Published Catalog `ETag` Caching:** Once user, draft, vote, and comment data are served separately from the published catalog, add `ETag` / `304 Not Modified` conditional caching on the read-only published ruleset endpoint.
 - [ ] **Session Controls & Live Role-Change Sync:** Add a "Sign out all devices" action for users and Admins, and refresh the client's view automatically when an account's roles change mid-session.
@@ -133,7 +145,7 @@ Completed setup and migration work (Repository & Vercel Gatekeeper setup, initia
 - [ ] **Multi-Select Status Mover & Production Promotion:** Add bulk status transitions in the Workbench, verify the full Preview dataset, merge `development` → `main` on GitHub, and promote verified canon via Canon Snapshot import.
 - [ ] *(Later)* **Stepwise PDF Ingestion:** Add guided ingestion of legacy PDF rulesets into the normalized domain tables.
 
-### Phase B — Subpage Integration & Ongoing Operations
+### Phase C — Subpage Integration & Ongoing Operations
 - [ ] *(Deferred until `www.the-vortex.nl` host is ready)* **Subpage Routing / Embedding:** Configure `www.the-vortex.nl` routing and adjust Vite `base` / headers if hosted under a subpath (e.g., `/codex/`).
 - [ ] **Observability & Error Logging:** Enable Vercel Analytics / Speed Insights and application error monitoring (e.g., Sentry) on Production.
 - [ ] **Production Configuration & Traffic Protection:** Finalize production environment validation and configure traffic throttling / rate limiting (via Vercel WAF or API middleware) for public and authentication endpoints.
