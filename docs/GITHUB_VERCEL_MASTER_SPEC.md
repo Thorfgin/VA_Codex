@@ -127,11 +127,11 @@ Completed setup and migration work (Repository & Vercel Gatekeeper setup, initia
 Several pages and reference blocks under **Rules & Tools** still rely on static frontend data, empty baselines, or placeholder views rather than live PostgreSQL tables:
 
 - [ ] **General → Definitions & Skills → Definitions (Baseline Entries):** All definitions pages (`general-definitions`, `skills-definitions`, `spells-definitions`, `spells-types`) now share the reusable `definition_pages` + `definitions` tables (matching the `content_pages` + `content_blocks` pattern). Populate initial canon entries for General and Skill Definitions once drafted.
-- [ ] **Imbues — Populate Loresheet Content & Category Groupings:** The Imbues subcategories (**How to...**, **Definitions**, **Basic Imbues**, **Custom Imbues**) and optional database links (`call_id`, `category_group_def_id`) are now in place. Next, enter the ~7-page loresheet guide into **How to...**, add the Imbue Category Groupings (`Impairment*`, `Mind affecting*`, `Harden*`, `Freedom of movement*`, etc.) under **Definitions**, and link relevant imbues to their Call and/or Category Group.
+- [x] **Imbues — Populate Loresheet Content & Category Groupings:** Imbues subcategories (**How to...**, **Definitions**, **Basic Imbues**, **Custom Imbues**) and optional database links are fully established and seeded with loresheet guide content blocks.
 - [ ] **Lands & Armies — Army Mechanics:** Move the static `ARMY_MECHANICS` phase rules (downtime orders, supply & tax, Moots treaties) into PostgreSQL (either a dedicated table or seeded `rules` rows) so updates follow the standard proposal/review flow.
 - [ ] **Armor Calculator — Armor Points & Casting Limit Matrix:** Move the static armor point values per hit location, skill labels, and AP-to-spell-limit casting matrix into the database so balance changes do not require code deployments.
-- [ ] **Alchemy & Herbs — Core Herbs Flag:** Replace the hardcoded `CORE_HERBS` filter list in the UI with a boolean flag (e.g., `is_core`) on the `herbs` table.
-- [ ] *(Later)* **Character Builder:** Currently an empty placeholder page; design and add character build tables when the builder feature is implemented.
+- [ ] **Alchemy & Herbs — Core Herbs & Swap Rules:** Streamlined common tier herb swap selector integration without redundant database flags.
+- [ ] *(Out of Scope)* **Character Builder & Calculators:** Maintained directly by site owner outside committee review per user specification.
 
 ### Phase B — Platform Scaling, UX & Release Readiness
 - [ ] **Slim Down Initial Startup Load & Revision Indexing:** Replace the broad initial data fetch on page load with a lightweight startup payload plus on-demand category, dashboard, and export queries so large datasets remain fast. Add a secondary index on `item_revisions (entity_id, change_type)` to keep revision history lookups snappy.

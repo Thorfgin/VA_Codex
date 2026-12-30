@@ -210,13 +210,10 @@ export const ContentBlocksSection: React.FC<SkillPointsSectionProps> = ({
         return seqB - seqA;
       })[0];
 
-    const liveDbBlocks = (
-      contentBlocks && contentBlocks.length > 0
-        ? contentBlocks
-        : pageSlug === 'skills-points'
-        ? buildDefaultContentBlockEntries()
-        : []
-    ).filter((b) => b.pageSlug === pageSlug);
+    const serverBlocks = (contentBlocks ?? []).filter((b) => b.pageSlug === pageSlug);
+    const liveDbBlocks = serverBlocks.length > 0
+      ? serverBlocks
+      : buildDefaultContentBlockEntries().filter((b) => b.pageSlug === pageSlug);
 
     const sortOrderByCode = new Map<string, number>();
     const insertAfterByCode = new Map<string, string>();
