@@ -1,5 +1,6 @@
 import { RuleCategory, RuleStatus } from '../types.js';
 import { SKILL_POINTS_SEED_ITEMS } from './skillPoints.js';
+import { IMBUES_HOWTO_SEED_ITEMS } from './imbuesHowto.js';
 
 export type ContentBlockType = 'header' | 'paragraph' | 'callout' | 'note' | 'list';
 
@@ -134,7 +135,8 @@ export function inferContentBlockType(
 }
 
 export function buildContentBlockSeeds(): StandaloneContentBlockSeed[] {
-  return SKILL_POINTS_SEED_ITEMS.map((item, idx) => {
+  const allSeeds = [...SKILL_POINTS_SEED_ITEMS, ...IMBUES_HOWTO_SEED_ITEMS];
+  return allSeeds.map((item, idx) => {
     const blockType = inferContentBlockType(item.code, item.tags);
     const cleanedTags = item.tags.filter(
       (t) =>
@@ -142,9 +144,10 @@ export function buildContentBlockSeeds(): StandaloneContentBlockSeed[] {
         !t.startsWith('sp-after:') &&
         !t.startsWith('sp-target:')
     );
+    const pageSlug = inferContentBlockPageSlug(item.code, item.tags, item.sourceBook);
     return {
       id: item.id,
-      pageSlug: 'skills-points',
+      pageSlug,
       code: item.code,
       blockType,
       titleNl: item.titleNl,
@@ -157,7 +160,7 @@ export function buildContentBlockSeeds(): StandaloneContentBlockSeed[] {
       status: 'Published',
       sortOrder: idx + 1,
       insertAfterCode: null,
-      tags: Array.from(new Set([...cleanedTags, 'page:skills-points'])),
+      tags: cleanedTags,
     };
   });
 }

@@ -117,7 +117,7 @@ const CANONICAL_CATEGORIES = [
   },
 ];
 
-const SCHEMA_SEED_VERSION = '2026-12-30-herbs-swap-clean-v6';
+const SCHEMA_SEED_VERSION = '2026-12-30-imbues-howto-content-blocks-v7';
 
 interface MaintenanceState {
   activeCount: number;
@@ -3010,7 +3010,6 @@ async function seedMissingDomainCanon(db: CodexDatabase): Promise<{
     const versionId = await getVersionId(seed.version);
     const k = `${seed.code.trim().toLowerCase()}::${versionId}`;
     if (existingContentBlockIds.has(seed.id) || existingContentBlockKeys.has(k)) continue;
-    if (!contentPageSlugs.has(seed.pageSlug)) continue;
     await db
       .insert(contentBlocksTable)
       .values({
