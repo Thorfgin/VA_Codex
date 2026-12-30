@@ -357,8 +357,6 @@ const ARMOUR_CASTING_MATRIX: Array<{
   { ap: 6, label: '6 AP', limits: ['-', '0', '1', '2'] },
 ];
 
-const CORE_HERBS = ['Catnip', 'Bobost', "Allysa's bane", "Noden's veil", 'Spiderleaf'];
-
 const HERB_RARITY_STYLES: Record<'Common' | 'Scarce' | 'Rare', string> = {
   Common: 'border-[#16A34A]/30 bg-[#16A34A]/5 text-[#15803D]',
   Scarce: 'border-[#D97706]/30 bg-[#D97706]/5 text-[#B45309]',
@@ -1077,11 +1075,33 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
     setProposingTarget(null);
   };
 
-  // Alchemy Filter & 3:1 Herb Swap Calculator
+  // Alchemy Filter & Herb Swap Calculator (driven by herbs with replacesInspirationAt swap rule)
   const [alchemySearch, setAlchemySearch] = useState('');
   const [alchemyBook, setAlchemyBook] = useState<'All' | string>('All');
   const [alchemyTier, setAlchemyTier] = useState<'All' | 'A' | 'B' | 'C'>('All');
-  const [selectedCoreHerb, setSelectedCoreHerb] = useState<string>(CORE_HERBS[0]);
+
+  const swappableHerbs = useMemo(
+    () =>
+      herbs.filter(
+        (h) => h.replacesInspirationAt !== null && h.replacesInspirationAt > 0
+      ),
+    [herbs]
+  );
+
+  const [selectedSwapHerb, setSelectedSwapHerb] = useState<string>(
+    () => swappableHerbs[0]?.name ?? ''
+  );
+
+  useEffect(() => {
+    if (swappableHerbs.length === 0) {
+      if (selectedSwapHerb !== '') setSelectedSwapHerb('');
+      return;
+    }
+    if (!swappableHerbs.some((h) => h.name === selectedSwapHerb)) {
+      setSelectedSwapHerb(swappableHerbs[0].name);
+    }
+  }, [swappableHerbs, selectedSwapHerb]);
+
   const [herbCount, setHerbCount] = useState(6);
   const [inspToConvert, setInspToConvert] = useState(1);
   const [selectedHerbName, setSelectedHerbName] = useState<string | null>(null);
@@ -1104,20 +1124,40 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
     'Giffen',
     'Meerdere vaardigheden',
   ] as const;
-  const PRIMARY_HERB_BY_SKILL: Record<string, string> = {
-    'Genezende Dranken': 'Catnip',
-    'Kruiden Elixers': 'Bobost',
-    'Magische Elixers': "Allysa's bane",
-    'Hallucinerende Elixers': "Noden's veil",
-    Giffen: 'Spiderleaf',
-  };
-  const RARE_HERB_BY_SKILL: Record<string, string[]> = {
-    'Genezende Dranken': ["Nimpf's blossom"],
-    'Kruiden Elixers': ["Nimpf's blossom", "Bael'sammon's rose"],
-    'Magische Elixers': ["Oracle's tongue"],
-    'Hallucinerende Elixers': ["Oracle's tongue", "Nimpf's blossom"],
-    Giffen: ["Bael'sammon's rose"],
-  };
+
+  const primaryHerbBySkill = useMemo(() => {
+    const map: Record<string, string> = {};
+    for (const track of ALCHEMY_SKILL_OPTIONS) {
+      const match =
+        herbs.find((h) => h.primarySkill === track && h.rarity === 'Common') ??
+        herbs.find((h) => h.primarySkill === track && Boolean(h.replacesInspirationAt)) ??
+        herbs.find((h) => h.primarySkill === track);
+      if (match) map[track] = match.name;
+    }
+    return map;
+  }, [herbs]);
+
+  const rareHerbsBySkill = useMemo(() => {
+    const map: Record<string, string[]> = {};
+    for (const track of ALCHEMY_SKILL_OPTIONS) {
+      const rareSet = new Set<string>();
+      for (const h of herbs) {
+        if (h.rarity === 'Rare' && h.primarySkill === track) {
+          rareSet.add(h.name);
+        }
+      }
+      for (const rec of alchemyRecipes) {
+        if (rec.skill !== track) continue;
+        for (const h of herbs) {
+          if (h.rarity === 'Rare' && recipeUsesHerb(rec.herbs, h.name)) {
+            rareSet.add(h.name);
+          }
+        }
+      }
+      map[track] = Array.from(rareSet);
+    }
+    return map;
+  }, [herbs, alchemyRecipes]);
 
   const [alchemyModal, setAlchemyModal] = useState<{
     mode: 'herb' | 'concoction';
@@ -1224,7 +1264,7 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
         : ALCHEMY_SKILL_OPTIONS[0];
     const defaultTier = alchemyTier !== 'All' ? alchemyTier : 'A';
     const primaryHerb =
-      PRIMARY_HERB_BY_SKILL[defaultSkill] ?? herbs[0]?.name ?? HERBS_DATA[0].name;
+      primaryHerbBySkill[defaultSkill] ?? herbs[0]?.name ?? HERBS_DATA[0].name;
     setNewAlcName('');
     setNewAlcCode('VA-ALC-NEW-RECIPE');
     setNewAlcCodeTouched(false);
@@ -1242,7 +1282,7 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
 
   const openEditConcoctionModal = (rec: AlchemyRecipe) => {
     const primaryHerb =
-      PRIMARY_HERB_BY_SKILL[rec.skill] ?? herbs[0]?.name ?? HERBS_DATA[0].name;
+      primaryHerbBySkill[rec.skill] ?? herbs[0]?.name ?? HERBS_DATA[0].name;
     setNewAlcName(rec.name);
     setNewAlcCode(buildEditAlcCode(rec.name));
     setNewAlcCodeTouched(true);
@@ -1541,8 +1581,8 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
       h.rarity.toLowerCase().includes(q) ||
       h.primarySkill.toLowerCase().includes(q);
     const filtered = allAvailableHerbs.filter(matchesSearch);
-    const primaryName = PRIMARY_HERB_BY_SKILL[newAlcBook];
-    const rareNames = RARE_HERB_BY_SKILL[newAlcBook] ?? [];
+    const primaryName = primaryHerbBySkill[newAlcBook];
+    const rareNames = rareHerbsBySkill[newAlcBook] ?? [];
 
     const isSuggested = (h: (typeof allAvailableHerbs)[number]) =>
       h.name === primaryName ||
@@ -1560,7 +1600,7 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
       });
     const others = filtered.filter((h) => !isSuggested(h));
     return { suggested, others, flat: [...suggested, ...others] };
-  }, [allAvailableHerbs, newAlcBook, newAlcTier, newAlcHerbSearch]);
+  }, [allAvailableHerbs, newAlcBook, newAlcTier, newAlcHerbSearch, primaryHerbBySkill, rareHerbsBySkill]);
 
   const editions = useMemo(() => {
     if (!canSeeRulesIndex) return ['All'];
@@ -4741,79 +4781,96 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
       {/* TAB 4: ALCHEMY & 3:1 HERB-SWAP CALCULATOR */}
       {subTab === 'alchemy' && (
         <div className="space-y-6">
-          {/* Compact 3:1 Herb Swap Bar */}
-          <div className="flex flex-col gap-3 rounded-sm border border-[#EBE6DF] bg-[#FAF9F7] px-4 py-3 lg:flex-row lg:items-center lg:justify-between">
-            <div className="shrink-0">
-              <h2 className="font-serif text-lg font-semibold leading-tight text-[#1C1917]">
-                3:1 Herb Swap
-              </h2>
-              <p className="text-[11px] text-[#6B6560]">
-                3 core herbs = 1 Insp · 1 Insp = 1 core herb
-              </p>
-            </div>
+          {/* Compact Herb Swap Bar */}
+          {(() => {
+            const activeSwapHerb =
+              swappableHerbs.find((h) => h.name === selectedSwapHerb) ?? swappableHerbs[0] ?? null;
 
-            <div className="flex flex-wrap items-center gap-3">
-              <label className="flex items-center gap-2 text-xs text-[#444444]">
-                <span className="font-medium">Herb</span>
-                <select
-                  value={selectedCoreHerb}
-                  onChange={(e) => setSelectedCoreHerb(e.target.value)}
-                  className="rounded-sm border border-[#EBE6DF] bg-white px-2.5 py-1 text-xs text-[#1C1917] focus:border-[#800020] focus:outline-none"
-                >
-                  {CORE_HERBS.map((h) => (
-                    <option key={h} value={h}>
-                      {h}
-                    </option>
-                  ))}
-                </select>
-              </label>
-
-              <label className="flex items-center gap-1.5 text-xs text-[#444444]">
-                <span className="font-medium">Herbs</span>
-                <input
-                  type="number"
-                  min={0}
-                  max={99}
-                  value={herbCount}
-                  onChange={(e) => setHerbCount(Math.max(0, Number(e.target.value)))}
-                  aria-label={`${selectedCoreHerb} count`}
-                  className="w-16 rounded-sm border border-[#EBE6DF] bg-white px-2 py-1 font-mono text-xs tabular-nums focus:border-[#800020] focus:outline-none"
-                />
-              </label>
-
-              <label className="flex items-center gap-1.5 text-xs text-[#444444]">
-                <span className="font-medium">Insp.</span>
-                <input
-                  type="number"
-                  min={0}
-                  max={99}
-                  value={inspToConvert}
-                  onChange={(e) => setInspToConvert(Math.max(0, Number(e.target.value)))}
-                  aria-label="Inspiration to spend"
-                  className="w-16 rounded-sm border border-[#EBE6DF] bg-white px-2 py-1 font-mono text-xs tabular-nums focus:border-[#800020] focus:outline-none"
-                />
-              </label>
-
-              <div className="flex items-center gap-3 border-t border-[#EBE6DF] pt-2 text-xs lg:border-l lg:border-t-0 lg:pl-3 lg:pt-0">
-                <div>
-                  <span className="text-[#6B6560]">Herbs → </span>
-                  <span className="font-mono font-semibold text-[#800020] tabular-nums">
-                    {Math.floor(herbCount / 3)} Insp
-                  </span>
-                  <span className="ml-1 font-mono text-[10px] text-[#6B6560] tabular-nums">
-                    ({herbCount % 3} left)
-                  </span>
+            if (!activeSwapHerb) {
+              return (
+                <div className="rounded-sm border border-[#EBE6DF] bg-[#FAF9F7] px-4 py-3 text-xs text-[#6B6560]">
+                  No herbs currently have an Inspiration swap rule configured.
                 </div>
-                <span className="text-[#EBE6DF]">·</span>
-                <div>
-                  <span className="text-[#6B6560]">Insp → </span>
-                  <span className="font-mono font-semibold text-[#1C1917] tabular-nums">
-                    {inspToConvert} {inspToConvert === 1 ? 'herb' : 'herbs'}
-                  </span>
+              );
+            }
+
+            const swapRate = activeSwapHerb.replacesInspirationAt!;
+
+            return (
+              <div className="flex flex-col gap-3 rounded-sm border border-[#EBE6DF] bg-[#FAF9F7] px-4 py-3 lg:flex-row lg:items-center lg:justify-between">
+                <div className="shrink-0">
+                  <h2 className="font-serif text-lg font-semibold leading-tight text-[#1C1917]">
+                    {swapRate}:1 Herb Swap
+                  </h2>
+                  <p className="text-[11px] text-[#6B6560]">
+                    {swapRate} {swapRate === 1 ? 'herb' : 'herbs'} = 1 Insp · 1 Insp = 1 swappable herb
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-3">
+                  <label className="flex items-center gap-2 text-xs text-[#444444]">
+                    <span className="font-medium">Herb</span>
+                    <select
+                      value={activeSwapHerb.name}
+                      onChange={(e) => setSelectedSwapHerb(e.target.value)}
+                      className="rounded-sm border border-[#EBE6DF] bg-white px-2.5 py-1 text-xs text-[#1C1917] focus:border-[#800020] focus:outline-none"
+                    >
+                      {swappableHerbs.map((h) => (
+                        <option key={h.itemId ?? h.name} value={h.name}>
+                          {h.name}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+
+                  <label className="flex items-center gap-1.5 text-xs text-[#444444]">
+                    <span className="font-medium">Herbs</span>
+                    <input
+                      type="number"
+                      min={0}
+                      max={99}
+                      value={herbCount}
+                      onChange={(e) => setHerbCount(Math.max(0, Number(e.target.value)))}
+                      aria-label={`${activeSwapHerb.name} count`}
+                      className="w-16 rounded-sm border border-[#EBE6DF] bg-white px-2 py-1 font-mono text-xs tabular-nums focus:border-[#800020] focus:outline-none"
+                    />
+                  </label>
+
+                  <label className="flex items-center gap-1.5 text-xs text-[#444444]">
+                    <span className="font-medium">Insp.</span>
+                    <input
+                      type="number"
+                      min={0}
+                      max={99}
+                      value={inspToConvert}
+                      onChange={(e) => setInspToConvert(Math.max(0, Number(e.target.value)))}
+                      aria-label="Inspiration to spend"
+                      className="w-16 rounded-sm border border-[#EBE6DF] bg-white px-2 py-1 font-mono text-xs tabular-nums focus:border-[#800020] focus:outline-none"
+                    />
+                  </label>
+
+                  <div className="flex items-center gap-3 border-t border-[#EBE6DF] pt-2 text-xs lg:border-l lg:border-t-0 lg:pl-3 lg:pt-0">
+                    <div>
+                      <span className="text-[#6B6560]">Herbs → </span>
+                      <span className="font-mono font-semibold text-[#800020] tabular-nums">
+                        {Math.floor(herbCount / swapRate)} Insp
+                      </span>
+                      <span className="ml-1 font-mono text-[10px] text-[#6B6560] tabular-nums">
+                        ({herbCount % swapRate} left)
+                      </span>
+                    </div>
+                    <span className="text-[#EBE6DF]">·</span>
+                    <div>
+                      <span className="text-[#6B6560]">Insp → </span>
+                      <span className="font-mono font-semibold text-[#1C1917] tabular-nums">
+                        {inspToConvert} {inspToConvert === 1 ? 'herb' : 'herbs'}
+                      </span>
+                    </div>
+                  </div>
                 </div>
               </div>
-            </div>
-          </div>
+            );
+          })()}
 
           {/* Compact Magical Herbs Table */}
           {(() => {
@@ -8083,7 +8140,7 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
                     <>
                       <span className="text-[#EBE6DF]">·</span>
                       <span className="font-mono font-semibold text-[#800020]">
-                        {selectedHerb.replacesInspirationAt}:1 Core Herb
+                        {selectedHerb.replacesInspirationAt}:1 Swap
                       </span>
                     </>
                   )}
@@ -9947,7 +10004,7 @@ export const RulesKnowledgeBase: React.FC<RulesKnowledgeBaseProps> = ({
                       onChange={(e) => {
                         const nextBook = e.target.value;
                         setNewAlcBook(nextBook);
-                        const primary = PRIMARY_HERB_BY_SKILL[nextBook];
+                        const primary = primaryHerbBySkill[nextBook];
                         if (primary) setNewAlcPickHerb(primary);
                       }}
                       className="w-full rounded-sm border border-[#EBE6DF] bg-white px-3 py-1.5 text-sm text-[#1C1917] focus:border-[#800020] focus:outline-none"

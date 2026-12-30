@@ -4,6 +4,7 @@ import {
   ALL_PERMISSIONS,
   ALL_RULE_CATEGORIES,
   ALL_RULE_STATUSES,
+  RULES_SUBCATEGORY_OPTIONS,
   AlchemyRecipe,
   AlchemyRecipeHerbSnapshot,
   AlchemyRecipeSnapshot,
@@ -35,7 +36,9 @@ import {
   SpellTechniqueSnapshot,
   ContentBlockSnapshot,
   ContentPageSnapshot,
+  SubcategoryAccessRule,
   User,
+  normalizeAllowedRoles,
 } from '../../src/types.js';
 import {
   DomainEntityType,
@@ -60,6 +63,7 @@ import {
   definitionPagesTable,
   spellDefinitionsTable,
   spellTechniquesTable,
+  subcategoryAccessRulesTable,
 } from '../../src/db/schema.js';
 import {
   inferEntityType,
@@ -95,6 +99,7 @@ import type { CodexDatabase } from '../db/client.js';
 import {
   formatDateOnly,
   loadDomainCatalog,
+  loadSubcategoryAccessRules,
   parseCallMetaFromText,
   parseCraftingRecipeMetaFromText,
   parseHerbMetaFromText,
@@ -118,6 +123,7 @@ import {
 
 const MAX_ITEMS = 5000;
 const MAX_META_ROWS = 250;
+const VALID_SUBCATEGORY_KEYS = new Set(RULES_SUBCATEGORY_OPTIONS.map((o) => o.key));
 
 function asNonEmptyString(val: unknown, fallback = ''): string {
   return typeof val === 'string' ? val.trim() : fallback;
@@ -137,10 +143,11 @@ export async function buildCanonSnapshot(
   exportedBy: string,
   includeNonPublishedItems: boolean
 ): Promise<CodexCanonSnapshot> {
-  const [roleRows, versionRows, changelogRows, catalog] = await Promise.all([
+  const [roleRows, versionRows, changelogRows, subcategoryAccessRules, catalog] = await Promise.all([
     db.select().from(roleDefinitionsTable),
     db.select().from(rulesetVersionsTable),
     db.select().from(rulesetChangelogsTable),
+    loadSubcategoryAccessRules(db),
     loadDomainCatalog(db),
   ]);
 
@@ -520,6 +527,7 @@ export async function buildCanonSnapshot(
       imbues,
       lands,
       peoples,
+      subcategoryAccessRules,
     },
   };
 }
@@ -565,12 +573,17 @@ export function validateCanonSnapshotPayload(
   const rawImbues = Array.isArray(data['imbues']) ? data['imbues'] : [];
   const rawLands = Array.isArray(data['lands']) ? data['lands'] : [];
   const rawPeoples = Array.isArray(data['peoples']) ? data['peoples'] : [];
+  const hasSubcategoryAccessField = Array.isArray(data['subcategoryAccessRules']);
+  const rawSubcategoryAccessRules = hasSubcategoryAccessField
+    ? (data['subcategoryAccessRules'] as unknown[])
+    : [];
 
   if (
     rawRoles.length > MAX_META_ROWS ||
     rawVersions.length > MAX_META_ROWS ||
     rawChangelogs.length > MAX_META_ROWS ||
     rawContentPages.length > MAX_META_ROWS ||
+    rawSubcategoryAccessRules.length > MAX_META_ROWS ||
     rawItems.length +
       rawCalls.length +
       rawSignals.length +
@@ -1332,6 +1345,21 @@ export function validateCanonSnapshotPayload(
     });
   }
 
+  const subcategoryAccessByKey = new Map<string, SubcategoryAccessRule>();
+  for (const entry of rawSubcategoryAccessRules) {
+    if (!entry || typeof entry !== 'object') continue;
+    const rule = entry as Record<string, unknown>;
+    const subcategoryKey = asNonEmptyString(rule['subcategoryKey']);
+    if (!subcategoryKey || !VALID_SUBCATEGORY_KEYS.has(subcategoryKey)) continue;
+    subcategoryAccessByKey.set(subcategoryKey, {
+      subcategoryKey,
+      allowedRoles: normalizeAllowedRoles(asStringArray(rule['allowedRoles'])),
+      updatedByName: asNonEmptyString(rule['updatedByName'], 'Canon Snapshot'),
+      updatedAt: asNonEmptyString(rule['updatedAt'], new Date().toISOString()),
+    });
+  }
+  const subcategoryAccessRules = Array.from(subcategoryAccessByKey.values());
+
   return {
     ok: true,
     snapshot: {
@@ -1359,6 +1387,7 @@ export function validateCanonSnapshotPayload(
         ...(imbues.length > 0 ? { imbues } : {}),
         ...(lands.length > 0 ? { lands } : {}),
         ...(peoples.length > 0 ? { peoples } : {}),
+        ...(hasSubcategoryAccessField ? { subcategoryAccessRules } : {}),
       },
     },
   };
@@ -1380,17 +1409,20 @@ export async function applyCanonSnapshot(
 ): Promise<CanonImportSummary> {
   const { mode, dryRun, actor, batchLabel } = options;
 
-  const [existingRoles, existingVersions, existingChangelogs, catalog] = await Promise.all([
-    db.select().from(roleDefinitionsTable),
-    db.select().from(rulesetVersionsTable),
-    db.select().from(rulesetChangelogsTable),
-    loadDomainCatalog(db),
-  ]);
+  const [existingRoles, existingVersions, existingChangelogs, existingAccessRules, catalog] =
+    await Promise.all([
+      db.select().from(roleDefinitionsTable),
+      db.select().from(rulesetVersionsTable),
+      db.select().from(rulesetChangelogsTable),
+      loadSubcategoryAccessRules(db),
+      loadDomainCatalog(db),
+    ]);
 
   const roleByName = new Map(existingRoles.map((r) => [r.name, r]));
   const versionById = new Map(existingVersions.map((v) => [v.id, v]));
   const versionByLabel = new Map(existingVersions.map((v) => [v.version.toLowerCase(), v]));
   const changelogById = new Map(existingChangelogs.map((c) => [c.id, c]));
+  const accessRuleByKey = new Map(existingAccessRules.map((r) => [r.subcategoryKey, r]));
 
   const ruleById = new Map(catalog.rawRules.map((r) => [r.id, r]));
   const ruleByKey = new Map(
@@ -1856,12 +1888,23 @@ export async function applyCanonSnapshot(
     itemsAdded: 0,
     itemsUpdated: 0,
     itemsSkipped: 0,
+    pageAccessAdded: 0,
+    pageAccessUpdated: 0,
+    pageAccessSkipped: 0,
   };
 
   for (const role of snapshot.data.roleDefinitions) {
     if (!roleByName.has(role.name)) summary.rolesAdded += 1;
     else if (mode === 'upsert') summary.rolesUpdated += 1;
     else summary.rolesSkipped += 1;
+  }
+  const incomingAccessRules = (snapshot.data.subcategoryAccessRules ?? []).filter((r) =>
+    VALID_SUBCATEGORY_KEYS.has(r.subcategoryKey)
+  );
+  for (const rule of incomingAccessRules) {
+    if (!accessRuleByKey.has(rule.subcategoryKey)) summary.pageAccessAdded += 1;
+    else if (mode === 'upsert') summary.pageAccessUpdated += 1;
+    else summary.pageAccessSkipped += 1;
   }
   for (const ver of snapshot.data.versions) {
     if (!versionById.has(ver.id) && !versionByLabel.has(ver.version.toLowerCase())) {
@@ -1998,6 +2041,39 @@ export async function applyCanonSnapshot(
           .update(roleDefinitionsTable)
           .set({ description: role.description, permissions: nextPerms })
           .where(eq(roleDefinitionsTable.name, match.name));
+      }
+    }
+
+    if (incomingAccessRules.length > 0) {
+      const knownRoleNames = new Set<string>([
+        ...existingRoles.map((r) => r.name),
+        ...snapshot.data.roleDefinitions.map((r) => r.name),
+      ]);
+      for (const rule of incomingAccessRules) {
+        const sanitizedRoles = normalizeAllowedRoles(
+          rule.allowedRoles.filter((roleName) => knownRoleNames.has(roleName))
+        );
+        const match = accessRuleByKey.get(rule.subcategoryKey);
+        if (!match) {
+          await tx
+            .insert(subcategoryAccessRulesTable)
+            .values({
+              subcategoryKey: rule.subcategoryKey,
+              allowedRoles: sanitizedRoles,
+              updatedByName: actor.name,
+              updatedAt: new Date(),
+            })
+            .onConflictDoNothing();
+        } else if (mode === 'upsert') {
+          await tx
+            .update(subcategoryAccessRulesTable)
+            .set({
+              allowedRoles: sanitizedRoles,
+              updatedByName: actor.name,
+              updatedAt: new Date(),
+            })
+            .where(eq(subcategoryAccessRulesTable.subcategoryKey, match.subcategoryKey));
+        }
       }
     }
 

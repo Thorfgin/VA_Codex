@@ -317,7 +317,7 @@ export const CanonSyncPanel: React.FC<CanonSyncPanelProps> = ({
               </h2>
             </div>
             <p className="text-xs leading-relaxed text-[#444444]">
-              Download verified ruleset items, editions, changelogs, and role definitions from this environment (for example, from <strong>Preview</strong> once your ruleset is ready to promote to <strong>Production</strong>).
+              Download verified ruleset items, editions, changelogs, role definitions, and page access restrictions from this environment (for example, from <strong>Preview</strong> once your ruleset is ready to promote to <strong>Production</strong>).
             </p>
 
             <label className="flex cursor-pointer items-start gap-2.5 rounded-sm border border-[#EBE6DF] bg-[#FAF9F7] p-3 text-xs text-[#1C1917]">
@@ -448,6 +448,10 @@ export const CanonSyncPanel: React.FC<CanonSyncPanelProps> = ({
                   <span className="font-semibold text-[#1C1917]">Roles:</span>{' '}
                   +{previewSummary.rolesAdded} new, ~{previewSummary.rolesUpdated} updated
                 </div>
+                <div className="col-span-2">
+                  <span className="font-semibold text-[#1C1917]">Page Access:</span>{' '}
+                  +{previewSummary.pageAccessAdded} new, ~{previewSummary.pageAccessUpdated} updated
+                </div>
               </div>
 
               <button
@@ -462,7 +466,9 @@ export const CanonSyncPanel: React.FC<CanonSyncPanelProps> = ({
                     previewSummary.changelogsAdded === 0 &&
                     previewSummary.changelogsUpdated === 0 &&
                     previewSummary.rolesAdded === 0 &&
-                    previewSummary.rolesUpdated === 0)
+                    previewSummary.rolesUpdated === 0 &&
+                    previewSummary.pageAccessAdded === 0 &&
+                    previewSummary.pageAccessUpdated === 0)
                 }
                 className="inline-flex w-full items-center justify-center gap-2 rounded-sm bg-[#800020] px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#650016] disabled:cursor-not-allowed disabled:opacity-50"
               >
@@ -481,7 +487,10 @@ export const CanonSyncPanel: React.FC<CanonSyncPanelProps> = ({
                 <p className="font-semibold">Snapshot Applied</p>
                 <p>
                   Items: +{appliedSummary.itemsAdded} added, ~{appliedSummary.itemsUpdated} updated,{' '}
-                  {appliedSummary.itemsSkipped} unchanged.
+                  {appliedSummary.itemsSkipped} unchanged
+                  {(appliedSummary.pageAccessAdded > 0 || appliedSummary.pageAccessUpdated > 0) &&
+                    ` · Page Access: +${appliedSummary.pageAccessAdded} added, ~${appliedSummary.pageAccessUpdated} updated`}
+                  .
                 </p>
               </div>
             </div>

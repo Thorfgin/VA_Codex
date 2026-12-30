@@ -117,7 +117,7 @@ const CANONICAL_CATEGORIES = [
   },
 ];
 
-const SCHEMA_SEED_VERSION = '2026-12-30-dedupe-imbues-v4';
+const SCHEMA_SEED_VERSION = '2026-12-30-herbs-swap-clean-v6';
 
 interface MaintenanceState {
   activeCount: number;
@@ -1743,6 +1743,13 @@ async function runSchemaAndSeed(db: CodexDatabase): Promise<void> {
         DELETE FROM imbues WHERE id = dup_id;
       END IF;
     END $$;
+  `);
+
+  await pool.query(`
+    ALTER TABLE herbs DROP COLUMN IF EXISTS is_core;
+  `);
+  await pool.query(`
+    DELETE FROM public.codex_meta WHERE key = 'herbs_is_core_backfilled_v1';
   `);
 
   await pool.query(

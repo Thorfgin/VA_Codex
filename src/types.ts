@@ -1240,6 +1240,7 @@ export interface CodexCanonSnapshot {
     imbues?: ImbueSnapshot[];
     lands?: LandSnapshot[];
     peoples?: PeopleSnapshot[];
+    subcategoryAccessRules?: SubcategoryAccessRule[];
   };
 }
 
@@ -1266,6 +1267,9 @@ export interface CanonImportSummary {
   itemsAdded: number;
   itemsUpdated: number;
   itemsSkipped: number;
+  pageAccessAdded: number;
+  pageAccessUpdated: number;
+  pageAccessSkipped: number;
 }
 
 export interface DbColumnSchema {

@@ -207,11 +207,12 @@ export function parseHerbMetaFromText(
     text
       .replace(/^(?:Zeldzaamheid|Rarity):\s*.*\n?/gim, '')
       .replace(/^(?:Primaire vaardigheid|Primair boek|Primary skill):\s*.*\n?/gim, '')
+      .replace(/^(?:Kernkruid|Core herb):\s*.*\n?/gim, '')
       .replace(/^(?:Inspiratie-ruil|Inspiration swap):\s*.*\n?/gim, '')
       .replace(/^\s+/, '');
 
-  const hasMetaNl = Boolean(rarityMatch || skillMatch || swapMatch);
-  const hasMetaEn = /^(?:Rarity|Primary skill|Inspiration swap):/im.test(contentEn);
+  const hasMetaNl = Boolean(rarityMatch || skillMatch || swapMatch || /^(?:Kernkruid|Core herb):/im.test(contentNl));
+  const hasMetaEn = /^(?:Rarity|Primary skill|Core herb|Inspiration swap):/im.test(contentEn);
 
   return {
     rarity: (rarityMatch?.[1] as HerbInfo['rarity'] | undefined) ?? fallback?.rarity ?? 'Common',
